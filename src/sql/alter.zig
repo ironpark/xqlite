@@ -356,13 +356,16 @@ fn finishAddColumnImpl(p: *Parse, col_def: Token) Oom!void {
     const v = build.getVdbe(p) orelse return;
     // The schema format must be at least 3, but one below 3 is not raised
     // to 4, which would corrupt existing DESC indexes.
-    const format = expr_mod.temp(p);
-    _ = aux.emit(v, .ReadCookie, .{ i_db, format.reg, @backingInt(btree.Meta.file_format) });
-    aux.usesBtree(v, @intCast(i_db));
-    _ = aux.emit(v, .AddImm, .{ format.reg, -2 });
-    _ = aux.emit(v, .IfPos, .{ format.reg, aux.here(v).plus(2) });
-    _ = aux.emit(v, .SetCookie, .{ i_db, @backingInt(btree.Meta.file_format), 3 });
-    format.release(p);
+    {
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const format = p.temp();
+        _ = aux.emit(v, .ReadCookie, .{ i_db, format, @backingInt(btree.Meta.file_format) });
+        aux.usesBtree(v, @intCast(i_db));
+        _ = aux.emit(v, .AddImm, .{ format, -2 });
+        _ = aux.emit(v, .IfPos, .{ format, aux.here(v).plus(2) });
+        _ = aux.emit(v, .SetCookie, .{ i_db, @backingInt(btree.Meta.file_format), 3 });
+    }
 
     // Reload the table definition.
     renameReloadSchema(p, i_db, prepare.INITFLAG_AlterAdd);

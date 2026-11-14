@@ -2187,6 +2187,9 @@ pub const Parse = struct {
     /// only), a list of trigger.TriggerPrg.
     trigger_prg: ?*TriggerPrg = null,
     temp_regs: [8]Reg = @splat(.none),
+    /// The temporary registers taken with temp() and tempRange() and not
+    /// yet given back, in the order taken (see TempScope).
+    live_temps: std.ArrayListUnmanaged(TempSpan) = .empty,
     outer_parse: ?*Parse = null,
     name_token: Token = .{},
     oldmask: u32 = 0,
@@ -2260,6 +2263,103 @@ pub const Parse = struct {
     /// The register newReg() would return next, without taking it.
     pub fn nextReg(p: *const Parse) Reg {
         return .from(p.n_mem + 1);
+    }
+
+    /// `n` registers in a row taken as temporaries, from `reg`.
+    const TempSpan = struct { reg: Reg, n: i32 };
+
+    /// The temporary registers taken while it is open: end() gives them
+    /// all back for reuse.
+    ///
+    ///     const temps = p.tempScope();
+    ///     defer temps.end(p);
+    ///
+    /// A register taken with no scope open is never given back. Scopes
+    /// nest; a function that returns a temporary to its caller (as
+    /// expr_code.codeTemp() does) opens none around it, so that the
+    /// register belongs to the scope of the caller.
+    pub const TempScope = struct {
+        mark: usize,
+
+        pub fn end(s: TempScope, p: *Parse) void {
+            std.debug.assert(s.mark <= p.live_temps.items.len);
+            while (p.live_temps.items.len > s.mark) p.poolGive(p.live_temps.pop().?);
+        }
+    };
+
+    pub fn tempScope(p: *const Parse) TempScope {
+        return .{ .mark = p.live_temps.items.len };
+    }
+
+    /// A register for a value that is not needed past the end of the
+    /// innermost open TempScope.
+    pub fn temp(p: *Parse) Reg {
+        const reg = p.poolTake();
+        p.trackTemp(.{ .reg = reg, .n = 1 });
+        return reg;
+    }
+
+    /// The first of `n` such registers in a row (`.none` if `n` is zero).
+    pub fn tempRange(p: *Parse, n: anytype) Reg {
+        const n_reg: i32 = @intCast(n);
+        if (n_reg == 0) return .none;
+        if (n_reg == 1) return p.temp();
+        const reg = p.poolTakeRange(n_reg);
+        p.trackTemp(.{ .reg = reg, .n = n_reg });
+        return reg;
+    }
+
+    /// Give back at once `reg`, the temporary taken last, which turned
+    /// out not to be needed.
+    pub fn tempUnused(p: *Parse, reg: Reg) void {
+        const live = p.live_temps.items;
+        if (live.len != 0 and live[live.len - 1].reg == reg) p.poolGive(p.live_temps.pop().?);
+    }
+
+    /// Port of sqlite3ClearTempRegCache(): no temporary register in use
+    /// or free may be reused from here on. After coding a subroutine or
+    /// a co-routine, whose registers must not be shared with the code
+    /// that runs around its calls.
+    pub fn forgetTemps(p: *Parse) void {
+        p.n_temp_reg = 0;
+        p.n_range_reg = 0;
+        for (p.live_temps.items) |*t| t.n = 0;
+    }
+
+    /// Without the entry (out of memory) the register is not reused.
+    fn trackTemp(p: *Parse, t: TempSpan) void {
+        p.live_temps.append(p.arena, t) catch {};
+    }
+
+    /// Port of sqlite3GetTempReg(): a free register, or a new one.
+    fn poolTake(p: *Parse) Reg {
+        if (p.n_temp_reg == 0) return p.newReg();
+        p.n_temp_reg -= 1;
+        return p.temp_regs[p.n_temp_reg];
+    }
+
+    /// Port of sqlite3GetTempRange(), for `n` over 1.
+    fn poolTakeRange(p: *Parse, n: i32) Reg {
+        if (n > p.n_range_reg) return p.newRegs(n);
+        const first = p.i_range_reg;
+        p.i_range_reg = first.at(n);
+        p.n_range_reg -= n;
+        return first;
+    }
+
+    /// Port of sqlite3ReleaseTempReg() and sqlite3ReleaseTempRange():
+    /// one free register is remembered among 8, a range only if it is
+    /// longer than the one remembered.
+    fn poolGive(p: *Parse, t: TempSpan) void {
+        if (t.n == 1) {
+            if (p.n_temp_reg < p.temp_regs.len) {
+                p.temp_regs[p.n_temp_reg] = t.reg;
+                p.n_temp_reg += 1;
+            }
+        } else if (t.n > p.n_range_reg) {
+            p.n_range_reg = t.n;
+            p.i_range_reg = t.reg;
+        }
     }
 
     /// A new cursor (pParse->nTab++).

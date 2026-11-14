@@ -1525,7 +1525,7 @@ fn integrityCheck(p: *Parse, v: *Vdbe, left: []const u8, i_db_opt: ?usize, value
 
         expr.touchRegister(p, ck.counts.at(n_root));
         _ = aux.emit(v, .Null, .{ 0, ck.counts, ck.counts.at(n_root) });
-        expr.clearTempRegCache(p);
+        p.forgetTemps();
 
         // The b-tree checks, which leave the entry count of each b-tree
         // in registers 8 and up.
@@ -1617,13 +1617,15 @@ fn integrityCheck(p: *Parse, v: *Vdbe, left: []const u8, i_db_opt: ?usize, value
 /// constraints.
 fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void {
     const db = p.db;
+    const temps = p.tempScope();
+    defer temps.end(p);
     var pk: ?*Index = null;
     // The key of the previous row of a WITHOUT ROWID table.
-    var prior_key: expr.Temp = .none;
+    var prior_key: Reg = .none;
     if (!is_quick and !t.hasRowid()) {
         pk = build.primaryKeyIndex(t).?;
-        prior_key = expr.tempRange(p, pk.?.n_key_col);
-        _ = aux.emit(v, .Null, .{ 1, prior_key.reg, prior_key.at(@as(i32, pk.?.n_key_col) - 1) });
+        prior_key = p.tempRange(pk.?.n_key_col);
+        _ = aux.emit(v, .Null, .{ 1, prior_key, prior_key.at(@as(i32, pk.?.n_key_col) - 1) });
     }
     var data_cur: Cursor = undefined;
     var idx_cur: Cursor = undefined;
@@ -1659,8 +1661,8 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
     if (pk) |pki| {
         // The keys of a WITHOUT ROWID table must be in order.
         const n_key: i32 = pki.n_key_col;
-        const a1 = aux.emitInt(v, .IdxGT, .{ data_cur, 0, prior_key.reg }, n_key);
-        _ = aux.emit(v, .IsNull, .{prior_key.reg});
+        const a1 = aux.emitInt(v, .IdxGT, .{ data_cur, 0, prior_key }, n_key);
+        _ = aux.emit(v, .IsNull, .{prior_key});
         const msg = try build.mprintf(p, "row not in PRIMARY KEY order for %s", &.{.{ .str = t.name }});
         _ = aux.loadString(v, ck.msg, msg);
         _ = integrityCheckResultRow(v);
@@ -1793,6 +1795,9 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
             j += 1;
         }) {
             if (pk == idx) continue;
+            // The key is used to the end of the iteration.
+            const key_temps = p.tempScope();
+            defer key_temps.end(p);
             const ck_uniq = aux.newLabel(p);
             var jmp3: ?Label = null;
             r1 = delete.generateIndexKey(p, idx, data_cur, .none, false, &jmp3, prior, r1);
@@ -1876,7 +1881,6 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
     }
     _ = aux.emit(v, .Next, .{ data_cur, loop_top });
     aux.landHere(v, loop_top.plus(-1));
-    prior_key.release(p);
 }
 
 // ===================================================== pragma virtual tables

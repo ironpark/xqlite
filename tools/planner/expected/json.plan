@@ -49,10 +49,10 @@ fd0d243a4481bdb3 3208993b8d2cffb5 SELECT x FROM j1 WHERE json_set(x)<>x
 2955a395847ae243 3208993b8d2cffb5 SELECT x FROM j1 WHERE json_insert(x)<>x
 eeea8db2b7cb1437 e1a8d6c43abd0bf4 SELECT json_insert('{"a":1}','$.b',CAST(x'0000' AS text))
 dd6d1999b7fa67f7 3208993b8d2cffb5 SELECT count(*) FROM j1 WHERE json_type(x) IN ('object','array')
-4f48e004c5071f90 3208993b8d2cffb5 SELECT x FROM j1 WHERE json_extract(x,'$')<>x AND json_type(x) IN ('object','array')
+267acaa9b49424a1 3208993b8d2cffb5 SELECT x FROM j1 WHERE json_extract(x,'$')<>x AND json_type(x) IN ('object','array')
 ----
 c900d23a25062599 6ca849a5cc91833c SELECT count(*) FROM j1b WHERE json_type(x) IN ('object','array')
-42b27efc28582308 6ca849a5cc91833c SELECT json(x) FROM j1b WHERE json_extract(x,'$')<>json(x) AND json_type(x) IN ('object','array')
+12cd792dacaeeb57 6ca849a5cc91833c SELECT json(x) FROM j1b WHERE json_extract(x,'$')<>json(x) AND json_type(x) IN ('object','array')
 ----
 ae9cba1a63fee00b 524cbc85f2cd303e SELECT count(*) FROM j2
 ----
@@ -429,7 +429,7 @@ e5b0c0b4cafc303e e1a8d6c43abd0bf4 SELECT json_type(x'cc0f1761cb0b133235332e35010
 989948dac29ce9b1 e1a8d6c43abd0bf4 SELECT json_type(x'cc0f1761cb0b133235332e350102001778','$.a[5]')
 1bdb09203f8d193d e1a8d6c43abd0bf4 SELECT json_type('{"a":[2,3.5,true,false,null,"x"]}','$.a[6]')
 d0bf948948a40a2d e1a8d6c43abd0bf4 SELECT json_type(x'cc0f1761cb0b133235332e350102001778','$.a[6]')
-e207b8cfbfc36372 e1a8d6c43abd0bf4 SELECT json_valid(char(123)||'"x":35'||char(125))
+4f70d66ff5672793 e1a8d6c43abd0bf4 SELECT json_valid(char(123)||'"x":35'||char(125))
 210fc1bd85305f0b e1a8d6c43abd0bf4 SELECT json_valid(char(123)||'"x":35')
 ----
 0f1f9430b5870a9c 277e6cfa1b522ce5 SELECT name, substr(phone,1,5) FROM user ORDER BY name
@@ -490,23 +490,23 @@ cc818848b40c029b e1a8d6c43abd0bf4 SELECT json_set('[0x1F]', '$[1]', 2), json_val
 ca20f0366dec3764 f9d39680f4a9bea0 SELECT quote(jsonb_group_array(a)) FROM t1 WHERE a<0 AND typeof(a)!='blob'
 a8bba50dac02f436 5339b9678ffc3c4a SELECT json_group_array(a) FROM t1 WHERE rowid BETWEEN 31 AND 39
 4f9ef073699ea967 5339b9678ffc3c4a SELECT json_array_length(json_group_array(a)) FROM t1 WHERE rowid BETWEEN 31 AND 39
-e9725f25e161fa9b 1759e77a920b606c SELECT b, json_group_array(a) FROM t1 WHERE rowid<10 GROUP BY b ORDER BY b
+c63ff08c7512e02c 1759e77a920b606c SELECT b, json_group_array(a) FROM t1 WHERE rowid<10 GROUP BY b ORDER BY b
 403b8895d06a615e f9d39680f4a9bea0 SELECT json_group_object(c,a) FROM t1 WHERE a<0 AND typeof(a)!='blob'
 e10d68639b0d9161 f9d39680f4a9bea0 SELECT json_group_object(c,a) FROM t1
 e21d05e103c28eb6 f9d39680f4a9bea0 SELECT quote(jsonb_group_object(c,a)) FROM t1 WHERE a<0 AND typeof(a)!='blob'
 7151c63461e6778e 5339b9678ffc3c4a SELECT json_group_object(c,a) FROM t1 WHERE rowid BETWEEN 31 AND 39 AND rowid%2==1
-8ce4ca2bcd933aa3 1759e77a920b606c SELECT b, json_group_object(c,a) FROM t1 WHERE rowid<7 GROUP BY b ORDER BY b
+0e3edd70efa1023f 1759e77a920b606c SELECT b, json_group_object(c,a) FROM t1 WHERE rowid<7 GROUP BY b ORDER BY b
 ----
 d6df1727f473d49e f9d39680f4a9bea0 SELECT json_group_array(x), json_group_array(json_object('x',x)) FROM t1
 ----
 78892e4e762ed529 5d10f5f4d2603eac SELECT json_group_array(x) OVER (ROWS 2 PRECEDING) FROM t4
 706ef87c29861ce7 5d10f5f4d2603eac SELECT json_group_object(rowid, x) OVER (ROWS 2 PRECEDING) FROM t4
 ----
-d4226f471399e6ec e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "a": "b",'||char(10)||' "c": {'||char(10)||' "d": "e",'||char(10)||' "f": "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' "a":"z",'||char(10)||' "c": {'||char(10)||' "f": null'||char(10)||' }'||char(10)||' }'))
-3df4987862bc0447 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "a": "b",'||char(10)||' "c": {'||char(10)||' "d": "e",'||char(10)||' "f": "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' a:"z",'||char(10)||' c: {'||char(10)||' f: null'||char(10)||' }'||char(10)||' }'))
-744a706e44eba500 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' a: "b",'||char(10)||' c: {'||char(10)||' d: "e",'||char(10)||' f: "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' "a":"z",'||char(10)||' "c": {'||char(10)||' "f": null'||char(10)||' }'||char(10)||' }'))
-ededb3b927e08edf e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' a: "b",'||char(10)||' c: {'||char(10)||' d: "e",'||char(10)||' f: "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' a:"z",'||char(10)||' c: {'||char(10)||' f: null'||char(10)||' }'||char(10)||' }'))
-b7625fd8acc0a766 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "title": "Goodbye!",'||char(10)||' "author" : {'||char(10)||' "givenName" : "John",'||char(10)||' "familyName" : "Doe"'||char(10)||' },'||char(10)||' "tags":[ "example", "sample" ],'||char(10)||' "content": "This will be unchanged"'||char(10)||' }'),('{'||char(10)||' "title": "Hello!",'||char(10)||' "phoneNumber": "+01-123-456-7890",'||char(10)||' "author": {'||char(10)||' "familyName": null'||char(10)||' },'||char(10)||' "tags": [ "example" ]'||char(10)||' }'))
+36b9535354712b37 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "a": "b",'||char(10)||' "c": {'||char(10)||' "d": "e",'||char(10)||' "f": "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' "a":"z",'||char(10)||' "c": {'||char(10)||' "f": null'||char(10)||' }'||char(10)||' }'))
+e119d3acc522c692 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "a": "b",'||char(10)||' "c": {'||char(10)||' "d": "e",'||char(10)||' "f": "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' a:"z",'||char(10)||' c: {'||char(10)||' f: null'||char(10)||' }'||char(10)||' }'))
+10c1e84cd0566d6c e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' a: "b",'||char(10)||' c: {'||char(10)||' d: "e",'||char(10)||' f: "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' "a":"z",'||char(10)||' "c": {'||char(10)||' "f": null'||char(10)||' }'||char(10)||' }'))
+ec8bc86592469c7f e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' a: "b",'||char(10)||' c: {'||char(10)||' d: "e",'||char(10)||' f: "g"'||char(10)||' }'||char(10)||' }'),('{'||char(10)||' a:"z",'||char(10)||' c: {'||char(10)||' f: null'||char(10)||' }'||char(10)||' }'))
+5240aa30ab58ae67 e1a8d6c43abd0bf4 SELECT json_patch(('{'||char(10)||' "title": "Goodbye!",'||char(10)||' "author" : {'||char(10)||' "givenName" : "John",'||char(10)||' "familyName" : "Doe"'||char(10)||' },'||char(10)||' "tags":[ "example", "sample" ],'||char(10)||' "content": "This will be unchanged"'||char(10)||' }'),('{'||char(10)||' "title": "Hello!",'||char(10)||' "phoneNumber": "+01-123-456-7890",'||char(10)||' "author": {'||char(10)||' "familyName": null'||char(10)||' },'||char(10)||' "tags": [ "example" ]'||char(10)||' }'))
 0090ee4538726741 e1a8d6c43abd0bf4 SELECT json_patch('[1,2,3]','{"x":null}')
 4626fd68df75b9b3 e1a8d6c43abd0bf4 SELECT json_patch('[1,2,3]','{"x":null,"y":1,"z":null}')
 18e02a2f27afa972 e1a8d6c43abd0bf4 SELECT json_patch('{}','{"a":{"bb":{"ccc":null}}}')
@@ -646,13 +646,13 @@ cda4809f900c6cbd e1a8d6c43abd0bf4 SELECT '[5, 6 , , ]'->>1
 eb48ed7d2327ae5d efb3ee3d36853e31 WITH c(x) AS (VALUES('{"a": ''abcd''}')) SELECT x->>'a', json(x), json_valid(x), NOT json_error_position(x) FROM c
 60be9f1dff6e3e54 e1a8d6c43abd0bf4 SELECT '{b: 123, ''a'': ''ab\''cd''}'->>'a'
 e771c6c4b81c613b efb3ee3d36853e31 WITH c(x) AS (VALUES('{a: "abc'||char(0x5c,0x0a)||'xyz"}')) SELECT x->>'a', json(x), json_valid(x), NOT json_error_position(x) FROM c
-6664c50cd218f367 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x0d)||'xyz"}')->>'a'
-7892c12e0be83f30 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x0d,0x0a)||'xyz"}')->>'a'
-61df659c721e0cd7 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x2028)||'xyz"}')->>'a'
-2d2472d790e3c34c e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x2029)||'xyz"}')->>'a'
-bdf41981b8971174 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x27)||'xyz"}')->>'a'
-7eddb5498a722ab5 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x22)||'xyz"}')->>'a'
-363ce873976e6375 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x5c)||'xyz"}')->>'a'
+34773acc8705bf9b e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x0d)||'xyz"}')->>'a'
+a300354e7effba50 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x0d,0x0a)||'xyz"}')->>'a'
+054611d3c071876e e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x2028)||'xyz"}')->>'a'
+cb8cec8123541b0d e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x2029)||'xyz"}')->>'a'
+025e3bd562e42b3a e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x27)||'xyz"}')->>'a'
+d27ddd2b8bf9bd2f e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x22)||'xyz"}')->>'a'
+2e992c54d2947e98 e1a8d6c43abd0bf4 SELECT ('{a: "abc'||char(0x5c,0x5c)||'xyz"}')->>'a'
 ec7153529970a39b e1a8d6c43abd0bf4 SELECT hex(('{a: "abc\bxyz"}')->>'a')
 0a6bb710ed62c8f9 e1a8d6c43abd0bf4 SELECT hex(('{a: "abc\f\n\r\t\vxyz"}')->>'a')
 f1376273d2a3d0a7 e1a8d6c43abd0bf4 SELECT hex(('{a: "abc\0xyz"}')->>'a')
@@ -681,40 +681,40 @@ e4b80ce351eeefdd efb3ee3d36853e31 WITH c(x) AS (VALUES('{x: +Infinity}')) SELECT
 ef258602f068551e efb3ee3d36853e31 WITH c(x) AS (VALUES('{x: Infinity}')) SELECT x->>'x', json(x) FROM c
 7e0cde766948e076 efb3ee3d36853e31 WITH c(x) AS (VALUES('{x: NaN}')) SELECT x->>'x', json(x) FROM c
 91786c0d76e966c3 e1a8d6c43abd0bf4 SELECT '{a: +123}'->'a'
-f0aa1cd4cd3121b2 e1a8d6c43abd0bf4 SELECT (' /* abc */ { /*def*/ aaa /* xyz */ : // to the end of line'||char(10)||' 123 /* xyz */ , /* 123 */ }')->>'aaa'
+e5a7b92efadd6b5a e1a8d6c43abd0bf4 SELECT (' /* abc */ { /*def*/ aaa /* xyz */ : // to the end of line'||char(10)||' 123 /* xyz */ , /* 123 */ }')->>'aaa'
 793ecf1a27b5c3d4 e1a8d6c43abd0bf4 SELECT (char(0x09,0x0a,0x0b,0x0c,0x0d,0x20,0xa0,0x2028,0x2029) || '{a: "xyz"}')->>'a'
-9dbfa0f8f0701aa7 e1a8d6c43abd0bf4 SELECT ('{a:' || char(0x09,0x0a,0x0b,0x0c,0x0d,0x20,0xa0,0x2028,0x2029) || '"xyz"}')->>'a'
+6ab4e2d0be884984 e1a8d6c43abd0bf4 SELECT ('{a:' || char(0x09,0x0a,0x0b,0x0c,0x0d,0x20,0xa0,0x2028,0x2029) || '"xyz"}')->>'a'
 873422df0d1cb8c4 e1a8d6c43abd0bf4 SELECT (char(0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005, 0x2006,0x2007,0x2008,0x2009,0x200a,0x3000,0xfeff) || '{a: "xyz"}')->>'a'
-fb066190e5e655b2 e1a8d6c43abd0bf4 SELECT ('{a: ' ||char(0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005, 0x2006,0x2007,0x2008,0x2009,0x200a,0x3000,0xfeff) || ' "xyz"}')->>'a'
+1b1f19d8993935a8 e1a8d6c43abd0bf4 SELECT ('{a: ' ||char(0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,0x2005, 0x2006,0x2007,0x2008,0x2009,0x200a,0x3000,0xfeff) || ' "xyz"}')->>'a'
 2e06b446b66811dd e1a8d6c43abd0bf4 SELECT json('{x:''a "b" c''}')
-232d82fb0893e5fb e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(1) || 'xyz"')
-a508c2c43c334bb6 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(1) || 'xyz"', 2)
-522b97fc51ec6ee2 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(1) || 'xyz"}')
-3acaa044ff003fd0 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(1) || 'xyz"}') -> '$'
-b2a4680ccf7ea00b e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(8) || 'xyz"')
-4c1456cde49126ec e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(8) || 'xyz"', 2)
-bdbba1eadbd03745 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(8) || 'xyz"}')
-0bda74f77e9b3ed7 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(8) || 'xyz"}') -> '$'
-f05ec95db4992356 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(9) || 'xyz"')
-9d73898cb0737e97 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(9) || 'xyz"', 2)
-18f9b978e3785e50 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(9) || 'xyz"}')
-11bed3703eb58d84 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(9) || 'xyz"}') -> '$'
-7d7b932f35e4c41e e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(10) || 'xyz"')
-b27a1935683881df e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(10) || 'xyz"', 2)
-6e92799721cfbbfd e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(10) || 'xyz"}')
-fe319a52162ae172 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(10) || 'xyz"}') -> '$'
-32106b188e410ca4 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(12) || 'xyz"')
-134704b9b261a8ba e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(12) || 'xyz"', 2)
-e875eaf3af778ed2 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(12) || 'xyz"}')
-cb46bca3f0974a79 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(12) || 'xyz"}') -> '$'
-cd8a4d9a8c9c01c4 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(13) || 'xyz"')
-427565b54e94991c e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(13) || 'xyz"', 2)
-fb323205eb1df05c e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(13) || 'xyz"}')
-7a41dd00dac322b1 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(13) || 'xyz"}') -> '$'
-07feebb05fade072 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(31) || 'xyz"')
-29a9cd2b1cc60205 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(31) || 'xyz"', 2)
-bacf5b4620fc1b0f e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(31) || 'xyz"}')
-f8b6d70465a41fe0 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(31) || 'xyz"}') -> '$'
+557f88c2998b46af e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(1) || 'xyz"')
+25136dea13b60003 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(1) || 'xyz"', 2)
+675e8775b699e921 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(1) || 'xyz"}')
+13ae09ae6b64339d e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(1) || 'xyz"}') -> '$'
+13601da8a8ed644b e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(8) || 'xyz"')
+c73780c33cacda33 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(8) || 'xyz"', 2)
+460cd6f39e9bc2c8 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(8) || 'xyz"}')
+e327f3773b349683 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(8) || 'xyz"}') -> '$'
+ece2b5e6218bdcf1 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(9) || 'xyz"')
+bbd5fbf38f5dc83f e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(9) || 'xyz"', 2)
+dbdcdf1affc07817 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(9) || 'xyz"}')
+6a67facf37bcc0bb e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(9) || 'xyz"}') -> '$'
+b01e6e110b958fe0 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(10) || 'xyz"')
+8ef2a0719449d6d7 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(10) || 'xyz"', 2)
+0cd385e711b1a6c9 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(10) || 'xyz"}')
+0667a4e21c25261a e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(10) || 'xyz"}') -> '$'
+9ca295b86582e755 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(12) || 'xyz"')
+bf3dc4d64b06247e e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(12) || 'xyz"', 2)
+92407c9a5e37ad2e e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(12) || 'xyz"}')
+12d699d0389f15d7 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(12) || 'xyz"}') -> '$'
+748c574b170a3eea e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(13) || 'xyz"')
+7818d2c25ca16f60 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(13) || 'xyz"', 2)
+64d0269c82a393e2 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(13) || 'xyz"}')
+704ef1dbaef7f7c5 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(13) || 'xyz"}') -> '$'
+518ebfd7b8279ddf e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(31) || 'xyz"')
+5cbb994f592f9561 e1a8d6c43abd0bf4 SELECT json_valid('"abc' || char(31) || 'xyz"', 2)
+022c8228ad7f70a5 e1a8d6c43abd0bf4 SELECT json('{label:"abc' || char(31) || 'xyz"}')
+1143622d2000b551 e1a8d6c43abd0bf4 SELECT jsonb('{label:"abc' || char(31) || 'xyz"}') -> '$'
 ----
 4d8f068f4757b622 e1a8d6c43abd0bf4 SELECT json_error_position('{a:null,{"h":[1,[1,2,3]],"j":"abc"}:true}')
 971396f60c4b03b8 e1a8d6c43abd0bf4 SELECT json('{a:null,{"h":[1,[1,2,3]],"j":"abc"}:true}')
@@ -859,13 +859,13 @@ d7da39a2c66c3d53 e1a8d6c43abd0bf4 SELECT json('[0xff,-0x10,0X0]')
 cb4481cc80aff991 e1a8d6c43abd0bf4 SELECT json('[Infinity,-Infinity,+Infinity]')
 b21e88de23c34d7d e1a8d6c43abd0bf4 SELECT json('[NaN,-NaN]')
 76ec57254b89dea2 e1a8d6c43abd0bf4 SELECT json('[.5,5.,+5,-.5e3]')
-30c62b5260eb4a62 e1a8d6c43abd0bf4 SELECT json('// line comment' || char(10) || '[1,2]')
+f2d94300368e5ae1 e1a8d6c43abd0bf4 SELECT json('// line comment' || char(10) || '[1,2]')
 8e4b64ed0cdf5a88 e1a8d6c43abd0bf4 SELECT json('/* block */ {x: /* in */ 1}')
-dae903c42da0f419 e1a8d6c43abd0bf4 SELECT json('{x:"line1\' || char(10) || 'line2"}')
+f1ca478d23e5eb0e e1a8d6c43abd0bf4 SELECT json('{x:"line1\' || char(10) || 'line2"}')
 5536425ced30576b e1a8d6c43abd0bf4 SELECT json('"\x41B\v\0"')
 0d1c3d96038625f6 e1a8d6c43abd0bf4 SELECT json('{$a_b:1, _c:2, d$:3}')
-60a59fd339995875 e1a8d6c43abd0bf4 SELECT json('[1' || char(0x2028) || ',2]')
-333e8535573c6b8e e1a8d6c43abd0bf4 SELECT json('[1' || char(0xa0) || ',2]')
+129d7624ada20c55 e1a8d6c43abd0bf4 SELECT json('[1' || char(0x2028) || ',2]')
+6f8ce3f348e5cced e1a8d6c43abd0bf4 SELECT json('[1' || char(0xa0) || ',2]')
 638975e3c52ff149 e1a8d6c43abd0bf4 SELECT jsonb('{a:Infinity}') -> '$.a'
 c550204cc1b6fab8 e1a8d6c43abd0bf4 SELECT jsonb('{a:NaN}') ->> '$.a'
 1e050fdfaf842a17 e1a8d6c43abd0bf4 SELECT hex(jsonb('{a:0x10, b:''x'', c:[1,],}'))
@@ -931,7 +931,7 @@ a3f66f4903739046 1d2ac578cd0f469a SELECT json_type()
 d00d35a2b4dd5fa1 320e48e664dfa30d SELECT json_type('1','$','$')
 e4a5522fad30e361 e1a8d6c43abd0bf4 SELECT json_quote('abc')
 5bc8877bba077b10 e1a8d6c43abd0bf4 SELECT json_quote('a"b\c')
-7e301a853065538b e1a8d6c43abd0bf4 SELECT json_quote('tab' || char(9) || 'nl' || char(10) || 'ctl' || char(1))
+da031a71d40d8748 e1a8d6c43abd0bf4 SELECT json_quote('tab' || char(9) || 'nl' || char(10) || 'ctl' || char(1))
 7d9e0e8b52f7070c e1a8d6c43abd0bf4 SELECT json_quote(123)
 68053558eb89a736 e1a8d6c43abd0bf4 SELECT json_quote(-1.5e300)
 0934423f2c60bf6a e1a8d6c43abd0bf4 SELECT json_quote(9e999)
@@ -1058,16 +1058,16 @@ bd4f43299c9024ab e1a8d6c43abd0bf4 SELECT hex(jsonb('"A"'))
 5f85cc74aac98451 e1a8d6c43abd0bf4 SELECT hex(jsonb('0x1A'))
 9a9597d0cba10896 e1a8d6c43abd0bf4 SELECT hex(jsonb('Infinity'))
 2b2ebf33ce9a6fb8 e1a8d6c43abd0bf4 SELECT hex(jsonb('.5'))
-8d98b2db331dd579 e1a8d6c43abd0bf4 SELECT hex(jsonb('"' || printf('%.20c','a') || '"'))
-f5b936af102f3875 e1a8d6c43abd0bf4 SELECT hex(jsonb('"' || printf('%.300c','a') || '"'))
+f419d2e08accb663 e1a8d6c43abd0bf4 SELECT hex(jsonb('"' || printf('%.20c','a') || '"'))
+575a7507b0d71c0a e1a8d6c43abd0bf4 SELECT hex(jsonb('"' || printf('%.300c','a') || '"'))
 356e3a7cfcf366e4 e1a8d6c43abd0bf4 SELECT hex(jsonb_array(1,'a',NULL,2.5))
 01fa711910d91bd9 e1a8d6c43abd0bf4 SELECT hex(jsonb_object('a',1,'b','x'))
 405b6479eebb576a e1a8d6c43abd0bf4 SELECT jsonb('bad')
 5824fc404433ca1d e1a8d6c43abd0bf4 SELECT json(jsonb(x'0c'))
 ----
 40a3181c6b3eac2b 5819a3bc2d52c300 SELECT json_group_array(v) FROM g
-be553367305e9191 0ba74a54408c76d2 SELECT json_group_array(v) FROM g GROUP BY grp ORDER BY grp
-07a8b6f9cc3f9152 0ba74a54408c76d2 SELECT grp, json_group_object(k,v) FROM g GROUP BY grp ORDER BY grp
+c5641bf7c4b544ad 0ba74a54408c76d2 SELECT json_group_array(v) FROM g GROUP BY grp ORDER BY grp
+aa23168a164bd10e 0ba74a54408c76d2 SELECT grp, json_group_object(k,v) FROM g GROUP BY grp ORDER BY grp
 4d105460cadb6486 5819a3bc2d52c300 SELECT json_group_object(k,v) FROM g
 176b3e6d994d4c1e 5819a3bc2d52c300 SELECT hex(jsonb_group_array(v)) FROM g
 40d4ee080317f091 5819a3bc2d52c300 SELECT json(jsonb_group_array(v)) FROM g
@@ -1090,7 +1090,7 @@ df5c29fa0e88a67e 1d4b9079623ebe39 SELECT id, json_group_object(k,id) OVER (ORDER
 3c47e8ea137ab436 16b4e07bdb7f6bee SELECT id, json_group_object(k,v) OVER (PARTITION BY grp ORDER BY id) FROM g ORDER BY id
 cb284486e0744d7b 1d4b9079623ebe39 SELECT id, hex(jsonb_group_array(id) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)) FROM g
 80790a3eb1369726 1d4b9079623ebe39 SELECT id, json(jsonb_group_object(k,id) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)) FROM g
-6fd78424bb19e909 1d4b9079623ebe39 SELECT id, json_group_array(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM g
+2da5b4263936db18 1d4b9079623ebe39 SELECT id, json_group_array(id) OVER (ORDER BY id RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM g
 8054400d76d7fe25 1d4b9079623ebe39 SELECT id, json_group_array(id) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM g
 0fa1dfb428a1258b 1d4b9079623ebe39 SELECT id, json_group_array(k) OVER w FROM g WINDOW w AS (ORDER BY id DESC ROWS 2 PRECEDING)
 124497f069c39ed5 a1fe04d7d3d249b2 SELECT json_object('items', (SELECT json_group_array(k) FROM g))
@@ -1146,8 +1146,8 @@ d1508ee87dbccdf1 46376557c1836f2e SELECT fullkey FROM json_tree('null')
 9f2404c250fad57a 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_each(j2.json) AS jx WHERE fullkey!=(path || CASE WHEN typeof(key)=='integer' THEN '['||key||']' ELSE '.'||key END)
 d0e7b6641f42f600 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_each(j2.json) AS jx WHERE jx.json<>j2.json
 d0e7b6641f42f600 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_tree(j2.json) AS jx WHERE jx.json<>j2.json
-f97f61903fc5227d 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_each(j2.json) AS jx WHERE jx.value<>jx.atom AND type NOT IN ('array','object')
-f97f61903fc5227d 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_tree(j2.json) AS jx WHERE jx.value<>jx.atom AND type NOT IN ('array','object')
+440a44c4b5d66ad3 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_each(j2.json) AS jx WHERE jx.value<>jx.atom AND type NOT IN ('array','object')
+440a44c4b5d66ad3 97a7e45940bff231 SELECT j2.rowid, jx.rowid, fullkey, path, key FROM j2, json_tree(j2.json) AS jx WHERE jx.value<>jx.atom AND type NOT IN ('array','object')
 7afa52fd6ba28046 e2c9f6e32976ff59 SELECT j2.id, jx.* FROM j2, json_tree(j2.json) AS jx ORDER BY j2.id, jx.id
 72716f18f3a504b4 b80b0205fa80c94a SELECT j2b.id, jx.key, jx.value, jx.type, jx.atom, jx.id, jx.parent, jx.fullkey, jx.path FROM j2b, json_tree(j2b.json) AS jx ORDER BY j2b.id, jx.id
 2c1d04e3b2ef1b3e 97a7e45940bff231 SELECT j2.id, jx.* FROM j2, json_each(j2.json) AS jx
@@ -1159,7 +1159,7 @@ af2b6a2c5f4713d8 37c2c386254ef81f SELECT j2.id, jx.key, jx.type FROM j2b AS j2, 
 73b7dd1d8f6c4277 97a7e45940bff231 SELECT j2.id, typeof(jx.value), hex(jx.value) FROM j2b AS j2, jsonb_each(j2.json) AS jx WHERE jx.type IN ('array','object')
 0dacfbebcf3aeaee 97a7e45940bff231 SELECT j2.id, typeof(jx.json) FROM j2b AS j2, json_each(j2.json) AS jx LIMIT 3
 435980dc4384f373 e2c9f6e32976ff59 SELECT j2.id, jx.fullkey FROM j2, json_tree(j2.json) AS jx WHERE jx.key = 'type' ORDER BY 1, 2
-df81e880afb3cf3d d8b090e5cc968c06 SELECT DISTINCT jx.type FROM j2, json_tree(j2.json) AS jx ORDER BY 1
+ac84a14d54b458f7 d8b090e5cc968c06 SELECT DISTINCT jx.type FROM j2, json_tree(j2.json) AS jx ORDER BY 1
 ----
 b238548dbad22ca3 4f1b9848e53fa46c SELECT *, 'NL' FROM t1 CROSS JOIN t2 WHERE EXISTS(SELECT 1 FROM json_each(t1.json,'$.items') AS Z WHERE Z.value==t2.id)
 82a7a6f3e3f522b3 ffae502ea797ad6b SELECT *, 'NL' FROM t2 CROSS JOIN t1 WHERE EXISTS(SELECT 1 FROM json_each(t1.json,'$.items') AS Z WHERE Z.value==t2.id)
@@ -1171,16 +1171,16 @@ af070dacd9a6f218 9beccb167ae1741e SELECT t2.id FROM t2 JOIN json_each((SELECT js
 ----
 8f49f3f476e74dae 4366250dfaea3f14 SELECT * FROM t1 LEFT JOIN t2 ON (SELECT b FROM json_each ORDER BY 1)
 ----
-c2c073ddc973265c c4411cde8908e7e2 SELECT DISTINCT user.name FROM user, json_each(user.phone) WHERE json_each.value LIKE '704-%' ORDER BY 1
-76b9189a8696c52f c4411cde8908e7e2 SELECT DISTINCT user.name FROM user, json_each(user.phoneb) WHERE json_each.value LIKE '704-%' ORDER BY 1
+939d235669186cb3 c4411cde8908e7e2 SELECT DISTINCT user.name FROM user, json_each(user.phone) WHERE json_each.value LIKE '704-%' ORDER BY 1
+eb0f3f488d479112 c4411cde8908e7e2 SELECT DISTINCT user.name FROM user, json_each(user.phoneb) WHERE json_each.value LIKE '704-%' ORDER BY 1
 b00a5741ca47a405 48d626c9fec9024b SELECT user.name, json_each.key, json_each.value FROM user, json_each(user.phone) ORDER BY 1, 2
-97e20b9a3339a0c1 ceb30061cc02c955 SELECT user.name, count(*) FROM user, json_each(user.phoneb) GROUP BY 1
+bc70f55b5301f738 ceb30061cc02c955 SELECT user.name, count(*) FROM user, json_each(user.phoneb) GROUP BY 1
 ----
 9530544c35628cc0 7c1e8bd0251b2250 SELECT name FROM user WHERE phone LIKE '704-%' UNION SELECT user.name FROM user, json_each(user.phone) WHERE json_valid(user.phone) AND json_each.value LIKE '704-%'
 bd061f252a26dabe f3771a896aa2e39f SELECT user.name, json_each.* FROM user, json_each(user.phone) ORDER BY user.rowid
 ----
 e034f8c484183431 fabba5f42ec7a38c SELECT big.rowid, fullkey, value FROM big, json_tree(big.json) WHERE json_tree.type NOT IN ('object','array') ORDER BY +big.rowid, +json_tree.id
-81afeaa34c4c8223 fabba5f42ec7a38c SELECT big.rowid, fullkey, value FROM big, json_tree(jsonb(big.json)) WHERE json_tree.type NOT IN ('object','array') ORDER BY +big.rowid, +json_tree.id
+8eba0695b4e796a1 fabba5f42ec7a38c SELECT big.rowid, fullkey, value FROM big, json_tree(jsonb(big.json)) WHERE json_tree.type NOT IN ('object','array') ORDER BY +big.rowid, +json_tree.id
 7421b20c900cba00 fabba5f42ec7a38c SELECT big.rowid, fullkey, atom FROM big, json_tree(big.json) WHERE atom IS NOT NULL ORDER BY +big.rowid, +json_tree.id
 7cf191fce8287ccb 49d56a007b10d856 SELECT DISTINCT json_extract(big.json,'$.id') FROM big, json_tree(big.json,'$.partlist') WHERE json_tree.key='uuid' AND json_tree.value='6fa5181e-5721-11e5-a04e-57f3d7b32808'
 5e7ede0141e6965e 49d56a007b10d856 SELECT DISTINCT json_extract(big.json,'$.id') FROM big, json_tree(big.json,'$') WHERE json_tree.key='uuid' AND json_tree.value='6fa5181e-5721-11e5-a04e-57f3d7b32808'
@@ -1223,24 +1223,24 @@ a3ffbd5aa427e931 49aa3dbdc992028d SELECT * FROM t1, json_tree(x)
 6192d20257095283 ac2b79f9fe6d7702 SELECT * FROM json_each('{"\u0017":1}')
 50f66f5b7dd29462 46376557c1836f2e SELECT * FROM json_tree('{"a\"b":{"c.d":[1]}}')
 ----
-7932612d94fb9fb0 631e295612096a30 SELECT a.value, b.value FROM a RIGHT JOIN b ON a.value = b.value
+04c8fc3a124bb9d7 631e295612096a30 SELECT a.value, b.value FROM a RIGHT JOIN b ON a.value = b.value
 185ec5bda83c654e c22f73a82369df9c SELECT a.value, b.value FROM json_each('["a", "c", null]') AS b LEFT JOIN json_each('["a", "b", null]') AS a ON a.value = b.value
-3ee7a585264a53c8 7cdde5915dffcaf0 SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a RIGHT JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
-f2bfa11f251c2bdf ec124652e9b9d1ed SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a RIGHT JOIN b ON a.value = b.value
-8019d293355da886 651d0a967c8062a7 SELECT a.value, b.value FROM a RIGHT JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
-0c6d26df39eae851 301c609b7f0250bd SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a FULL JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
+6da4307312565f5c 7cdde5915dffcaf0 SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a RIGHT JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
+32caca3416120f7e ec124652e9b9d1ed SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a RIGHT JOIN b ON a.value = b.value
+749f982b19b1787f 651d0a967c8062a7 SELECT a.value, b.value FROM a RIGHT JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
+acfd453193e61f3b 301c609b7f0250bd SELECT a.value, b.value FROM json_each('["a", "b", null]') AS a FULL JOIN json_each('["a", "c", null]') AS b ON a.value = b.value
 ----
 57dcaf6f6de56646 d77557c577480144 SELECT value, t1.* FROM json_each('7') NATURAL RIGHT JOIN t1 WHERE (a,b) IN (SELECT a, b FROM t1)
 ----
 73bc3b75a8c124f5 1fc517b67b906cd1 SELECT value, t1.* FROM json_each('17') NATURAL RIGHT JOIN t1 WHERE (a,b) IN (SELECT rowid, b FROM t1)
 2fbe0ee8be05c6a1 1fc517b67b906cd1 SELECT value, t1.* FROM json_each('null') NATURAL RIGHT JOIN t1 WHERE (a,b) IN (SELECT rowid, b FROM t1)
-88f9393595c3fd90 651d0a967c8062a7 SELECT quote(a.key), b.value FROM a RIGHT JOIN json_each('["a","c"]') AS b ON a.key=b.value
+12d8fab9cc21abe5 651d0a967c8062a7 SELECT quote(a.key), b.value FROM a RIGHT JOIN json_each('["a","c"]') AS b ON a.key=b.value
 ----
-c67fb8bd13be80ae db2177ef4e4a8db5 SELECT * FROM t6 WHERE 1 IN (SELECT value FROM json_each(x))
+553541d7b0c47cf1 db2177ef4e4a8db5 SELECT * FROM t6 WHERE 1 IN (SELECT value FROM json_each(x))
 ----
 64bede02e3e17bcb 48f80d613ac01d26 SELECT * FROM t6 WHERE (EXISTS (SELECT 1 FROM json_each(t6.c) AS x WHERE x.value=1))
 89c6ffa0d62e8875 a9db0ccd24fb6c7e SELECT * FROM t WHERE(EXISTS(SELECT 1 FROM json_each(t.json,'$.foo') j WHERE j.value = 'meep'))
-2adcf09183887530 b5934b7172c5f8c5 SELECT * FROM t6 WHERE 4 IN (SELECT value FROM json_each(t6.c, '$.b'))
+e029b45e0c761fff b5934b7172c5f8c5 SELECT * FROM t6 WHERE 4 IN (SELECT value FROM json_each(t6.c, '$.b'))
 fa7cedac077c25ed 640b39fb9b876229 SELECT a, (SELECT sum(value) FROM json_each(c, '$.b')) FROM t6
 43d11220cb02f308 924c525dab01e666 SELECT a, (SELECT group_concat(key) FROM json_tree(c)) FROM t6
 ----
@@ -1375,9 +1375,9 @@ be4170f959ade9bd 24565f70da8cb291 SELECT doc.id, count(j.key) FROM doc LEFT JOIN
 ab0f235ad9d22466 70cb84279064acad SELECT doc.id, j.fullkey, j.atom FROM doc, json_tree(doc.b, '$.n') AS j ORDER BY doc.id, j.id
 548165db77fe2353 c91840e64af33a66 SELECT doc.id, paths.p, j.key, j.value FROM doc, paths, json_each(doc.body, paths.p) AS j
 2c22982e43095b5f 80d6849cb6b18bd2 SELECT doc.id, paths.p, j.fullkey FROM paths, doc, json_tree(doc.body, paths.p) AS j
-177471a6b35ee011 34501072271fc2af SELECT tag.name, (SELECT group_concat(doc.id) FROM doc, json_each(doc.body, '$.tags') AS j WHERE j.value = tag.name) FROM tag
+aa28c7934084730e 34501072271fc2af SELECT tag.name, (SELECT group_concat(doc.id) FROM doc, json_each(doc.body, '$.tags') AS j WHERE j.value = tag.name) FROM tag
 1ed27b8ed8904812 ad7dd211e3640a57 SELECT tag.name FROM tag WHERE EXISTS (SELECT 1 FROM doc, json_each(doc.body, '$.tags') AS j WHERE j.value = tag.name AND doc.id = 2)
-19e7620842c6e160 4abbe136aa3e8105 SELECT doc.id FROM doc WHERE 'z' IN (SELECT value FROM json_each(doc.body, '$.tags'))
+a4219a5a12ddc3ee 4abbe136aa3e8105 SELECT doc.id FROM doc WHERE 'z' IN (SELECT value FROM json_each(doc.body, '$.tags'))
 b7c0a04d57b35415 c71697a4d9a4a87d SELECT doc.id FROM doc WHERE (SELECT count(*) FROM json_each(doc.body, '$.tags')) >= 2
 8800fa4edff86642 1752f99007e846d8 SELECT doc.id, j.value FROM doc CROSS JOIN json_each(doc.body, '$.tags') AS j
 22b1a3f17f342711 1752f99007e846d8 SELECT doc.id, j.value FROM json_each(doc.body, '$.tags') AS j, doc
@@ -1389,12 +1389,12 @@ ebf3dcaf3ebe115d 557304895ea39fc1 SELECT a.key, b.key, c.key FROM json_each('{"p
 ce6fdd01ed578865 1b1249c024407ce3 SELECT a.value FROM json_each('[1,2,3]') AS a WHERE a.value NOT IN (SELECT value FROM json_each('[2]'))
 8a885dbdc492ac7d 893ef43e7f78e20a SELECT j.value, t.w FROM tag AS t JOIN json_each('["z","x","q"]') AS j ON j.value = t.name
 f4ad864239fa852d f3532bc19e385804 SELECT j.value, t.w FROM json_each('["z","x","q"]') AS j LEFT JOIN tag AS t ON j.value = t.name
-262752a89512aa2c 49271f34e059fda2 SELECT j.value, t.w FROM tag AS t RIGHT JOIN json_each('["z","x","q"]') AS j ON j.value = t.name
+39ba8fd139d33a74 49271f34e059fda2 SELECT j.value, t.w FROM tag AS t RIGHT JOIN json_each('["z","x","q"]') AS j ON j.value = t.name
 b1c16aedd724e5d1 d98408e695ac22e5 SELECT j.key, j.value FROM doc, json_each(doc.body) AS j WHERE doc.id = 5
 02a514181f57e440 d98408e695ac22e5 SELECT j.key, j.value FROM doc, json_each(doc.body) AS j WHERE doc.id = 1 AND j.key = 'n'
 a23f658f0cf15f9a 1752f99007e846d8 SELECT doc.id, json_group_array(j.value) FROM doc, json_each(doc.body, '$.tags') AS j GROUP BY doc.id
-74b3dd940de29001 dc31dfba3ef56fba SELECT j.value, count(*) FROM doc, json_each(doc.body, '$.tags') AS j GROUP BY j.value ORDER BY 2 DESC, 1
-8a356e6e780cc18d f457f6a17df5e92b SELECT DISTINCT j.value FROM doc, json_each(doc.body, '$.tags') AS j ORDER BY 1
+0d54247b9fa4bd59 dc31dfba3ef56fba SELECT j.value, count(*) FROM doc, json_each(doc.body, '$.tags') AS j GROUP BY j.value ORDER BY 2 DESC, 1
+881c1acaeedec424 f457f6a17df5e92b SELECT DISTINCT j.value FROM doc, json_each(doc.body, '$.tags') AS j ORDER BY 1
 c1b7049961bf8ec3 37098dd5cb724a43 SELECT doc.id, j.value FROM doc, json_each(doc.body, '$.tags') AS j WHERE j.value > 'x' ORDER BY j.value, doc.id
 87336adfb95bcd69 8e6870a0033a8c56 SELECT doc.id, j.* FROM doc, json_each(doc.body) AS j WHERE j.type = 'object'
 6e390bd2f572e3d0 8e6870a0033a8c56 SELECT doc.id, j.* FROM doc, json_tree(doc.body) AS j WHERE j.parent IS NULL
@@ -1452,7 +1452,7 @@ afa2a528ba5f9e00 ac2b79f9fe6d7702 SELECT group_concat(key, ',') FROM json_each('
 9582a413c397f8a7 ac2b79f9fe6d7702 SELECT json_group_array(value) FROM json_each('[1,[2],{"a":3}]')
 d21faf6060e5c750 ac2b79f9fe6d7702 SELECT json_group_object(key, value) FROM json_each('{"a":[1],"b":{"c":2}}')
 66216dc5078ab4c1 46376557c1836f2e SELECT json_group_array(value) FROM json_tree('[1,[2],{"a":3}]') WHERE atom IS NOT NULL
-a47619bd226bcb9d 6ff02cf69ad35a21 SELECT type, count(*) FROM json_tree('[1,[2,"x"],{"a":3,"b":null}]') GROUP BY type ORDER BY type
+bc32fa6ed42b8fa8 6ff02cf69ad35a21 SELECT type, count(*) FROM json_tree('[1,[2,"x"],{"a":3,"b":null}]') GROUP BY type ORDER BY type
 f217b425fd03108e 0b815bd05f707731 SELECT value FROM json_each('[1,2,3]') WHERE value = (SELECT max(value) FROM json_each('[1,2,3]'))
 a935fa3a03ee7857 59ce7b954da1d9e9 SELECT value, row_number() OVER (ORDER BY value DESC) FROM json_each('[3,1,2]')
 fc85611624edd491 59ce7b954da1d9e9 SELECT key, value, sum(value) OVER (ORDER BY key) FROM json_each('{"b":2,"a":1,"c":3}')

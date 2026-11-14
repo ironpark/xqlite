@@ -534,11 +534,12 @@ SQLite 데이터베이스(main, temp, `ATTACH`)가 아닌 이름 붙은 스키�
   - `insert.zig`의 `tableAffinity()`: STRICT 테이블에서 방금 낸 `OP_MakeRecord`를 `OP_TypeCheck`로 바꾸고 다시 냅니다.
   - `where_code.zig`의 가상 테이블 루프: IN 값을 레지스터에 읽은 `OP_Column`·`OP_Rowid`를 다시 냅니다.
   - 그 밑의 `addOp3`(C의 `sqlite3VdbeAddOp3()`)는 `aux.zig` 밖에 보이지 않습니다. 예전의 `addOp0`~`addOp4`, `addOp4Int`, `addOp4Str`, `addOpList`, `goto_`, `jumpHere`, `currentAddr`는 없습니다.
-- **레지스터와 커서 할당**: `p.newReg()`, `p.newRegs(n)`(이어진 n개의 첫째), `p.newCursor()`, `p.newCursors(n)`(`Parse`의 메서드)이 `n_mem`·`n_tab`을 늘리고 타입 있는 값을 돌려줍니다. 잠깐 쓰는 레지스터는 `expr.temp(p)`·`expr.tempRange(p, n)`이 주는 `Temp`입니다.
-  - `Temp`는 레지스터(`.reg`)와 개수를 들고 있고 `.release(p)`로 돌려줍니다. 받은 블록의 끝에서 돌려주는 곳은 `defer`로 적습니다. `tempRange(p, 0)`은 아무것도 들지 않은 `Temp.none`입니다.
-  - 값이 임시 레지스터에 있을 수도, 남의 레지스터에 있을 수도 있는 곳(`expr_code.codeTemp()`의 결과 등)은 `Temp.borrowed(reg)`로 구분하며, 이것의 `release()`는 아무것도 하지 않습니다.
-  - 돌려주지 않는 레지스터는 `.keep()`으로 꺼냅니다. `p.newReg()`와 달리 풀에 있던 번호를 다시 쓸 수 있습니다. `Temp.adopt(reg)`는 `newReg()`로 받은 것을 풀에 넘길 때, `.first()`는 범위의 첫 레지스터만 돌려줄 때 씁니다(둘 다 SQLite의 동작을 그대로 둔 한 곳씩).
-  - 다시 쓰이는 레지스터는 반납한 시점과 순서에 따라 정해지므로, 반납 자리를 옮기면 바이트코드가 달라집니다.
+- **레지스터와 커서 할당**: `p.newReg()`, `p.newRegs(n)`(이어진 n개의 첫째), `p.newCursor()`, `p.newCursors(n)`(`Parse`의 메서드)이 `n_mem`·`n_tab`을 늘리고 타입 있는 값을 돌려줍니다. 잠깐 쓰는 레지스터는 `p.temp()`·`p.tempRange(n)`으로 받고, 범위(`Parse.TempScope`)가 끝날 때 한꺼번에 돌려줍니다.
+  - 범위는 `const temps = p.tempScope(); defer temps.end(p);`로 엽니다. 함수 전체이거나, 레지스터가 필요한 블록입니다. 루프 안에서 받는 레지스터는 루프 본문 안에 범위를 둡니다(아니면 반복마다 새 레지스터를 씁니다).
+  - 범위가 열려 있지 않을 때 받은 레지스터는 돌려주지 않습니다. 문장이 끝날 때까지 값이 살아 있어야 하는 레지스터는 `p.newReg()`로 받습니다. 호출한 쪽의 범위가 돌려주면 안 되기 때문입니다.
+  - 임시 레지스터를 호출한 쪽에 돌려주는 함수(`expr_code.codeTemp()`, `delete.generateIndexKey()`)는 그 레지스터를 감싸는 범위를 열지 않습니다. 레지스터는 호출한 쪽의 범위에 속합니다. `p.tempUnused(reg)`는 방금 받은 것이 필요 없을 때 바로 돌려줍니다.
+  - 서브루틴이나 코루틴을 코딩한 뒤에는 `p.forgetTemps()`를 부릅니다. 그 전에 받은 레지스터는 비어 있든 쓰는 중이든 다시 쓰지 않습니다(서브루틴의 레지스터를 호출 주변의 코드와 나눠 쓰면 안 됩니다).
+  - SQLite는 레지스터마다 `sqlite3ReleaseTempReg()`를 부릅니다. 그래서 레지스터 번호가 SQLite와 다릅니다([differences.md](sqlite/differences.md#내부-구현의-차이)).
   - 개수(`newRegs`, `newCursors`, `tempRange`, `Addr.plus`, `Reg.at`, `Cursor.at`)는 어느 정수 타입이든 받습니다. 할당하지 않고 다음 번호를 미리 보는 곳은 `p.nextReg()`·`p.nextCursor()`이고, `n_mem`·`n_tab`을 저장했다 되돌리는 곳만 필드를 그대로 씁니다. pragma는 C처럼 정해진 번호의 레지스터를 씁니다(`pragma.zig`의 `Reg` 상수 `result_reg`, 무결성 검사의 `ck`).
 - **이미 낸 명령 고치기**: `aux.getOp`, `changeP1`~`changeP3`, `changeOpcode`, `changeToNoop`, `jumpHereOrPopInst`는 `Addr`를 받고, `changeP4`·`changeP4Str`은 `?Addr`(null은 마지막 명령)를 받습니다. `changeP1`~`changeP3`의 값은 opcode에 따라 뜻이 달라 `i32`입니다.
   - 점프 대상을 나중에 정하는 곳은 `aux.setJump(v, addr, to)`(`to`는 `Label`, `Addr`, `Jump`)이고, `landHere(v, addr)`는 다음 명령으로 가는 `setJump`입니다.

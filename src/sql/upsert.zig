@@ -175,10 +175,11 @@ pub fn doUpdate(p: *Parse, top: *Upsert, t: *Table, idx: ?*Index, cur: Cursor) O
     if (idx) |ix| if (cur != data_cur) {
         // Move the table cursor to the conflicting row.
         if (t.hasRowid()) {
-            const rowid = expr_mod.temp(p);
-            defer rowid.release(p);
-            _ = aux.emit(v, .IdxRowid, .{ cur, rowid.reg });
-            _ = aux.emit(v, .SeekRowid, .{ data_cur, 0, rowid.reg });
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const rowid = p.temp();
+            _ = aux.emit(v, .IdxRowid, .{ cur, rowid });
+            _ = aux.emit(v, .SeekRowid, .{ data_cur, 0, rowid });
         } else {
             const pk = build.primaryKeyIndex(t).?;
             const n_pk: i32 = pk.n_key_col;

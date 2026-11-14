@@ -419,8 +419,7 @@ pub fn addParseSchemaOp(v: *Vdbe, i_db: i32, where: ?[]const u8, p5: u16) void {
 /// temporary registers.
 pub fn endCoroutine(v: *Vdbe, reg_yield: Reg) void {
     _ = emit(v, .EndCoroutine, .{reg_yield});
-    v.parse.?.n_temp_reg = 0;
-    v.parse.?.n_range_reg = 0;
+    v.parse.?.forgetTemps();
 }
 
 /// Port of sqlite3VdbeRunOnlyOnce().

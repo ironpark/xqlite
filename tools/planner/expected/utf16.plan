@@ -17,7 +17,7 @@ b38f13ab50c40f4f 11f7e283509b854e SELECT a FROM t WHERE d = 'x' ORDER BY a
 9a8ffa682522c47f 8f97783108ee4caa SELECT min(b), max(b), min(c), max(c), min(d), max(d) FROM t
 f6389d39d1a32b5b 8f97783108ee4caa SELECT b, length(b), octet_length(b), hex(b), upper(b), lower(b), unicode(b) FROM t ORDER BY a
 96ba3216ac9153d8 8f97783108ee4caa SELECT substr(b, 2), substr(b, -2, 1), instr(b, 'l'), instr(b, x'6c00'), quote(b), replace(b, 'l', 'L') FROM t ORDER BY a
-3162322d0cce387f 8f97783108ee4caa SELECT b LIKE 'h%', b LIKE '%É%', b GLOB '*l*', b || '-' || a, a || b, trim(d), rtrim(d) FROM t ORDER BY a
+d3788fbf3e684d7d 8f97783108ee4caa SELECT b LIKE 'h%', b LIKE '%É%', b GLOB '*l*', b || '-' || a, a || b, trim(d), rtrim(d) FROM t ORDER BY a
 92c6c83def816117 be2c674adbac4d93 SELECT a FROM t WHERE b LIKE 'h%'
 339b54d4ec7aebd0 545199e7be1b2ceb SELECT a FROM t WHERE b GLOB 'a*' ORDER BY a
 9da1c345c480fe78 b7d2f5c08412dac0 SELECT a FROM t WHERE c LIKE 'a%' ORDER BY a
@@ -47,8 +47,8 @@ d74b7f2691a793cd 6b3c51fa99a558f1 UPDATE t SET b = b || 'ñ' WHERE a < 3 RETURNI
 002a67c1b802b44a d868fed4cf6c8a6e DELETE FROM t WHERE b = 'abc' RETURNING a
 8cfd9d9e9c21863a e3b0c44298fc1c14 INSERT INTO w VALUES ('Zé', 0) ON CONFLICT(k) DO UPDATE SET v = excluded.v || 'é' RETURNING k, v
 db170462490ddd98 e3b0c44298fc1c14 REPLACE INTO w VALUES ('a', 'r')
-03744e844a329492 e3b0c44298fc1c14 ALTER TABLE t ADD COLUMN f TEXT DEFAULT 'défaut'
-037123b45339fd1a e3b0c44298fc1c14 ALTER TABLE t RENAME COLUMN c TO cé
+8421aa178b10d13f e3b0c44298fc1c14 ALTER TABLE t ADD COLUMN f TEXT DEFAULT 'défaut'
+06d5a6748238b4f1 e3b0c44298fc1c14 ALTER TABLE t RENAME COLUMN c TO cé
 d608d0db70741f7f be2c674adbac4d93 CREATE TABLE n AS SELECT b, upper(b) AS u FROM t
 3b0bb5522ec4e9a3 a11561641fe00712 CREATE VIEW v AS SELECT b, 'vé' AS k FROM t WHERE a < 5; SELECT * FROM v ORDER BY b
 79c9414f27d9a67d e3b0c44298fc1c14 CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO w VALUES (new.b || '·t', 'trig'); END; INSERT INTO t(b) VALUES ('trigé'); SELECT k, v FROM w WHERE v = 'trig'

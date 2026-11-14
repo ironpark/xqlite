@@ -215,9 +215,9 @@ fn isLikeOrGlob(p: *Parse, e: *Expr, prefix: *?*Expr, is_complete: *bool, no_cas
                 aux.reprepareOnBind(v, right.i_column, false);
                 if (is_complete.* and right.token()[1] != 0) {
                     // Keep an OP_Variable for sqlite3_bind_parameter_name().
-                    const param = expr_mod.temp(p);
-                    defer param.release(p);
-                    _ = ec.codeTarget(p, right, param.reg);
+                    const temps = p.tempScope();
+                    defer temps.end(p);
+                    _ = ec.codeTarget(p, right, p.temp());
                     aux.changeP3(v, aux.here(v).plus(-1), 0);
                 }
             }

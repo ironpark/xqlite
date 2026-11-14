@@ -51,6 +51,7 @@ SQLite가 아닌 방언(PostgreSQL, MariaDB, MSSQL, Oracle)은 UTF-8 데이터�
   - `OP_IsTypeReg`: P3 레지스터 값의 타입이 P5의 타입 중 하나이면 P2로 점프합니다(SQLite에서는 P1이 -1인 `OP_IsType`). `OP_IsType`은 늘 P1 커서의 P3번 열을 봅니다. `PRAGMA integrity_check`가 VIRTUAL 생성 열과 친화성 변환 뒤의 값에 씁니다.
   - `OP_Clear`: 변경 수를 세는지는 P5(1이면 셈)이고, P3은 지운 행 수를 더할 레지스터이거나 0입니다(SQLite에서는 P3가 -1이면 세기만, 양수이면 그 레지스터에도 더함).
 - 실행에 쓰이지 않던 피연산자를 SQLite와 같게 하려고 채우던 것은 뺐습니다. `RIGHT JOIN`의 Bloom 필터에 넣는 `OP_FilterAdd`의 P5(SQLite에서는 바로 앞 `OP_IdxInsert`에 줄 `OPFLAG_USESEEKRESULT`가 여기 붙음), `x IN (x, ...)`처럼 같은 쪽과 비교하는 자리의 `OP_NotNull`·`OP_IsNull`의 P3·P4·P5(SQLite는 비교의 것을 그대로 둠)입니다.
+- 임시 레지스터는 하나씩 반납하지 않고 코드 생성기의 범위가 끝날 때 한꺼번에 반납합니다(`Parse.TempScope`). SQLite가 돌려주지 않고 두는 레지스터는 처음부터 새 레지스터로 받고, 서브루틴을 코딩한 뒤에는 그 전에 받아 쓰는 중이던 것도 다시 쓰지 않습니다. 그래서 같은 명령이라도 레지스터 번호가 SQLite와 다르고, 문장이 쓰는 레지스터가 조금 많을 수 있습니다.
 - `ANALYZE`는 `sqlite_stat1`만 만듭니다. SQLite 기본 빌드처럼 `SQLITE_ENABLE_STAT4`가 꺼져 있습니다.
 - collation은 SQLite처럼 이름마다 인코딩별 정의를 둡니다. 데이터베이스 인코딩의 정의가 없으면 다른 인코딩의 정의를 그대로 씁니다(UTF-16be, UTF-16le, UTF-8 순). SQLite의 `synthCollSeq()`는 그것을 인코딩 칸에 복사해 두지만, 고르는 정의와 비교할 때의 변환은 같습니다. 한 가지 다른 경우는 응용이 내장 collation(NOCASE 등)을 UTF-8로 지운 뒤 UTF-16 데이터베이스에서 쓰는 것입니다. SQLite는 정의가 없다는 오류를 내고 xqlite는 내장 정의를 씁니다.
 - UTF-16 데이터베이스에서 `OP_String8`은 처음 실행될 때 UTF-16 사본을 프로그램의 arena에 만들어 P4로 바꿉니다(C는 `sqlite3DbMalloc()`한 버퍼를 `P4_DYNAMIC`으로).

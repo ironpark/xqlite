@@ -43,7 +43,7 @@ f6e3aea0038c533a b561a6bb5357655b select name, ncol from pragma_table_list where
 8d206158b7dd0e1f 182d37cd569b560c select name from pragma_pragma_list where name like 'table%' order by 1
 c19632d3e4b2953b 182ed790c0a3be97 select s.name, i.name from sqlite_schema s, pragma_table_info(s.name) i where s.type='table' order by 1,2
 890e6b52daafe168 182ed790c0a3be97 select s.name, i.name from sqlite_schema s join pragma_index_list(s.name) i order by 1,2
-be1b9164d380ac44 1f249dd94b3f6b69 select s.name, count(*) from sqlite_schema s, pragma_table_info(s.name) group by 1 order by 1
+31c44569655fd947 1f249dd94b3f6b69 select s.name, count(*) from sqlite_schema s, pragma_table_info(s.name) group by 1 order by 1
 6ec6b0e5f20a940b fa8241458538d5d9 select t.name, c.name from pragma_table_list t, pragma_table_info(t.name) c where t.type='table' and t.schema='main' order by 1,2
 3d578054732a795a 9cdafca725c07f82 select * from pragma_table_info('t1') where arg='t1'
 70634905f1449f4c 9cdafca725c07f82 select * from pragma_table_info where arg='t1'
@@ -147,8 +147,8 @@ eefe83a6977efcc1 47d62b3dbd939a61 select * from t1 where a = (select max(value) 
 a8bb951ec82b6ee3 37dd39e61f52e580 select * from generate_series(1,5) intersect select * from generate_series(3,8)
 fecd3ec319f419c8 8666078a3b6c5142 select * from generate_series(1,5) except select * from generate_series(3,8)
 71533fb957dec07b 3617f5fcba25dfd5 select distinct value%3 from generate_series(1,20)
-18a049d9e2c48429 0bab279914a3bfd1 select value%3 as m, count(*) from generate_series(1,20) group by m
-c0c9421b417181b1 0bab279914a3bfd1 select value%3 as m, count(*) from generate_series(1,20) group by m having count(*)>6
+f9714eae9ab3e94b 0bab279914a3bfd1 select value%3 as m, count(*) from generate_series(1,20) group by m
+16e1be217df6473e 0bab279914a3bfd1 select value%3 as m, count(*) from generate_series(1,20) group by m having count(*)>6
 59cb6b2965a2524b 029a562d68cab4eb select value, row_number() over (order by value desc) from generate_series(1,4)
 b407f8eda8ab7e27 3e7db08021e670b4 select value, sum(value) over (rows between 1 preceding and current row) from generate_series(1,5)
 a1832e866109c7fc 4364eedaa7e040d0 with c(x) as (select value from generate_series(1,4)) select * from c
@@ -205,7 +205,7 @@ a067fb71d75d0ed9 51343d3d6ca1e173 select * from generate_series(1,9) where value
 0d74643a36a57388 8d7cd0729a9e30da select addr, opcode, p4, subprog from bytecode('insert into t1 values(3,''x'',1)')
 29072cd4d04bb5f3 8d7cd0729a9e30da select addr, opcode, subprog from bytecode('insert into t1 values(3,''x'',1)') where subprog is null
 3c3e2804c38fd9ae 8d7cd0729a9e30da select count(*) from bytecode('update t1 set b=1')
-a85573d032593b68 ffd23a21490de01f select opcode, count(*) from bytecode('select * from t1, t2 where t1.a=t2.x') group by 1 order by 1
+ff18c1450d17663e ffd23a21490de01f select opcode, count(*) from bytecode('select * from t1, t2 where t1.a=t2.x') group by 1 order by 1
 11c04b6c214a628a 8d7cd0729a9e30da select * from bytecode('select * from t1') where opcode='OpenRead'
 4bd3a33a3129487b 8d7cd0729a9e30da select * from bytecode('select * from t1') where addr between 1 and 3
 4e4eebebb42d6f53 8d7cd0729a9e30da select * from bytecode('select * from t1') limit 2
@@ -303,14 +303,14 @@ e583be999b3ac74f 4515d92c2d02961a select 1 as c_0 from generate_series(1, 1) as 
 cbaff4995f2eb190 7d22717dcb18c5b0 SELECT DISTINCT 'xyz' FROM pragma_cache_size WHERE rowid OR abs(0) ORDER BY 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 c6dac90f25641845 dd501738fef41b68 SELECT DISTINCT name, builtin FROM pragma_function_list WHERE name LIKE 'exter%'
 3241b4fd40d4f980 dd501738fef41b68 SELECT DISTINCT name, builtin FROM pragma_function_list WHERE name='upper' AND builtin
-6ad8830e13abf27e c521753e486341a1 SELECT DISTINCT value FROM generate_series(1,x), t1 ORDER BY 1
+132c220c948983fa c521753e486341a1 SELECT DISTINCT value FROM generate_series(1,x), t1 ORDER BY 1
 fd52a20f2efbd962 d75e67faf583ab5a SELECT name FROM pragma_table_info('t1') ORDER BY cid
 cff23badb67da05d f626091c49ea0c0e SELECT name FROM pragma_table_xinfo('t1')
 83ecba5c2c93765a f0ef1ddd6992c7e7 SELECT name, type FROM pragma_table_list('v1')
 068e3e8c723fbb62 c7f0c7ef96e937b9 SELECT rowid, * FROM generate_series(0,32,5) ORDER BY +value DESC
 1be13207f4f97cfb 38e97dc762045e66 SELECT rowid, * FROM generate_series(0,32,5) ORDER BY value DESC
 d474663b32282403 f0ef1ddd6992c7e7 SELECT strict FROM pragma_table_list('t1')
-4ae17416498d90c5 3b29405e0f854a9e SELECT t4.name, t3.name FROM pragma_table_info('t4') t4 RIGHT JOIN pragma_table_info('t3') t3 ON (t4.name=t3.name)
+1497d3149069c790 3b29405e0f854a9e SELECT t4.name, t3.name FROM pragma_table_info('t4') t4 RIGHT JOIN pragma_table_info('t3') t3 ON (t4.name=t3.name)
 14bf24a04688cdba 57fc41ab5eb405b3 SELECT value FROM generate_series(-9223372036854760000,-9223372036854775808,-10000)
 dff4d7cad854b934 a8a77482a19b7e78 SELECT value FROM generate_series(-9223372036854760000,-9223372036854775808,-10000) WHERE value < -9223372036854770001
 80250ae3fc576e6d 99b6a4f42c3e548e SELECT value FROM generate_series(-9223372036854775808, 9223372036854775807, 2) WHERE value BETWEEN 0 AND 6
@@ -378,7 +378,7 @@ e3daaef86221bf97 bc5af525173a39c0 SELECT value FROM generate_series(922337203685
 fbe09a602ecba905 fbe09a602ecba905 SELECT x, y, value FROM t2 JOIN (t1 RIGHT JOIN generate_series(t2.y,5) AS value)
 842bd85164dc28a4 ef1d9ecc72b07314 SELECT x.*, '|' FROM sqlite_schema, pragma_foreign_key_check(name) AS x WHERE type='table' ORDER BY x."table"
 3d84bfa1ddb65319 3d84bfa1ddb65319 UPDATE pragma_encoding SET encoding='UTF-8' RETURNING a, b, *
-90d1ab96de89a927 ed453160345ce7ce WITH cst(rsx, rsy) AS ( SELECT 100, 100 ), cst2(minx, maxx, stepx, miny, maxy, stepy, qualitativex, qualitativey) AS ( SELECT NULL, NULL, NULL, NULL, NULL, NULL, 0, 0 ), ds0(m, n, x, y, x2, y2, title, size, mark, label, markmode) AS ( SELECT 1, 2, 3, 4, 5, 6, 7 , 8, 9, 10, 11 ), ds(m, n, x, y, x2, y2, title, size, mark, label, markmode) AS ( SELECT m, n, x, y, x2, y2, title, size, mark, label, markmode FROM ds0 WINDOW w AS (PARTITION BY m, x ORDER BY n) ), d(m, n, x, y, x2, y2, labelx,labely,title,size,mark,label,markmode) AS ( SELECT m, n, x, y, x2, y2, x, y, title, size, mark, label, markmode FROM ds, cst2 ), ylabels(y, label) AS ( SELECT y, MIN(labely) FROM d GROUP BY y ), yaxis(maxy, miny, stepy , minstepy) AS ( WITH xt0(minx, maxx) AS ( SELECT coalesce(miny, min(min(y2), min(y))), coalesce(maxy, max(max(y2), max(y))) + qualitativey FROM d, cst2 ), xt1(mx, mn) AS (SELECT maxx, minx FROM xt0), xt2(mx, mn, step) AS (SELECT mx, mn, (mx-mn) FROM xt1), xt3(mx, mn, ms) AS ( SELECT mx, mn, first_value(rs) OVER (order by x desc) AS ms FROM (SELECT mx, mn, step, f,(mx-mn) as rng, 1.0*step/f as rs, 1.0*(mx-mn)/(step/f) AS x FROM xt2, (SELECT 1 AS f UNION ALL SELECT 2 UNION ALL SELECT 4 UNION ALL SELECT 5)) AS src WHERE x < 10 limit 1), xt4(minstepy) AS ( SELECT MIN(abs(y2-y)) FROM d WHERE y2 != y ) SELECT (mx/ms)*ms, (mn/ms)*ms, coalesce(stepy, ms), coalesce(minstepy, ms, stepy) FROM xt3, cst2,xt4 ), distinct_mark_n_m(mark, ze, zem, title) AS ( SELECT DISTINCT mark, n AS ze, m AS zem, title FROM ds0 ), facet0(m, mi, title, radial) AS ( SELECT md, row_number() OVER () - 1, title, 'radial' IN (SELECT mark FROM distinct_mark_n_m WHERE zem = md) FROM (SELECT DISTINCT zem AS md, title AS title FROM distinct_mark_n_m ORDER BY 2, 1) ), facet(m, mi, xorigin, yorigin, title, radial) AS ( SELECT m, mi, rsx * 1.2 * IFNULL(CASE WHEN ( 0 ) > 0 THEN mi / ( 0 ) ELSE mi % ( 2 ) END, mi), rsy * 1.2 * IFNULL(CASE WHEN ( 2 ) > 0 THEN mi / ( 2 ) ELSE mi / ( 0 ) END, 0), title, radial FROM facet0, cst ), radygrid(m, mi, tty, wty, ttx, ttx2, xorigin, yorigin) AS ( SELECT m, mi, rsy / 2 / ((maxy-miny)/stepy) * (value-1) AS tty, coalesce(NULL, miny + stepy * (value-1)) AS wty, xorigin, xorigin+rsx, xorigin + rsx / 2, yorigin + rsy / 2 FROM generate_series(1), yaxis, cst, facet LEFT JOIN ylabels ON ylabels.y = (miny + (value-1) * stepy) WHERE radial AND stop = 1+1.0*(maxy-miny)/stepy ), ypos(m, mi, pcx, pcy, radial) AS ( SELECT m, mi, xorigin, yorigin + CASE WHEN 0 BETWEEN miny AND maxy THEN rsy - (0 - miny) * rsy / (maxy-miny) WHEN 0 >= maxy THEN 0 ELSE rsy END, radial FROM yaxis, cst, facet WHERE NOT radial UNION ALL SELECT m, mi, xorigin + rsx / 2, yorigin + (CASE WHEN 0 BETWEEN miny AND maxy THEN rsy - (0 - miny) * rsy / 2 / (maxy-miny) WHEN 0 >= maxy THEN 0 ELSE rsy END ) / 2, radial FROM yaxis, cst, facet WHERE radial ) SELECT * FROM radygrid , ypos
+6183a379726ab74c ed453160345ce7ce WITH cst(rsx, rsy) AS ( SELECT 100, 100 ), cst2(minx, maxx, stepx, miny, maxy, stepy, qualitativex, qualitativey) AS ( SELECT NULL, NULL, NULL, NULL, NULL, NULL, 0, 0 ), ds0(m, n, x, y, x2, y2, title, size, mark, label, markmode) AS ( SELECT 1, 2, 3, 4, 5, 6, 7 , 8, 9, 10, 11 ), ds(m, n, x, y, x2, y2, title, size, mark, label, markmode) AS ( SELECT m, n, x, y, x2, y2, title, size, mark, label, markmode FROM ds0 WINDOW w AS (PARTITION BY m, x ORDER BY n) ), d(m, n, x, y, x2, y2, labelx,labely,title,size,mark,label,markmode) AS ( SELECT m, n, x, y, x2, y2, x, y, title, size, mark, label, markmode FROM ds, cst2 ), ylabels(y, label) AS ( SELECT y, MIN(labely) FROM d GROUP BY y ), yaxis(maxy, miny, stepy , minstepy) AS ( WITH xt0(minx, maxx) AS ( SELECT coalesce(miny, min(min(y2), min(y))), coalesce(maxy, max(max(y2), max(y))) + qualitativey FROM d, cst2 ), xt1(mx, mn) AS (SELECT maxx, minx FROM xt0), xt2(mx, mn, step) AS (SELECT mx, mn, (mx-mn) FROM xt1), xt3(mx, mn, ms) AS ( SELECT mx, mn, first_value(rs) OVER (order by x desc) AS ms FROM (SELECT mx, mn, step, f,(mx-mn) as rng, 1.0*step/f as rs, 1.0*(mx-mn)/(step/f) AS x FROM xt2, (SELECT 1 AS f UNION ALL SELECT 2 UNION ALL SELECT 4 UNION ALL SELECT 5)) AS src WHERE x < 10 limit 1), xt4(minstepy) AS ( SELECT MIN(abs(y2-y)) FROM d WHERE y2 != y ) SELECT (mx/ms)*ms, (mn/ms)*ms, coalesce(stepy, ms), coalesce(minstepy, ms, stepy) FROM xt3, cst2,xt4 ), distinct_mark_n_m(mark, ze, zem, title) AS ( SELECT DISTINCT mark, n AS ze, m AS zem, title FROM ds0 ), facet0(m, mi, title, radial) AS ( SELECT md, row_number() OVER () - 1, title, 'radial' IN (SELECT mark FROM distinct_mark_n_m WHERE zem = md) FROM (SELECT DISTINCT zem AS md, title AS title FROM distinct_mark_n_m ORDER BY 2, 1) ), facet(m, mi, xorigin, yorigin, title, radial) AS ( SELECT m, mi, rsx * 1.2 * IFNULL(CASE WHEN ( 0 ) > 0 THEN mi / ( 0 ) ELSE mi % ( 2 ) END, mi), rsy * 1.2 * IFNULL(CASE WHEN ( 2 ) > 0 THEN mi / ( 2 ) ELSE mi / ( 0 ) END, 0), title, radial FROM facet0, cst ), radygrid(m, mi, tty, wty, ttx, ttx2, xorigin, yorigin) AS ( SELECT m, mi, rsy / 2 / ((maxy-miny)/stepy) * (value-1) AS tty, coalesce(NULL, miny + stepy * (value-1)) AS wty, xorigin, xorigin+rsx, xorigin + rsx / 2, yorigin + rsy / 2 FROM generate_series(1), yaxis, cst, facet LEFT JOIN ylabels ON ylabels.y = (miny + (value-1) * stepy) WHERE radial AND stop = 1+1.0*(maxy-miny)/stepy ), ypos(m, mi, pcx, pcy, radial) AS ( SELECT m, mi, xorigin, yorigin + CASE WHEN 0 BETWEEN miny AND maxy THEN rsy - (0 - miny) * rsy / (maxy-miny) WHEN 0 >= maxy THEN 0 ELSE rsy END, radial FROM yaxis, cst, facet WHERE NOT radial UNION ALL SELECT m, mi, xorigin + rsx / 2, yorigin + (CASE WHEN 0 BETWEEN miny AND maxy THEN rsy - (0 - miny) * rsy / 2 / (maxy-miny) WHEN 0 >= maxy THEN 0 ELSE rsy END ) / 2, radial FROM yaxis, cst, facet WHERE radial ) SELECT * FROM radygrid , ypos
 85f66b09ae73fd85 8bedc6e47a9009bf WITH data(v) AS ( SELECT value FROM generate_series(1,35,3) UNION ALL SELECT value FROM generate_series(10,30,4) UNION ALL SELECT value FROM generate_series(20,50,5) UNION ALL SELECT value FROM generate_series(30,60,6) UNION ALL SELECT value FROM generate_series(1,50,7) UNION ALL SELECT value FROM generate_series(10,80,8) ) SELECT v FROM data ORDER BY v
 ----
 bceb0c8b121be252 af2b7d335967f022 SELECT t0.c0, v0.c0, vt0.name FROM v0, t0 LEFT JOIN pragma_table_info('t0') AS vt0 ON vt0.name LIKE 'c0' WHERE v0.c0 == 0
@@ -427,7 +427,7 @@ bacdd431d6df7b90 b561a6bb5357655b select type, name, ncol from pragma_table_list
 aadeabea7a9c3196 e3b0c44298fc1c14 drop table vx
 2cf58a846cca2ff8 2cf58a846cca2ff8 drop table vn
 aadeabea7a9c3196 e3b0c44298fc1c14 drop table if exists vx
-329108d974014acf e3b0c44298fc1c14 alter table vx rename to vy
+ea676d476bbf1cba e3b0c44298fc1c14 alter table vx rename to vy
 1203f738a6936af0 1203f738a6936af0 alter table vx add column w
 a6c4fbae88e16128 a6c4fbae88e16128 alter table vx rename column start to s
 fda02dbdb9c622cd fda02dbdb9c622cd alter table vx drop column start

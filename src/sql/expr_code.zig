@@ -45,10 +45,6 @@ const Walker = walker.Walker;
 const WRC = walker.WRC;
 const SRT = select_mod.SRT;
 
-const Temp = expr_mod.Temp;
-const temp = expr_mod.temp;
-const tempRange = expr_mod.tempRange;
-
 /// sqlite3ExprCodeExprList() flags (SQLITE_ECEL_*).
 pub const ECEL_DUP: u8 = 0x01;
 pub const ECEL_FACTOR: u8 = 0x02;
@@ -118,13 +114,13 @@ fn exprCodeSubselect(p: *Parse, e: *Expr) Reg {
 }
 
 /// Port of exprVectorRegister(): the register of field `field` of a
-/// vector (held if it is a temporary to release), with its expression in
-/// `out_expr`.
-fn exprVectorRegister(p: *Parse, v: *Expr, field: usize, reg_select: Reg, tmp: *Expr, out_expr: **Expr) Temp {
+/// vector (a temporary of the caller's scope if it had to be coded),
+/// with its expression in `out_expr`.
+fn exprVectorRegister(p: *Parse, v: *Expr, field: usize, reg_select: Reg, tmp: *Expr, out_expr: **Expr) Reg {
     const op = v.op;
     if (op == TK.REGISTER) {
         out_expr.* = expr_mod.vectorFieldSubexpr(v, field);
-        return .borrowed(Reg.from(v.i_table).at(field));
+        return Reg.from(v.i_table).at(field);
     }
     if (op == TK.SELECT) {
         // Wrap the subquery column so its affinity, but not its collation,
@@ -132,7 +128,7 @@ fn exprVectorRegister(p: *Parse, v: *Expr, field: usize, reg_select: Reg, tmp: *
         tmp.* = .{ .op = TK.SELECT_COLUMN, .left = v, .i_column = @intCast(field) };
         tmp.i_table = @intCast(v.x.select.?.e_list.?.len());
         out_expr.* = tmp;
-        return .borrowed(reg_select.at(field));
+        return reg_select.at(field);
     }
     if (op == TK.VECTOR) {
         out_expr.* = v.x.list.?.at(field).expr.?;
@@ -173,19 +169,20 @@ fn codeVectorCompare(p: *Parse, e: *Expr, dest: Reg, op: u8, p5: vi.CmpP5) void 
         var tmp1: Expr = .{ .op = 0 };
         var tmp2: Expr = .{ .op = 0 };
         if (addr_cmp) |a| aux.landHere(v, a);
-        const t1 = exprVectorRegister(p, left, i, reg_left, &tmp1, &pl);
-        const t2 = exprVectorRegister(p, right, i, reg_right, &tmp2, &pr);
+        // The fields of this comparison, given back after it.
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const r1 = exprVectorRegister(p, left, i, reg_left, &tmp1, &pl);
+        const r2 = exprVectorRegister(p, right, i, reg_right, &tmp2, &pr);
         addr_cmp = aux.here(v);
-        codeCompare(p, pl, pr, opx, t1.reg, t2.reg, done, p5, is_commuted);
-        t1.release(p);
-        t2.release(p);
+        codeCompare(p, pl, pr, opx, r1, r2, done, p5, is_commuted);
         if ((opx == TK.LT or opx == TK.GT) and i < n_left - 1) {
             addr_cmp = aux.emit(v, .ElseEq, .{});
         }
         if (p5.null_eq) {
             _ = aux.emit(v, .Integer, .{ 0, dest });
         } else {
-            _ = aux.emit(v, .ZeroOrNull, .{ t1.reg, dest, t2.reg });
+            _ = aux.emit(v, .ZeroOrNull, .{ r1, dest, r2 });
         }
         if (i == n_left - 1) break;
         if (opx == TK.EQ) {
@@ -205,15 +202,17 @@ fn evalRhsFirst(e: *const Expr) bool {
     return e.left.?.flags.Subquery and !e.right.?.flags.Subquery;
 }
 
-/// The operands of a binary operator, as codeTemp() leaves them, and the
-/// jump of codeOperands() over the operator when one is NULL.
+/// The registers of the operands of a binary operator, as codeTemp()
+/// leaves them, and the jump of codeOperands() over the operator when
+/// one is NULL.
 const Operands = struct {
-    left: Temp,
-    right: Temp,
+    left: Reg,
+    right: Reg,
     is_null: ?Addr = null,
 };
 
-/// Code both operands of a binary operator with codeTemp(). With
+/// Code both operands of a binary operator with codeTemp(), in the
+/// caller's scope. With
 /// `skip_null` this is a port of exprComputeOperands(): the operand with
 /// a subquery is coded last and skipped (jump returned) if the other is
 /// NULL. Otherwise the left is coded first.
@@ -225,13 +224,13 @@ fn codeOperands(p: *Parse, e: *Expr, skip_null: bool) Operands {
     const v = vdbe(p);
     if (evalRhsFirst(e) and expr_mod.canBeNull(e.right.?)) {
         const right = codeTemp(p, e.right);
-        const is_null = aux.emit(v, .IsNull, .{right.reg});
+        const is_null = aux.emit(v, .IsNull, .{right});
         return .{ .left = codeTemp(p, e.left), .right = right, .is_null = is_null };
     }
     const left = codeTemp(p, e.left);
     var is_null: ?Addr = null;
     if (e.right.?.flags.Subquery and expr_mod.canBeNull(e.left.?)) {
-        is_null = aux.emit(v, .IsNull, .{left.reg});
+        is_null = aux.emit(v, .IsNull, .{left});
     }
     return .{ .left = left, .right = codeTemp(p, e.right), .is_null = is_null };
 }
@@ -542,10 +541,10 @@ pub fn codeRhsOfIN(p: *Parse, e: *Expr, tab_cur: Cursor, allow_bloom_arg: bool) 
             aff = Aff.numeric;
         }
         key_info_opt.?.coll[0] = expr_mod.inCollSeq(p, e.left);
-        const t1 = temp(p);
-        const t2 = temp(p);
-        const r1 = t1.reg;
-        const r2 = t2.reg;
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const r1 = p.temp();
+        const r2 = p.temp();
         const aff_str = [1]u8{aff};
         for (list.slice()) |item| {
             const e2 = item.expr.?;
@@ -560,8 +559,6 @@ pub fn codeRhsOfIN(p: *Parse, e: *Expr, tab_cur: Cursor, allow_bloom_arg: bool) 
             _ = aux.emitStr(v, .MakeRecord, .{ r1, 1, r2 }, &aff_str);
             _ = aux.emitInt(v, .IdxInsert, .{ tab_cur, r2, r1 }, 1);
         }
-        t1.release(p);
-        t2.release(p);
     }
     if (sig) |s| s.complete = true;
     if (key_info_opt) |k| aux.changeP4(v, addr, .{ .keyinfo = k });
@@ -570,7 +567,7 @@ pub fn codeRhsOfIN(p: *Parse, e: *Expr, tab_cur: Cursor, allow_bloom_arg: bool) 
         aux.landHere(v, once);
         // Subroutine return.
         _ = aux.emit(v, .Return, .{ e.y.sub.reg_return, e.y.sub.addr, 1 });
-        expr_mod.clearTempRegCache(p);
+        p.forgetTemps();
     }
 }
 
@@ -648,7 +645,7 @@ pub fn codeSubselect(p: *Parse, e: *Expr) Reg {
 
     // Subroutine return.
     _ = aux.emit(v, .Return, .{ e.y.sub.reg_return, e.y.sub.addr, 1 });
-    expr_mod.clearTempRegCache(p);
+    p.forgetTemps();
     return r_reg;
 }
 
@@ -687,9 +684,10 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
     );
 
     // The left side, in registers. It is not factored out, as
-    // OP_Affinity may be applied to it below.
+    // OP_Affinity may be applied to it below. A register coded for it is
+    // never given back, as in C.
     p.ok_const_factor = false;
-    var r_lhs = exprCodeVector(p, left).keep();
+    var r_lhs = exprCodeVectorKept(p, left);
     p.ok_const_factor = ok_const_factor;
 
     // Without a b-tree, compare with each value in turn.
@@ -697,37 +695,40 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
         const list = e.x.list.?;
         const coll = expr_mod.inCollSeq(p, e.left);
         const label_ok = aux.newLabel(p);
+        const temps = p.tempScope();
+        defer temps.end(p);
         // NULL if any of the values compared is NULL, if that matters.
-        const ck_null: Temp = if (dest_if_null != dest_if_false) temp(p) else .none;
-        defer ck_null.release(p);
-        if (ck_null.held()) {
-            _ = aux.emit(v, .BitAnd, .{ r_lhs, r_lhs, ck_null.reg });
+        const ck_null: Reg = if (dest_if_null != dest_if_false) p.temp() else .none;
+        if (!ck_null.isNone()) {
+            _ = aux.emit(v, .BitAnd, .{ r_lhs, r_lhs, ck_null });
         }
         for (list.slice(), 0..) |item, ii| {
+            // The value, given back after its comparison.
+            const value_temps = p.tempScope();
+            defer value_temps.end(p);
             const value = codeTemp(p, item.expr);
-            if (ck_null.held() and expr_mod.canBeNull(item.expr.?)) {
-                _ = aux.emit(v, .BitAnd, .{ ck_null.reg, value.reg, ck_null.reg });
+            if (!ck_null.isNone() and expr_mod.canBeNull(item.expr.?)) {
+                _ = aux.emit(v, .BitAnd, .{ ck_null, value, ck_null });
             }
-            value.release(p);
             const p4: vi.P4 = if (coll) |c| .{ .collseq = c } else .notused;
             // A value that is the left side itself is in if it is not
             // NULL.
             if (ii < list.len() - 1 or dest_if_null != dest_if_false) {
-                if (r_lhs != value.reg) {
-                    _ = aux.emit45(v, .Eq, .{ r_lhs, label_ok, value.reg }, p4, .init(zaff[0], .{}));
+                if (r_lhs != value) {
+                    _ = aux.emit45(v, .Eq, .{ r_lhs, label_ok, value }, p4, .init(zaff[0], .{}));
                 } else {
                     _ = aux.emit(v, .NotNull, .{ r_lhs, label_ok });
                 }
             } else {
-                if (r_lhs != value.reg) {
-                    _ = aux.emit45(v, .Ne, .{ r_lhs, dest_if_false, value.reg }, p4, .init(zaff[0], .{ .jump_if_null = true }));
+                if (r_lhs != value) {
+                    _ = aux.emit45(v, .Ne, .{ r_lhs, dest_if_false, value }, p4, .init(zaff[0], .{ .jump_if_null = true }));
                 } else {
                     _ = aux.emit(v, .IsNull, .{ r_lhs, dest_if_false });
                 }
             }
         }
-        if (ck_null.held()) {
-            _ = aux.emit(v, .IsNull, .{ ck_null.reg, dest_if_null });
+        if (!ck_null.isNone()) {
+            _ = aux.emit(v, .IsNull, .{ ck_null, dest_if_null });
             _ = aux.emit(v, .Goto, .{ 0, dest_if_false });
         }
         aux.place(v, label_ok);
@@ -743,7 +744,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
             const a = zaff[0];
             if (a >= Aff.text and a != expr_mod.affinity(left)) {
                 // Work on a copy, which OP_Affinity may change.
-                const r_tmp = temp(p).keep();
+                const r_tmp = p.newReg();
                 _ = aux.emit(v, .Copy, .{ r_lhs, r_tmp, 0 });
                 r_lhs = r_tmp;
                 _ = aux.emitStr(v, .Affinity, .{ r_lhs, 1 }, zaff[0..1]);
@@ -755,7 +756,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
         while (i < n_vector and ai_map[i] == i) i += 1;
         if (i != n_vector) {
             const r_lhs_orig = r_lhs;
-            r_lhs = tempRange(p, n_vector).keep();
+            r_lhs = p.newRegs(n_vector);
             for (0..n_vector) |k| {
                 _ = aux.emit(v, .Copy, .{ r_lhs_orig.at(k), r_lhs.at(ai_map[k]), 0 });
             }
@@ -816,15 +817,16 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
     const next_row: ?Label = if (n_vector > 1) aux.newLabel(p) else null;
     const dest_not_null = if (next_row) |l| Jump.of(l) else dest_if_false;
     for (0..n_vector) |i| {
-        const column = temp(p);
-        defer column.release(p);
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const column = p.temp();
         const x = expr_mod.vectorFieldSubexpr(left, i);
         const coll = if (e.useXSelect())
             expr_mod.binaryCompareCollSeq(p, x, e.x.select.?.e_list.?.at(i).expr.?)
         else
             expr_mod.inCollSeq(p, x);
-        _ = aux.emit(v, .Column, .{ tab_cur, ai_map[i], column.reg });
-        _ = aux.emit4(v, .Ne, .{ r_lhs.at(ai_map[i]), dest_not_null, column.reg }, if (coll) |c| .{ .collseq = c } else .notused);
+        _ = aux.emit(v, .Column, .{ tab_cur, ai_map[i], column });
+        _ = aux.emit4(v, .Ne, .{ r_lhs.at(ai_map[i]), dest_not_null, column }, if (coll) |c| .{ .collseq = c } else .notused);
     }
     _ = aux.emit(v, .Goto, .{ 0, dest_if_null });
     if (next_row) |l| {
@@ -960,14 +962,25 @@ pub fn codeMove(p: *Parse, from: Reg, to: Reg, n_reg: i32) void {
 }
 
 /// Port of exprCodeVector(): code a scalar or vector into consecutive
-/// registers; returns the first, held if it is a temporary to release.
-fn exprCodeVector(p: *Parse, e: *Expr) Temp {
+/// registers; returns the first. A scalar may be in a temporary of the
+/// caller's scope (codeTemp()).
+fn exprCodeVector(p: *Parse, e: *Expr) Reg {
+    return exprCodeVectorInto(p, e, .temp);
+}
+
+/// exprCodeVector() whose register no scope gives back: a scalar that
+/// needs one gets a new register (as C's callers keep the temporary).
+fn exprCodeVectorKept(p: *Parse, e: *Expr) Reg {
+    return exprCodeVectorInto(p, e, .new_reg);
+}
+
+fn exprCodeVectorInto(p: *Parse, e: *Expr, into: CodeInto) Reg {
     const n_result = expr_mod.vectorSize(e);
-    if (n_result == 1) return codeTemp(p, e);
-    if (e.op == TK.SELECT) return .borrowed(codeSubselect(p, e));
+    if (n_result == 1) return codeSomewhere(p, e, into).reg;
+    if (e.op == TK.SELECT) return codeSubselect(p, e);
     const result = p.newRegs(n_result);
     for (e.x.list.?.slice(), 0..) |item, i| codeFactorable(p, item.expr, result.at(i));
-    return .borrowed(result);
+    return result;
 }
 
 /// Port of setDoNotMergeFlagOnCopy().
@@ -1066,23 +1079,21 @@ fn codeTargetAndOr(p: *Parse, e: *Expr, target: Reg) Reg {
     var r2: Reg = undefined;
     // The operand coded with codeTemp(), given back on return (where
     // C's caller, sqlite3ExprCodeTarget(), releases it).
-    var t: Temp = .none;
-    defer t.release(p);
+    const temps = p.tempScope();
+    defer temps.end(p);
     if (evalRhsFirst(e)) {
         // The right side first; it may decide the result alone.
         r2 = codeTarget(p, e.right, target);
         reg_ss = r2;
         addr_skip = aux.emitAny(v, skip_op, skip_shape, .{r2});
-        t = codeTemp(p, e.left);
-        r1 = t.reg;
+        r1 = codeTemp(p, e.left);
     } else {
         r1 = codeTarget(p, e.left, target);
         if (e.right.?.flags.Subquery) {
             reg_ss = r1;
             addr_skip = aux.emitAny(v, skip_op, skip_shape, .{r1});
         }
-        t = codeTemp(p, e.right);
-        r2 = t.reg;
+        r2 = codeTemp(p, e.right);
     }
     _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .reg, .reg }, .{ r2, r1, target });
     if (addr_skip) |skip| {
@@ -1169,17 +1180,13 @@ fn exprPartidxExprLookup(p: *Parse, e: *Expr, target: Reg) Reg {
 pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
     const v = vdbe(p);
     var in_reg: Reg = out;
-    // Operands coded with codeTemp(), given back on return.
-    var t1: Temp = .none;
-    var t2: Temp = .none;
     var p5: vi.CmpP5 = .{};
     var e_opt = e_arg;
     std.debug.assert(out.int() > 0 and out.int() <= p.n_mem);
 
-    defer {
-        t1.release(p);
-        t2.release(p);
-    }
+    // Operands coded with codeTemp(), given back on return.
+    const temps = p.tempScope();
+    defer temps.end(p);
 
     while (true) {
         const e = e_opt orelse {
@@ -1307,15 +1314,13 @@ pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
                     codeVectorCompare(p, e, out, op, p5);
                 } else {
                     const o = codeOperands(p, e, e.flags.Subquery and !p5.null_eq);
-                    t1 = o.left;
-                    t2 = o.right;
                     addr_is_null = o.is_null;
                     _ = aux.emit(v, .Integer, .{ 1, in_reg });
-                    codeCompare(p, left, e.right.?, op, t1.reg, t2.reg, aux.here(v).plus(2), p5, e.flags.Commuted);
+                    codeCompare(p, left, e.right.?, op, o.left, o.right, aux.here(v).plus(2), p5, e.flags.Commuted);
                     if (p5.null_eq) {
                         _ = aux.emit(v, .Integer, .{ 0, in_reg });
                     } else {
-                        _ = aux.emit(v, .ZeroOrNull, .{ t1.reg, in_reg, t2.reg });
+                        _ = aux.emit(v, .ZeroOrNull, .{ o.left, in_reg, o.right });
                         if (addr_is_null) |a| {
                             _ = aux.emit(v, .Goto, .{ 0, aux.here(v).plus(2) });
                             aux.landHere(v, a);
@@ -1331,10 +1336,8 @@ pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
             },
             TK.PLUS, TK.STAR, TK.MINUS, TK.REM, TK.BITAND, TK.BITOR, TK.SLASH, TK.LSHIFT, TK.RSHIFT, TK.CONCAT => {
                 const o = codeOperands(p, e, e.flags.Subquery);
-                t1 = o.left;
-                t2 = o.right;
                 const addr_is_null = o.is_null;
-                _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .reg, .reg }, .{ t2.reg, t1.reg, out });
+                _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .reg, .reg }, .{ o.right, o.left, out });
                 // xqlite: the width of the result's integer type, which
                 // the dialect checks (0 in SQLite's dialect).
                 if (e.xq_type != 0) switch (op) {
@@ -1358,28 +1361,28 @@ pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
                     return out;
                 }
                 var temp_x: Expr = .{ .op = TK.INTEGER, .flags = .{ .IntValue = true, .TokenOnly = true }, .u = .{ .value = 0 } };
-                t1 = codeTemp(p, &temp_x);
-                t2 = codeTemp(p, e.left);
-                _ = aux.emit(v, .Subtract, .{ t2.reg, t1.reg, out });
+                const r1 = codeTemp(p, &temp_x);
+                const r2 = codeTemp(p, e.left);
+                _ = aux.emit(v, .Subtract, .{ r2, r1, out });
                 if (e.xq_type != 0) aux.changeP5(v, typing.arithWidth(p, e));
                 return in_reg;
             },
             TK.BITNOT, TK.NOT => {
-                t1 = codeTemp(p, e.left);
-                _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .reg, .int }, .{ t1.reg, in_reg });
+                const r1 = codeTemp(p, e.left);
+                _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .reg, .int }, .{ r1, in_reg });
                 return in_reg;
             },
             TK.TRUTH => {
-                t1 = codeTemp(p, e.left);
+                const r1 = codeTemp(p, e.left);
                 const is_true = expr_mod.truthValue(e.right.?);
                 const b_normal = e.op2 == TK.IS;
-                _ = aux.emitInt(v, .IsTrue, .{ t1.reg, in_reg, @intFromBool(!is_true) }, @intFromBool(is_true != b_normal));
+                _ = aux.emitInt(v, .IsTrue, .{ r1, in_reg, @intFromBool(!is_true) }, @intFromBool(is_true != b_normal));
                 return in_reg;
             },
             TK.ISNULL, TK.NOTNULL => {
                 _ = aux.emit(v, .Integer, .{ 1, out });
-                t1 = codeTemp(p, e.left);
-                const addr = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{t1.reg});
+                const r1 = codeTemp(p, e.left);
+                const addr = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{r1});
                 _ = aux.emit(v, .Integer, .{ 0, out });
                 aux.landHere(v, addr);
                 return in_reg;
@@ -1399,8 +1402,8 @@ pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
                     const w = typing.arithWidth(p, e);
                     if (w != 0 and ctype.eqlNoCase(e.token(), "sum")) {
                         var zero: Expr = .{ .op = TK.INTEGER, .flags = .{ .IntValue = true, .TokenOnly = true }, .u = .{ .value = 0 } };
-                        t1 = codeTemp(p, &zero);
-                        _ = aux.emit5(v, .Add, .{ t1.reg, reg, out }, w);
+                        const r1 = codeTemp(p, &zero);
+                        _ = aux.emit5(v, .Add, .{ r1, reg, out }, w);
                         return out;
                     }
                 }
@@ -1507,9 +1510,9 @@ pub fn codeTarget(p: *Parse, e_arg: ?*Expr, out: Reg) Reg {
                 if (e.aff_expr == OE.Ignore.int()) {
                     _ = aux.emit(v, .Halt, .{ RC.OK, OE.Ignore.int() });
                 } else {
-                    t1 = codeTemp(p, e.left);
+                    const r1 = codeTemp(p, e.left);
                     // P3 of OP_Halt: the register of the message.
-                    _ = aux.emit(v, .Halt, .{ @as(i32, if (p.trigger_tab != null) RC.CONSTRAINT_TRIGGER else RC.ERROR), e.aff_expr, t1.reg });
+                    _ = aux.emit(v, .Halt, .{ @as(i32, if (p.trigger_tab != null) RC.CONSTRAINT_TRIGGER else RC.ERROR), e.aff_expr, r1 });
                 }
                 return in_reg;
             },
@@ -1537,7 +1540,7 @@ fn codeCase(p: *Parse, e: *Expr, out: Reg) void {
         const del = dup(p, xe) orelse return;
         // The register may be copied into the result, so it must not
         // be reused.
-        expr_mod.toRegister(del, exprCodeVector(p, del).keep());
+        expr_mod.toRegister(del, exprCodeVectorKept(p, del));
         op_compare.left = del;
         test_expr = &op_compare;
     }
@@ -1595,18 +1598,16 @@ fn codeFunction(p: *Parse, e: *Expr, out: Reg) Reg {
         if (i < 32 and expr_mod.isConstant(p, item.expr)) const_mask |= @as(u32, 1) << @intCast(i);
         if (def.func_flags.NEEDCOLL and coll == null) coll = expr_mod.collSeq(p, item.expr);
     };
-    // The first register of the arguments.
-    var args: Temp = .none;
-    defer args.release(p);
+    // The first register of the arguments (none for an empty list:
+    // OP_Function reads no register then).
+    const temps = p.tempScope();
+    defer temps.end(p);
+    var args: Reg = .none;
     if (farg) |f| {
         if (const_mask != 0) {
-            args = .borrowed(p.newRegs(n_farg));
-        } else if (n_farg == 0) {
-            // An empty list: what C's sqlite3GetTempRange(pParse, 0)
-            // returns, taking nothing.
-            args = .borrowed(p.i_range_reg);
+            args = p.newRegs(n_farg);
         } else {
-            args = tempRange(p, n_farg);
+            args = p.tempRange(n_farg);
         }
         // length(), typeof() and octet_length() of a column need not load
         // all of it.
@@ -1617,7 +1618,7 @@ fn codeFunction(p: *Parse, e: *Expr, out: Reg) Reg {
                 a0.op2 = @intCast(def.func_flags.only(FUNC.BYTELEN).int());
             }
         }
-        _ = codeExprList(p, f, args.reg, .none, ECEL_FACTOR);
+        _ = codeExprList(p, f, args, .none, ECEL_FACTOR);
     }
     // A virtual table may overload the function when its first argument
     // (the second for infix LIKE, GLOB, REGEXP and MATCH, whose left
@@ -1633,7 +1634,7 @@ fn codeFunction(p: *Parse, e: *Expr, out: Reg) Reg {
     if (def.func_flags.NEEDCOLL) {
         _ = aux.emit4(v, .CollSeq, .{}, .{ .collseq = coll orelse coll_mod.dfltColl(p.db) });
     }
-    _ = aux.addFunctionCall(p, @bitCast(const_mask), args.reg, out, @intCast(n_farg), def, .fromNC(.fromInt(e.op2)));
+    _ = aux.addFunctionCall(p, @bitCast(const_mask), args, out, @intCast(n_farg), def, .fromNC(.fromInt(e.op2)));
     return out;
 }
 
@@ -1691,20 +1692,49 @@ pub fn nullRegisterRange(p: *Parse, reg: Reg, n_reg: i32) void {
     p.ok_const_factor = ok_const_factor;
 }
 
-/// Port of sqlite3ExprCodeTemp(): code `e` into some register, `.reg` of
-/// the result, which is held if it is a temporary for the caller to
-/// release.
-pub fn codeTemp(p: *Parse, e_arg: ?*Expr) Temp {
+/// Port of sqlite3ExprCodeTemp(): code `e` into some register and return
+/// it. The register is the value's own if it already is in one (a
+/// constant, a column cached, ...), or else a temporary taken with
+/// p.temp() in the caller's scope: valid until that scope ends.
+pub fn codeTemp(p: *Parse, e: ?*Expr) Reg {
+    return codeSomewhere(p, e, .temp).reg;
+}
+
+/// Where codeSomewhere() codes a value that is not in a register yet.
+const CodeInto = enum {
+    /// A temporary of the caller's scope (codeTemp()).
+    temp,
+    /// A new register, never given back.
+    new_reg,
+};
+
+/// The register codeSomewhere() leaves a value in; `fresh` if it was
+/// taken for it (a temporary or a new register) rather than the value's
+/// own.
+const Coded = struct { reg: Reg, fresh: bool };
+
+/// codeTemp(), also telling whether the register was taken for the value.
+fn codeTempFresh(p: *Parse, e: ?*Expr) Coded {
+    return codeSomewhere(p, e, .temp);
+}
+
+/// The body of codeTemp() and its variants: it opens no scope, so that a
+/// temporary it takes belongs to the caller's.
+fn codeSomewhere(p: *Parse, e_arg: ?*Expr, into: CodeInto) Coded {
     const e = expr_mod.skipCollateAndLikely(e_arg);
     if (constFactorOk(p) and e != null and e.?.op != TK.REGISTER and expr_mod.isConstantNotJoin(p, e)) {
-        return .borrowed(codeRunJustOnce(p, e.?, null));
+        return .{ .reg = codeRunJustOnce(p, e.?, null), .fresh = false };
     }
-    const t = temp(p);
-    const r = codeTarget(p, e, t.reg);
-    if (r == t.reg) return t;
-    // The value is elsewhere: the temporary goes back at once.
-    t.release(p);
-    return .borrowed(r);
+    const t = switch (into) {
+        .temp => p.temp(),
+        .new_reg => p.newReg(),
+    };
+    const r = codeTarget(p, e, t);
+    if (r == t) return .{ .reg = t, .fresh = true };
+    // The value is elsewhere: a temporary goes back at once (codeTarget()
+    // gave back its own, so it is the one taken last).
+    if (into == .temp) p.tempUnused(t);
+    return .{ .reg = r, .fresh = false };
 }
 
 /// Port of sqlite3ExprCode(): code `e` into register `target`.
@@ -1793,9 +1823,10 @@ fn codeBetween(p: *Parse, e: *Expr, dest: BetweenDest, jump_if_null: bool) void 
     var comp_left: Expr = .{ .op = TK.GE, .left = del, .right = e.x.list.?.at(0).expr };
     var comp_right: Expr = .{ .op = TK.LE, .left = del, .right = e.x.list.?.at(1).expr };
     var expr_and: Expr = .{ .op = TK.AND, .left = &comp_left, .right = &comp_right };
-    const left = exprCodeVector(p, del);
-    defer left.release(p);
-    expr_mod.toRegister(del, left.reg);
+    // x, read by both comparisons: given back on return.
+    const temps = p.tempScope();
+    defer temps.end(p);
+    expr_mod.toRegister(del, exprCodeVector(p, del));
     switch (dest) {
         .jump => |j| j.f(p, &expr_and, j.to, jump_if_null),
         .reg => |r| {
@@ -1821,12 +1852,8 @@ fn ifTrue(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
     var null_eq = false;
     var op: u8 = e.op;
     // Operands coded with codeTemp(), given back on return.
-    var t1: Temp = .none;
-    var t2: Temp = .none;
-    defer {
-        t1.release(p);
-        t2.release(p);
-    }
+    const temps = p.tempScope();
+    defer temps.end(p);
     switch (op) {
         TK.AND, TK.OR => {
             const alt = expr_mod.simplifiedAndOr(e);
@@ -1861,10 +1888,8 @@ fn ifTrue(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
             }
             if (!expr_mod.isVector(e.left.?)) {
                 const o = codeOperands(p, e, e.flags.Subquery and !null_eq);
-                t1 = o.left;
-                t2 = o.right;
                 const nulls: vi.CmpP5 = if (null_eq) .{ .null_eq = true } else .{ .jump_if_null = jump_if_null };
-                codeCompare(p, e.left.?, e.right.?, op, t1.reg, t2.reg, to, nulls, e.flags.Commuted);
+                codeCompare(p, e.left.?, e.right.?, op, o.left, o.right, to, nulls, e.flags.Commuted);
                 if (o.is_null) |a| {
                     if (jump_if_null) aux.setJump(v, a, to) else aux.landHere(v, a);
                 }
@@ -1872,9 +1897,9 @@ fn ifTrue(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
             }
         },
         TK.ISNULL, TK.NOTNULL => {
-            t1 = codeTemp(p, e.left);
-            if (t1.held()) aux.typeofColumn(v, t1.reg);
-            _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{ t1.reg, to });
+            const c = codeTempFresh(p, e.left);
+            if (c.fresh) aux.typeofColumn(v, c.reg);
+            _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{ c.reg, to });
             return;
         },
         TK.BETWEEN => return codeBetween(p, e, .{ .jump = .{ .f = ifTrue, .to = to } }, jump_if_null),
@@ -1893,8 +1918,7 @@ fn ifTrue(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
     } else if (e.alwaysFalse()) {
         // No-op.
     } else {
-        t1 = codeTemp(p, e);
-        _ = aux.emit(v, .If, .{ t1.reg, to, @intFromBool(jump_if_null or null_eq) });
+        _ = aux.emit(v, .If, .{ codeTemp(p, e), to, @intFromBool(jump_if_null or null_eq) });
     }
 }
 
@@ -1912,12 +1936,8 @@ fn ifFalse(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
     // IS and IS NOT: NULL equals NULL (C sets jumpIfNull to SQLITE_NULLEQ).
     var null_eq = false;
     // Operands coded with codeTemp(), given back on return.
-    var t1: Temp = .none;
-    var t2: Temp = .none;
-    defer {
-        t1.release(p);
-        t2.release(p);
-    }
+    const temps = p.tempScope();
+    defer temps.end(p);
     // The opcode testing the opposite of a comparison: TK_ISNULL is
     // OP_NotNull, TK_NE is OP_Eq, TK_LT is OP_Ge, and so on.
     var op: u8 = @intCast(((@as(i32, e.op) + (TK.ISNULL & 1)) ^ 1) - (TK.ISNULL & 1));
@@ -1957,10 +1977,8 @@ fn ifFalse(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
             }
             if (!expr_mod.isVector(e.left.?)) {
                 const o = codeOperands(p, e, e.flags.Subquery and !null_eq);
-                t1 = o.left;
-                t2 = o.right;
                 const nulls: vi.CmpP5 = if (null_eq) .{ .null_eq = true } else .{ .jump_if_null = jump_if_null };
-                codeCompare(p, e.left.?, e.right.?, op, t1.reg, t2.reg, to, nulls, e.flags.Commuted);
+                codeCompare(p, e.left.?, e.right.?, op, o.left, o.right, to, nulls, e.flags.Commuted);
                 if (o.is_null) |a| {
                     if (jump_if_null) aux.setJump(v, a, to) else aux.landHere(v, a);
                 }
@@ -1968,9 +1986,9 @@ fn ifFalse(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
             }
         },
         TK.ISNULL, TK.NOTNULL => {
-            t1 = codeTemp(p, e.left);
-            if (t1.held()) aux.typeofColumn(v, t1.reg);
-            _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{ t1.reg, to });
+            const c = codeTempFresh(p, e.left);
+            if (c.fresh) aux.typeofColumn(v, c.reg);
+            _ = aux.emitAny(v, OP.fromTk(op), .{ .reg, .jump, .int }, .{ c.reg, to });
             return;
         },
         TK.BETWEEN => return codeBetween(p, e, .{ .jump = .{ .f = ifFalse, .to = to } }, jump_if_null),
@@ -1991,8 +2009,7 @@ fn ifFalse(p: *Parse, e_arg: ?*Expr, to: Jump, jump_if_null: bool) void {
     } else if (e.alwaysTrue()) {
         // No-op.
     } else {
-        t1 = codeTemp(p, e);
-        _ = aux.emit(v, .IfNot, .{ t1.reg, to, @intFromBool(jump_if_null or null_eq) });
+        _ = aux.emit(v, .IfNot, .{ codeTemp(p, e), to, @intFromBool(jump_if_null or null_eq) });
     }
 }
 

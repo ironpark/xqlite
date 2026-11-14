@@ -160,8 +160,9 @@ fn fkLookupParent(p: *Parse, i_db: usize, t: *Table, idx: ?*Index, fk: *FKey, de
     if (!is_ignore) {
         if (idx) |ix| {
             const n_col: i32 = @intCast(fk.cols.len);
-            const key = expr_mod.tempRange(p, n_col);
-            defer key.release(p);
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const key = p.tempRange(n_col);
             _ = aux.emit(v, .OpenRead, .{ cur, ix.tnum, i_db });
             aux.setP4KeyInfo(p, ix);
             for (0..fk.cols.len) |i| {
@@ -179,21 +180,22 @@ fn fkLookupParent(p: *Parse, i_db: usize, t: *Table, idx: ?*Index, fk: *FKey, de
                 }
                 _ = aux.emit(v, .Goto, .{ 0, ok });
             }
-            _ = aux.emitStr(v, .Affinity, .{ key.reg, n_col, 0 }, insert_mod.indexAffinityPrefix(p, ix, fk.cols.len));
-            _ = aux.emitInt(v, .Found, .{ cur, ok, key.reg }, n_col);
+            _ = aux.emitStr(v, .Affinity, .{ key, n_col, 0 }, insert_mod.indexAffinityPrefix(p, ix, fk.cols.len));
+            _ = aux.emitInt(v, .Found, .{ cur, ok, key }, n_col);
         } else {
             // The parent key is the INTEGER PRIMARY KEY: a child key that
             // is not an integer has no parent.
-            const key = expr_mod.temp(p);
-            defer key.release(p);
-            _ = aux.emit(v, .SCopy, .{ cols.at(build.tableColumnToStorage(fk.from, @intCast(ai_col[0]))), key.reg });
-            const must_be_int = aux.emit(v, .MustBeInt, .{ key.reg, 0 });
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const key = p.temp();
+            _ = aux.emit(v, .SCopy, .{ cols.at(build.tableColumnToStorage(fk.from, @intCast(ai_col[0]))), key });
+            const must_be_int = aux.emit(v, .MustBeInt, .{ key, 0 });
             // A row inserted into its own parent table satisfies itself.
             if (t == fk.from and n_incr == 1) {
-                _ = aux.emit5(v, .Eq, .{ rowid, ok, key.reg }, .{ .null_eq = true, .jump_if_null = true });
+                _ = aux.emit5(v, .Eq, .{ rowid, ok, key }, .{ .null_eq = true, .jump_if_null = true });
             }
             insert_mod.openTable(p, cur, i_db, t, OP.OpenRead);
-            _ = aux.emit(v, .NotExists, .{ cur, 0, key.reg });
+            _ = aux.emit(v, .NotExists, .{ cur, 0, key });
             _ = aux.emit(v, .Goto, .{ 0, ok });
             aux.landHere(v, aux.here(v).plus(-2));
             aux.landHere(v, must_be_int);

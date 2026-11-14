@@ -397,6 +397,9 @@ pub fn generateRowIndexDelete(p: *Parse, t: *Table, data_cur: Cursor, idx_cur: C
         if (idx == pk) continue;
         const cur = idx_cur.at(i);
         if (cur == idx_no_seek) continue;
+        // The key is used to the end of the iteration.
+        const temps = p.tempScope();
+        defer temps.end(p);
         var part_idx_label: ?Label = null;
         r1 = generateIndexKey(p, idx, data_cur, .none, true, &part_idx_label, prior, r1);
         const rec: Reg = if (idx.has_expr and reg_idx != null) reg_idx.?[i] else .none;
@@ -408,7 +411,8 @@ pub fn generateRowIndexDelete(p: *Parse, t: *Table, data_cur: Cursor, idx_cur: C
 
 /// Port of sqlite3GenerateIndexKey(): load the columns of the entry of
 /// `idx` for the row `data_cur` points at into a temporary register
-/// block (returned, already released), and make it a record in `reg_out`
+/// block (returned; it belongs to the caller's TempScope, as no scope is
+/// opened here), and make it a record in `reg_out`
 /// if not none. With `prefix_only` only a unique prefix. A partial index
 /// gets a label in `part_idx_label` to jump to when the row has no entry.
 /// `prior`/`reg_prior` are the key just made for another index, whose
@@ -430,9 +434,8 @@ pub fn generateIndexKey(p: *Parse, idx: *Index, data_cur: Cursor, reg_out: Reg, 
         }
     }
     const n_col: i32 = if (prefix_only and idx.uniq_not_null) idx.n_key_col else idx.n_column;
-    const base = expr_mod.tempRange(p, n_col);
-    defer base.release(p);
-    if (prior) |pr| if (base.reg != reg_prior or pr.part_idx_where != null) {
+    const base = p.tempRange(n_col);
+    if (prior) |pr| if (base != reg_prior or pr.part_idx_where != null) {
         prior = null;
     };
     for (0..@intCast(n_col)) |j| {
@@ -442,8 +445,8 @@ pub fn generateIndexKey(p: *Parse, idx: *Index, data_cur: Cursor, reg_out: Reg, 
         // an integer.
         if (idx.ai_column[j] >= 0) _ = aux.deletePriorOpcode(v, OP.RealAffinity);
     }
-    if (!reg_out.isNone()) _ = aux.emit(v, .MakeRecord, .{ base.reg, n_col, reg_out });
-    return base.reg;
+    if (!reg_out.isNone()) _ = aux.emit(v, .MakeRecord, .{ base, n_col, reg_out });
+    return base;
 }
 
 /// Port of sqlite3ResolvePartIdxLabel().

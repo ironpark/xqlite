@@ -332,7 +332,7 @@ fn codeAttach(p: *Parse, typ: AuthCode, func: *const FuncDef, auth_arg: ?*Expr, 
     }
 
     const v = build.getVdbe(p);
-    const reg_args = expr_mod.tempRange(p, 4).keep();
+    const reg_args = p.newRegs(4);
     expr_code.exprCode(p, filename, reg_args);
     expr_code.exprCode(p, dbname, reg_args.at(1));
     expr_code.exprCode(p, key, reg_args.at(2));

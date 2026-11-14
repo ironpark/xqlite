@@ -994,17 +994,18 @@ fn windowCheckValue(p: *Parse, reg: Reg, e_cond: usize) void {
     };
     const ops = [_]OP{ OP.Ge, OP.Ge, OP.Gt, OP.Ge, OP.Ge };
     const v = p.vdbe.?;
-    const zero = expr_mod.temp(p);
-    defer zero.release(p);
-    _ = aux.emit(v, .Integer, .{ 0, zero.reg });
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const zero = p.temp();
+    _ = aux.emit(v, .Integer, .{ 0, zero });
     if (e_cond >= WINDOW_STARTING_NUM) {
-        const reg_string = expr_mod.temp(p).keep();
+        const reg_string = p.newReg();
         _ = aux.emit4(v, .String8, .{ 0, reg_string }, .{ .z = "" });
         _ = aux.emit5(v, .Ge, .{ reg_string, aux.here(v).plus(2), reg }, .init(Aff.numeric, .{ .jump_if_null = true }));
     } else {
         _ = aux.emit(v, .MustBeInt, .{ reg, aux.here(v).plus(2) });
     }
-    _ = aux.emitAny(v, ops[e_cond], compare_shape, .{ zero.reg, aux.here(v).plus(2), reg });
+    _ = aux.emitAny(v, ops[e_cond], compare_shape, .{ zero, aux.here(v).plus(2), reg });
     aux.changeP5(v, vi.CmpP5.init(Aff.numeric, .{}));
     main_mod.mayAbort(p);
     _ = aux.emit(v, .Halt, .{ RC.ERROR, OE.Abort.int() });
@@ -1086,10 +1087,11 @@ fn windowAggStep(cx: *WindowCodeArg, m_win: *Window, csr: Cursor, b_inverse: boo
         var reg_arg = reg;
 
         if (win.filter != null) {
-            const tmp = expr_mod.temp(p);
-            defer tmp.release(p);
-            _ = aux.emit(v, .Column, .{ csr, win.i_arg_col + n_arg, tmp.reg });
-            addr_if = aux.emit(v, .IfNot, .{ tmp.reg, 0, 1 });
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const tmp = p.temp();
+            _ = aux.emit(v, .Column, .{ csr, win.i_arg_col + n_arg, tmp });
+            addr_if = aux.emit(v, .IfNot, .{ tmp, 0, 1 });
         }
 
         if (m_win.reg_start_rowid.isNone() and func.func_flags.MINMAX and win.e_start != TK.UNBOUNDED) {
@@ -1113,13 +1115,12 @@ fn windowAggStep(cx: *WindowCodeArg, m_win: *Window, csr: Cursor, b_inverse: boo
             _ = aux.emit(v, .AddImm, .{ win.reg_app.at(1 - @as(i32, @intFromBool(b_inverse))), 1 });
         } else if (func.x_sfunc.? != &noopStepFunc) {
             const list = win.owner.?.x.list;
-            var args: expr_mod.Temp = .none;
-            defer args.release(p);
+            const temps = p.tempScope();
+            defer temps.end(p);
             if (win.expr_args) {
                 const start = aux.here(v);
                 n_arg = @intCast(list.?.len());
-                args = expr_mod.tempRange(p, n_arg);
-                reg_arg = args.reg;
+                reg_arg = p.tempRange(n_arg);
                 _ = ec.codeExprList(p, list.?, reg_arg, .none, 0);
                 for (aux.opsBetween(v, start, aux.here(v))) |*op| {
                     if (op.opcode == OP.Column and op.p1 == m_win.i_eph_csr.int()) op.p1 = csr.int();
@@ -1193,14 +1194,12 @@ fn windowFullScan(cx: *WindowCodeArg) void {
     const lbl_next = aux.newLabel(p);
     const lbl_brk = aux.newLabel(p);
 
-    const c_rowid = expr_mod.temp(p);
-    const rowid = expr_mod.temp(p);
-    const c_peer = expr_mod.tempRange(p, n_peer);
-    const peer = expr_mod.tempRange(p, n_peer);
-    const reg_c_rowid = c_rowid.reg;
-    const reg_rowid = rowid.reg;
-    const reg_c_peer = c_peer.reg;
-    const reg_peer = peer.reg;
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const reg_c_rowid = p.temp();
+    const reg_rowid = p.temp();
+    const reg_c_peer = p.tempRange(n_peer);
+    const reg_peer = p.tempRange(n_peer);
 
     _ = aux.emit(v, .Rowid, .{ eph, reg_c_rowid });
     windowReadPeerValues(cx, eph, reg_c_peer);
@@ -1243,10 +1242,6 @@ fn windowFullScan(cx: *WindowCodeArg) void {
     _ = aux.emit(v, .Next, .{ csr, addr_next });
     aux.landHere(v, addr_next.plus(-1));
     aux.landHere(v, addr_next.plus(1));
-    rowid.release(p);
-    c_rowid.release(p);
-    peer.release(p);
-    c_peer.release(p);
 
     windowAggFinal(cx, true);
 }
@@ -1272,9 +1267,9 @@ fn windowReturnOneRow(cx: *WindowCodeArg) void {
                 const csr = win.csr_app.?;
                 const reg_app = win.reg_app;
                 const lbl = aux.newLabel(p);
-                const rowid = expr_mod.temp(p);
-                defer rowid.release(p);
-                const reg_rowid = rowid.reg;
+                const temps = p.tempScope();
+                defer temps.end(p);
+                const reg_rowid = p.temp();
                 _ = aux.emit(v, .Null, .{ 0, reg_result });
 
                 if (isFunc(func, nth_value_name)) {
@@ -1292,9 +1287,9 @@ fn windowReturnOneRow(cx: *WindowCodeArg) void {
                 const n_arg = windowArgCount(win);
                 const csr = win.csr_app.?;
                 const lbl = aux.newLabel(p);
-                const rowid = expr_mod.temp(p);
-                defer rowid.release(p);
-                const reg_rowid = rowid.reg;
+                const temps = p.tempScope();
+                defer temps.end(p);
+                const reg_rowid = p.temp();
 
                 if (n_arg < 3) {
                     _ = aux.emit(v, .Null, .{ 0, reg_result });
@@ -1307,10 +1302,9 @@ fn windowReturnOneRow(cx: *WindowCodeArg) void {
                     _ = aux.emit(v, .AddImm, .{ reg_rowid, val });
                 } else {
                     const op = if (isFunc(func, lead_name)) OP.Add else OP.Subtract;
-                    const offset = expr_mod.temp(p);
-                    defer offset.release(p);
-                    _ = aux.emit(v, .Column, .{ eph, win.i_arg_col + 1, offset.reg });
-                    _ = aux.emitAny(v, op, arith_shape, .{ offset.reg, reg_rowid, reg_rowid });
+                    const offset = p.temp();
+                    _ = aux.emit(v, .Column, .{ eph, win.i_arg_col + 1, offset });
+                    _ = aux.emitAny(v, op, arith_shape, .{ offset, reg_rowid, reg_rowid });
                 }
 
                 _ = aux.emit(v, .SeekRowid, .{ csr, lbl, reg_rowid });
@@ -1398,10 +1392,10 @@ fn windowCodeRangeTest(cx: *WindowCodeArg, op_arg: OP, csr1: Cursor, reg_val: Re
     const p = cx.parse;
     const v = p.vdbe.?;
     const order_by = cx.m_win.order_by.?;
-    const peer1 = expr_mod.temp(p);
-    const peer2 = expr_mod.temp(p);
-    const reg1 = peer1.reg;
-    const reg2 = peer2.reg;
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const reg1 = p.temp();
+    const reg2 = p.temp();
     const reg_string = p.newReg();
     var arith: OP = OP.Add;
     const lbl_done = aux.newLabel(p);
@@ -1463,9 +1457,6 @@ fn windowCodeRangeTest(cx: *WindowCodeArg, op_arg: OP, csr1: Cursor, reg_val: Re
     aux.appendP4(v, .{ .collseq = coll });
     aux.changeP5(v, vi.CmpP5{ .null_eq = true });
     aux.place(v, lbl_done);
-
-    peer1.release(p);
-    peer2.release(p);
 }
 
 /// Port of windowCodeOp(): code one RETURN_ROW, AGGSTEP or AGGINVERSE
@@ -1516,10 +1507,10 @@ fn windowCodeOp(cx: *WindowCodeArg, op: i32, reg_countdown: Reg, jump_on_eof: bo
     // cursor (if a>b), nor the end cursor reach EOF while the input is
     // still finding rows.
     if (m_win.e_start == m_win.e_end and !reg_countdown.isNone() and m_win.e_frm_type == TK.RANGE) {
-        const rowid1 = expr_mod.temp(p);
-        const rowid2 = expr_mod.temp(p);
-        const reg_rowid1 = rowid1.reg;
-        const reg_rowid2 = rowid2.reg;
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const reg_rowid1 = p.temp();
+        const reg_rowid2 = p.temp();
         if (op == WINDOW_AGGINVERSE) {
             _ = aux.emit(v, .Rowid, .{ cx.start.csr, reg_rowid1 });
             _ = aux.emit(v, .Rowid, .{ cx.end.csr, reg_rowid2 });
@@ -1528,8 +1519,6 @@ fn windowCodeOp(cx: *WindowCodeArg, op: i32, reg_countdown: Reg, jump_on_eof: bo
             _ = aux.emit(v, .Rowid, .{ cx.end.csr, reg_rowid1 });
             _ = aux.emit(v, .Ge, .{ cx.reg_rowid, lbl_done, reg_rowid1 });
         }
-        rowid1.release(p);
-        rowid2.release(p);
         std.debug.assert(m_win.e_start == TK.PRECEDING or m_win.e_start == TK.FOLLOWING);
     }
 
@@ -1578,10 +1567,11 @@ fn windowCodeOp(cx: *WindowCodeArg, op: i32, reg_countdown: Reg, jump_on_eof: bo
 
     if (b_peer) {
         const n_reg: i32 = if (m_win.order_by) |l| @intCast(l.len()) else 0;
-        const peer = expr_mod.tempRange(p, n_reg);
-        defer peer.release(p);
-        windowReadPeerValues(cx, csr, peer.reg);
-        windowIfNewPeer(p, m_win.order_by, peer.reg, reg, addr_continue);
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const peer = p.tempRange(n_reg);
+        windowReadPeerValues(cx, csr, peer);
+        windowIfNewPeer(p, m_win.order_by, peer, reg, addr_continue);
     }
 
     if (addr_next_range) |a| _ = aux.emit(v, .Goto, .{ 0, a });

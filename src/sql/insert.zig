@@ -320,16 +320,17 @@ pub fn autoincrementEnd(p: *Parse) void {
     while (info) |a| : (info = a.next) {
         const ctr = a.reg_ctr;
         const seq_cur: Cursor = .first;
-        const record = expr_mod.temp(p);
-        defer record.release(p);
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const record = p.temp();
         _ = aux.emit(v, .Le, .{ ctr.at(2), aux.here(v).plus(7), ctr });
         openTable(p, seq_cur, a.i_db, db.dbs.items[a.i_db].schema.seq_tab.?, OP.OpenWrite);
         const has_rowid = aux.newLabel(p);
         _ = aux.emit(v, .NotNull, .{ ctr.at(1), has_rowid });
         _ = aux.emit(v, .NewRowid, .{ seq_cur, ctr.at(1) });
         aux.place(v, has_rowid);
-        _ = aux.emit(v, .MakeRecord, .{ ctr.at(-1), 2, record.reg });
-        _ = aux.emit5(v, .Insert, .{ seq_cur, record.reg, ctr.at(1) }, .{ .append = true });
+        _ = aux.emit(v, .MakeRecord, .{ ctr.at(-1), 2, record });
+        _ = aux.emit5(v, .Insert, .{ seq_cur, record, ctr.at(1) }, .{ .append = true });
         _ = aux.emit(v, .Close, .{seq_cur});
     }
 }
@@ -361,20 +362,20 @@ fn typeParams(p: *Parse, t: *Table, column: ?*IdList, list: *ExprList) Oom!void 
 /// xqlite: the value in register `val`, stored into a column, through
 /// `st` (typing.Store.pick()).
 pub fn codeStore(p: *Parse, st: typing.Conv, val: Reg) void {
-    const tmp = expr_mod.temp(p);
-    defer tmp.release(p);
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const tmp = p.temp();
     if (st.n_consts == 0) {
-        _ = aux.addFunctionCall(p, 0, val, tmp.reg, 1, st.def, .{});
+        _ = aux.addFunctionCall(p, 0, val, tmp, 1, st.def, .{});
     } else {
         // The value and the constants after it.
         const n: i32 = 1 + @as(i32, st.n_consts);
-        const base = expr_mod.tempRange(p, n);
-        defer base.release(p);
-        _ = aux.emit(p.vdbe.?, .Copy, .{ val, base.reg });
+        const base = p.tempRange(n);
+        _ = aux.emit(p.vdbe.?, .Copy, .{ val, base });
         for (st.consts[0..st.n_consts], 0..) |c, i| _ = aux.emit(p.vdbe.?, .Integer, .{ c, base.at(1 + i) });
-        _ = aux.addFunctionCall(p, 0, base.reg, tmp.reg, n, st.def, .{});
+        _ = aux.addFunctionCall(p, 0, base, tmp, n, st.def, .{});
     }
-    _ = aux.emit(p.vdbe.?, .Move, .{ tmp.reg, val, 1 });
+    _ = aux.emit(p.vdbe.?, .Move, .{ tmp, val, 1 });
 }
 
 /// Port of sqlite3MultiValuesEnd(): if `val` is a VALUES clause coded
@@ -613,17 +614,17 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
         if (trig != null or readsTable(p, i_db, t)) use_temp_table = true;
         if (use_temp_table) {
             src_tab = p.newCursor();
-            const record = expr_mod.temp(p);
-            const temp_rowid = expr_mod.temp(p);
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const record = p.temp();
+            const temp_rowid = p.temp();
             _ = aux.emit(v, .OpenEphemeral, .{ src_tab.?, n_column });
             const addr_l = aux.emit(v, .Yield, .{dest.parm.reg});
-            _ = aux.emit(v, .MakeRecord, .{ select_reg, n_column, record.reg });
-            _ = aux.emit(v, .NewRowid, .{ src_tab.?, temp_rowid.reg });
-            _ = aux.emit(v, .Insert, .{ src_tab.?, record.reg, temp_rowid.reg });
+            _ = aux.emit(v, .MakeRecord, .{ select_reg, n_column, record });
+            _ = aux.emit(v, .NewRowid, .{ src_tab.?, temp_rowid });
+            _ = aux.emit(v, .Insert, .{ src_tab.?, record, temp_rowid });
             _ = aux.emit(v, .Goto, .{ 0, addr_l });
             aux.landHere(v, addr_l);
-            record.release(p);
-            temp_rowid.release(p);
         }
     } else {
         var nc: NameContext = .{ .parse = p };
@@ -797,9 +798,9 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
     // BEFORE (and INSTEAD OF) triggers, given the NEW.* row.
     if (tmask & int.TRIGGER_BEFORE != 0) {
         const n_col: i32 = @intCast(t.cols.len);
-        const cols = expr_mod.tempRange(p, n_col + 1);
-        defer cols.release(p);
-        const cols_reg = cols.reg;
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const cols_reg = p.tempRange(n_col + 1);
         // The rowid of a NULL INTEGER PRIMARY KEY is not known before the
         // insert: it is -1 here.
         if (ipk_column < 0) {
@@ -1071,11 +1072,11 @@ fn xferOptimization(p: *Parse, dest: *Table, sel: *Select, on_error_arg: OE, i_d
     const src_cur = p.newCursor();
     const dest_cur = p.newCursor();
     const autoinc = autoIncBegin(p, i_db_dest, dest);
-    const data = expr_mod.temp(p);
-    const reg_data = data.reg;
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const reg_data = p.temp();
     _ = aux.emit(v, .Null, .{ 0, reg_data });
-    const rowid = expr_mod.temp(p);
-    const reg_rowid = rowid.reg;
+    const reg_rowid = p.temp();
     openTable(p, dest_cur, i_db_dest, dest, OP.OpenWrite);
     std.debug.assert(dest.hasRowid() or dest_has_unique_idx);
     var empty_dest_test: ?Addr = null;
@@ -1165,8 +1166,6 @@ fn xferOptimization(p: *Parse, dest: *Table, sel: *Select, on_error_arg: OE, i_d
         _ = aux.emit(v, .Close, .{ dest_cur, 0 });
     }
     if (empty_src_test) |addr| aux.landHere(v, addr);
-    rowid.release(p);
-    data.release(p);
     if (empty_dest_test) |addr| {
         autoincrementEnd(p);
         _ = aux.emit(v, .Halt, .{ RC.OK, 0 });
@@ -1593,8 +1592,9 @@ fn generateConstraintChecksImpl(
         var addr_conflict_ck = aux.emitInt(v, .NoConflict, .{ this_cur, unique_ok, key_reg }, idx.n_key_col);
 
         // On a collision, the key of the other row goes to other_key.
-        const other_key: expr_mod.Temp = if (idx == pk) .borrowed(key_reg) else expr_mod.tempRange(p, n_pk_field);
-        const reg_other_key = other_key.reg;
+        const temps = p.tempScope();
+        defer temps.end(p);
+        const reg_other_key: Reg = if (idx == pk) key_reg else p.tempRange(n_pk_field);
         if (is_update or on_error == OE.Replace) {
             if (t.hasRowid()) {
                 _ = aux.emit(v, .IdxRowid, .{ this_cur, reg_other_key });
@@ -1676,7 +1676,6 @@ fn generateConstraintChecksImpl(
             aux.landHere(v, addr_bypass);
         }
         aux.place(v, unique_ok);
-        other_key.release(p);
         if (upsert_clause) |uc| if (upsert_ipk_return) |ret| if (upsert_mod.nextIsIpk(uc)) {
             _ = aux.emit(v, .Goto, .{ 0, upsert_ipk_delay.?.plus(1) });
             aux.landHere(v, ret);

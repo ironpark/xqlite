@@ -53,7 +53,7 @@ zig build -Dcapi-name=sqlite3 -Doptimize=ReleaseFast    # libsqlite3.*: -lsqlite
 | 빌드 | 공유 라이브러리 | 정적 라이브러리 |
 | --- | --- | --- |
 | ReleaseFast | 5.3MiB | 36MiB (디버그 정보 포함) |
-| ReleaseSmall | 2.3MiB | 4.1MiB |
+| ReleaseSmall | 5.4MiB | 8.5MiB |
 | Debug | 13.5MiB | 32MiB |
 
 크로스 컴파일도 됩니다(`-Dtarget=x86_64-linux-gnu`, `aarch64-linux`). `wasm32-wasi`에서는 정적 라이브러리만 만들고(기본 VFS 이름은 `"wasi"`, 뮤텍스는 아무 일도 하지 않음), `wasm32-freestanding`에서는 C 라이브러리를 만들지 않습니다.

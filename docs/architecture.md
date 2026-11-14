@@ -91,7 +91,7 @@ zig build wasm -Ddialects=postgres                             # PostgreSQL 방�
 - 빌드 시스템이 옵션을 `xqlite_config` 모듈(`dialect_<이름>`, `ext_<이름>` bool)로 만들어 엔진의 모든 컴파일에 붙입니다. Zig API에서는 `xqlite.config`입니다.
 - 뺀 방언은 이름은 그대로 알고, `Dialect.built()`가 거짓입니다. `PRAGMA xq_dialect`, 셸의 `.dialect`, C API의 URI 파라미터와 `xqlite_set_dialect()`, wasm의 `xq_set_dialect`는 `dialect not built in: postgres`로 실패합니다. Zig API의 `setDialect()`는 enum을 받으므로 바꾸기는 하지만, 그 뒤 문장이 같은 메시지로 실패합니다(`src/dialect/disabled.zig`의 프론트엔드).
 - 뺀 방언의 엔진 함수(`xq_coerce()` 등)도 빠지므로, 그 방언이 그런 함수를 넣어 쓴 스키마는 그 방언을 넣은 빌드가 있어야 씁니다. sqlite3로는 [확장](extension.md)을 올려야 쓸 수 있고, 확장도 `-Ddialects`를 따르므로 같은 처지입니다.
-- 방언 코드는 엔진의 약 1/3입니다. 모두 넣은 빌드와 SQLite만 넣은 빌드(ReleaseSmall)를 비교하면 브라우저 wasm은 2.33MB에서 0.95MB, `libxqlite3` 공유 라이브러리는 2.48MB에서 1.20MB입니다.
+- 방언 코드는 엔진의 약 1/3입니다. 모두 넣은 빌드와 SQLite만 넣은 빌드(ReleaseSmall)를 비교하면 브라우저 wasm은 5.02MB에서 1.37MB, `libxqlite3` 공유 라이브러리는 5.64MB에서 1.59MB입니다.
 - `zig build check`는 `tools/minimal_test.zig`를 `-Ddialects=none -Dext=none`에 해당하는 엔진으로 빌드해 돌립니다(`zig build test-minimal`).
 
 ## 공통 IR의 두 층
@@ -556,7 +556,7 @@ SQLite 데이터베이스(main, temp, `ATTACH`)가 아닌 이름 붙은 스키�
   - `OP_Explain`의 P1·P2로 쓰는 `Parse.addr_explain`과 `aux.explainParent()`, `sqlite3_stmt_scanstatus()`의 기록(`vi.ScanStatus`).
   - 이미 낸 명령의 피연산자(`aux.getOp()`과 `opsBetween()`의 `p1`~`p3`)를 읽거나 바꾸는 곳, 텍스트에 넣는 레지스터 번호(nested parse의 `#%d`, 방언 제약 오류의 레지스터 목록), `Index.tnum`에 잠깐 넣어 두는 주소.
 - 새 코드는 `emit` 계열을 씁니다. 이 변경들은 바이트코드를 바꾸지 않았습니다(`xqt planner`의 기록과 일치).
-- **실행기**: `exec.zig`의 실행 루프는 opcode마다 갈래가 있는 `switch`이고, 컴파일 시점에 각 opcode의 처리기를 찾아 그 갈래에서 부릅니다. 처리기가 돌려주는 `Flow`(다음 명령, P2로 점프, 주소로 이동, 반환 ...)에 따라 다음 주소를 정하고, 갈래마다 따로 다음 명령으로 디스패치합니다(`continue :dispatch`). 처리기(`src/vdbe/exec/*.zig`)는 명령을 그 opcode의 타입 `vi.OpFor(.X)`로 받고, 그 P1·P2·P3는 `op.kinds()`에 따라 `Reg`·`Cursor`·`Jump`·`Addr`·`i32`이며 P5는 `op.P5()`입니다(`opGosub(e, op: *OpFor(.Gosub))`). 피연산자 종류와 P5 타입이 같은 opcode들은 같은 타입이므로 여러 opcode를 맡는 처리기는 그중 하나의 타입을 받고(`OP_Eq`~`OP_Ge`는 `*OpFor(.Eq)`), 맡은 opcode와 타입이 다르면 컴파일되지 않습니다.
+- **실행기**: `exec.zig`의 실행 루프는 opcode마다 갈래가 있는 `switch`이고, 컴파일 시점에 각 opcode의 처리기를 찾아 그 갈래에서 부릅니다. 처리기가 돌려주는 `Flow`(다음 명령, P2로 점프, 주소로 이동, 반환 ...)에 따라 다음 주소를 정하고, 갈래마다 따로 다음 명령으로 디스패치합니다(`continue :dispatch`). 간접 점프가 없는 WebAssembly에서는 갈래가 끝나면 루프의 머리에서 디스패치합니다(`Exec.threaded`). 처리기(`src/vdbe/exec/*.zig`)는 명령을 그 opcode의 타입 `vi.OpFor(.X)`로 받고, 그 P1·P2·P3는 `op.kinds()`에 따라 `Reg`·`Cursor`·`Jump`·`Addr`·`i32`이며 P5는 `op.P5()`입니다(`opGosub(e, op: *OpFor(.Gosub))`). 피연산자 종류와 P5 타입이 같은 opcode들은 같은 타입이므로 여러 opcode를 맡는 처리기는 그중 하나의 타입을 받고(`OP_Eq`~`OP_Ge`는 `*OpFor(.Eq)`), 맡은 opcode와 타입이 다르면 컴파일되지 않습니다.
   - 레지스터와 커서는 `e.reg(op.p3)`, `e.regRange(op.p2, n)`, `e.csr(op.p1)`, `e.csrIfOpen(op.p1)`로 꺼냅니다. 앞뒤 명령의 피연산자는 `e.opAt(.SeekGE, e.pc + 1)`처럼 그 opcode의 타입으로 읽습니다.
   - 피연산자 종류가 다른 opcode를 함께 맡는 처리기(`OP_Last`와 `OP_SeekEnd`, `OP_IdxRowid`와 `OP_DeferredSeek`)와 피연산자를 읽지 않는 처리기(`OP_Noop` ...)는 `op: anytype`을 받아 opcode마다 그 타입으로 받습니다.
 - **커서 종류**: `VdbeCursor.kind`는 C의 `eCurType`과 `uc`를 합친 태그 붙은 공용체입니다. `btree`(테이블, 인덱스, 임시 테이블), `sorter`(`src/vdbe/sorter.zig`), `vtab`, `pseudo`(레코드를 담은 레지스터)에 SQLite에 없는 `queue`(재귀 CTE의 FIFO, `src/vdbe/queue.zig`)가 있습니다. 종류에 맞지 않게 꺼내면 Debug·ReleaseSafe에서 공용체 태그 검사로 멈춥니다.

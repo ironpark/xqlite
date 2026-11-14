@@ -39,6 +39,7 @@
 //! code is recorded in Vdbe.rc next to its error (see abort()).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const vi = @import("vdbe_int.zig");
 const mem = @import("mem.zig");
 const aux = @import("aux.zig");
@@ -189,10 +190,7 @@ fn handler(comptime opc: OP) type {
     const name = "the handler of OP_" ++ @tagName(opc);
     return struct {
         const f = if (at.entry) |i| m.handlers[i].f else @field(m, "op" ++ @tagName(opc));
-        // A build for size calls every handler rather than inline it.
-        const call: std.builtin.CallModifier = if (@import("builtin").mode == .small)
-            .never_inline
-        else if (at.entry) |i|
+        const call: std.builtin.CallModifier = if (at.entry) |i|
             (if (@hasField(@TypeOf(m.handlers[i]), "call")) m.handlers[i].call else .auto)
         else if (isInlined(m, opc)) .always_inline else .auto;
         const params = @typeInfo(@TypeOf(f)).@"fn".param_types;
@@ -238,7 +236,7 @@ pub fn exec(v: *Vdbe) i32 {
 /// sqlite3Hwtime(): a cycle counter (the time-stamp counter on x86, the
 /// virtual counter on ARM64; 0 elsewhere, as in C).
 inline fn hwtime() u64 {
-    switch (@import("builtin").cpu.arch) {
+    switch (builtin.cpu.arch) {
         .x86_64, .x86 => {
             var lo: u32 = undefined;
             var hi: u32 = undefined;
@@ -351,9 +349,8 @@ pub const Exec = struct {
     /// itself. Not on WebAssembly, which has no indirect jump: the jumps
     /// from every arm to every arm are control flow it cannot express, and
     /// LLVM, making it expressible, took 23 minutes and 23 GB to build
-    /// the wasm32 module (under a minute otherwise). Not in a build for
-    /// size either.
-    const threaded = !@import("builtin").cpu.arch.isWasm() and @import("builtin").mode != .small;
+    /// the wasm32 module (under a minute otherwise).
+    const threaded = !builtin.cpu.arch.isWasm();
 
     fn run(e: *Exec, comptime scan: bool) i32 {
         // The switch below has an arm for each opcode (inline else).
@@ -382,11 +379,12 @@ pub const Exec = struct {
             e.progress_limit = progress_limit;
         }
         const main_ops = v.ops.items.ptr;
-        // Each arm ends in its own dispatch of the next instruction
-        // (continue :dispatch), so that each opcode has its own indirect
-        // branch, which the CPU predicts from that opcode (8-12% on scan
-        // and cte against one shared dispatch at the top of a loop).
-        loop: while (true) dispatch: switch (ops[pc].opcode) {
+        // If threaded, each arm ends in its own dispatch of the next
+        // instruction (continue :dispatch), so that each opcode has its own
+        // indirect branch, which the CPU predicts from that opcode (8-12%
+        // on scan and cte against one shared dispatch at the top of a
+        // loop). If not, the arm ends and the loop dispatches.
+        while (true) dispatch: switch (ops[pc].opcode) {
             // Every opcode has its own arm, which calls its handler (with
             // the opcode as a comptime argument if it takes one) and, only
             // if the handler can fail, catches its error: a catch after
@@ -441,7 +439,6 @@ pub const Exec = struct {
                     .ret => return e.vdbeReturn(n_vm_step),
                 }
                 if (threaded) continue :dispatch ops[pc].opcode;
-                continue :loop;
             },
         };
     }

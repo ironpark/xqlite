@@ -1619,11 +1619,11 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
     const db = p.db;
     var pk: ?*Index = null;
     // The key of the previous row of a WITHOUT ROWID table.
-    var r2: Reg = .none;
+    var prior_key: expr.Temp = .none;
     if (!is_quick and !t.hasRowid()) {
         pk = build.primaryKeyIndex(t).?;
-        r2 = expr.getTempRange(p, pk.?.n_key_col);
-        _ = aux.emit(v, .Null, .{ 1, r2, r2.at(@as(i32, pk.?.n_key_col) - 1) });
+        prior_key = expr.tempRange(p, pk.?.n_key_col);
+        _ = aux.emit(v, .Null, .{ 1, prior_key.reg, prior_key.at(@as(i32, pk.?.n_key_col) - 1) });
     }
     var data_cur: Cursor = undefined;
     var idx_cur: Cursor = undefined;
@@ -1659,14 +1659,14 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
     if (pk) |pki| {
         // The keys of a WITHOUT ROWID table must be in order.
         const n_key: i32 = pki.n_key_col;
-        const a1 = aux.emitInt(v, .IdxGT, .{ data_cur, 0, r2 }, n_key);
-        _ = aux.emit(v, .IsNull, .{r2});
+        const a1 = aux.emitInt(v, .IdxGT, .{ data_cur, 0, prior_key.reg }, n_key);
+        _ = aux.emit(v, .IsNull, .{prior_key.reg});
         const msg = try build.mprintf(p, "row not in PRIMARY KEY order for %s", &.{.{ .str = t.name }});
         _ = aux.loadString(v, ck.msg, msg);
         _ = integrityCheckResultRow(v);
         aux.landHere(v, a1);
         aux.landHere(v, a1.plus(1));
-        for (0..pki.n_key_col) |jj| ec.codeLoadIndexColumn(p, pki, data_cur, jj, r2.at(jj));
+        for (0..pki.n_key_col) |jj| ec.codeLoadIndexColumn(p, pki, data_cur, jj, prior_key.at(jj));
     }
 
     // The datatype of every column:
@@ -1876,7 +1876,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
     }
     _ = aux.emit(v, .Next, .{ data_cur, loop_top });
     aux.landHere(v, loop_top.plus(-1));
-    if (pk) |pki| expr.releaseTempRange(p, r2, pki.n_key_col);
+    prior_key.release(p);
 }
 
 // ===================================================== pragma virtual tables

@@ -681,7 +681,7 @@ pub fn optimize(p: *Parse, v: *Vdbe, i_db_arg: usize, all_dbs: bool, right: ?[]c
             }
             const sub_sql = try build.mprintf(p, "ANALYZE \"%w\".\"%w\"", &.{ .{ .str = db.dbs.items[i_db].name }, .{ .str = t.name } });
             if (op_mask & 0x01 != 0) {
-                const r1 = expr.getTempReg(p);
+                const r1 = expr.temp(p).keep();
                 _ = aux.loadString(v, r1, sub_sql);
                 _ = aux.emit(v, .ResultRow, .{ r1, 1 });
             } else {

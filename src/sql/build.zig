@@ -2681,11 +2681,11 @@ fn refillIndex(p: *Parse, idx: *Index, mem_root_page: ?Reg) void {
     _ = aux.emit4(v, .SorterOpen, .{ sorter, 0, idx.n_key_col }, key_p4);
     insert_mod.openTable(p, tab_cur, @intCast(i_db), t, OP.OpenRead);
     var addr1 = aux.emit(v, .Rewind, .{tab_cur});
-    const record = expr_mod.getTempReg(p);
+    const record = expr_mod.temp(p);
     main_mod.multiWrite(p);
     var part_idx_label: ?Label = null;
-    _ = delete_mod.generateIndexKey(p, idx, tab_cur, record, false, &part_idx_label, null, .none);
-    _ = aux.emit(v, .SorterInsert, .{ sorter, record });
+    _ = delete_mod.generateIndexKey(p, idx, tab_cur, record.reg, false, &part_idx_label, null, .none);
+    _ = aux.emit(v, .SorterInsert, .{ sorter, record.reg });
     delete_mod.resolvePartIdxLabel(p, part_idx_label);
     _ = aux.emit(v, .Next, .{ tab_cur, addr1.plus(1) });
     aux.landHere(v, addr1);
@@ -2704,17 +2704,17 @@ fn refillIndex(p: *Parse, idx: *Index, mem_root_page: ?Reg) void {
         addr2 = aux.here(v);
         // P2 of OP_SorterCompare is an address (that of the jump over
         // the error), not a label.
-        _ = aux.emitInt(v, .SorterCompare, .{ sorter, j2, record }, idx.n_key_col);
+        _ = aux.emitInt(v, .SorterCompare, .{ sorter, j2, record.reg }, idx.n_key_col);
         uniqueConstraint(p, OE.Abort, idx, .none);
         aux.landHere(v, j2);
     } else {
         main_mod.mayAbort(p);
         addr2 = aux.here(v);
     }
-    _ = aux.emit(v, .SorterData, .{ sorter, record, idx_cur });
+    _ = aux.emit(v, .SorterData, .{ sorter, record.reg, idx_cur });
     if (!idx.asc_key_bug) _ = aux.emit(v, .SeekEnd, .{idx_cur});
-    _ = aux.emit5(v, .IdxInsert, .{ idx_cur, record }, .{ .use_seek_result = true });
-    expr_mod.releaseTempReg(p, record);
+    _ = aux.emit5(v, .IdxInsert, .{ idx_cur, record.reg }, .{ .use_seek_result = true });
+    record.release(p);
     _ = aux.emit(v, .SorterNext, .{ sorter, addr2 });
     aux.landHere(v, addr1);
     _ = aux.emit(v, .Close, .{tab_cur});
@@ -2905,17 +2905,17 @@ pub fn keyInfoOfIndex(p: *Parse, idx: *Index) ?*vi.KeyInfo {
 /// one's sqlite_schema row.
 fn destroyRootPage(p: *Parse, i_table: int.Pgno, i_db: usize) void {
     const v = getVdbe(p) orelse return;
-    const r1 = expr_mod.getTempReg(p);
+    const moved = expr_mod.temp(p);
+    defer moved.release(p);
     if (i_table < 2) util.errorMsg(p, "corrupt schema", .{});
-    _ = aux.emit(v, .Destroy, .{ i_table, r1, i_db });
+    _ = aux.emit(v, .Destroy, .{ i_table, moved.reg, i_db });
     main_mod.mayAbort(p);
     nestedParse(p, "UPDATE %Q." ++ int.LEGACY_SCHEMA_TABLE ++ " SET rootpage=%d WHERE #%d AND rootpage=#%d", &.{
         .{ .str = p.db.dbs.items[i_db].name },
         .{ .int = @intCast(i_table) },
-        .{ .int = r1.int() },
-        .{ .int = r1.int() },
+        .{ .int = moved.reg.int() },
+        .{ .int = moved.reg.int() },
     });
-    expr_mod.releaseTempReg(p, r1);
 }
 
 /// Port of destroyTable(): erase the b-trees of `t` and its indexes,

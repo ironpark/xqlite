@@ -1742,42 +1742,97 @@ pub fn aggInfoPersistWalker(p: *Parse) Walker {
 
 // ===================================================== temp registers
 
-/// Port of sqlite3GetTempReg(): a register for a value that is not
-/// needed for long.
-pub fn getTempReg(p: *Parse) Reg {
+/// Port of sqlite3GetTempReg().
+fn getTempReg(p: *Parse) Reg {
     if (p.n_temp_reg == 0) return p.newReg();
     p.n_temp_reg -= 1;
     return p.temp_regs[p.n_temp_reg];
 }
 
-/// Port of sqlite3ReleaseTempReg(): give back a register of
-/// getTempReg() (`.none`: nothing).
-pub fn releaseTempReg(p: *Parse, reg: Reg) void {
-    if (!reg.isNone() and p.n_temp_reg < p.temp_regs.len) {
+/// Port of sqlite3ReleaseTempReg().
+fn releaseTempReg(p: *Parse, reg: Reg) void {
+    if (p.n_temp_reg < p.temp_regs.len) {
         p.temp_regs[p.n_temp_reg] = reg;
         p.n_temp_reg += 1;
     }
 }
 
-/// Port of sqlite3GetTempRange(): the first of `n` registers in a row.
-pub fn getTempRange(p: *Parse, n: anytype) Reg {
-    const n_reg: i32 = @intCast(n);
-    if (n_reg == 1) return getTempReg(p);
-    if (n_reg > p.n_range_reg) return p.newRegs(n_reg);
-    const first = p.i_range_reg;
-    p.i_range_reg = first.at(n_reg);
-    p.n_range_reg -= n_reg;
-    return first;
+/// Temporary registers and who gives them back. `reg` is the first of
+/// `n` registers taken with temp() or tempRange(), which release() returns
+/// for reuse. With `n` zero nothing is held: `reg` is then `.none`, or a
+/// register that belongs to someone else (as from expr_code.codeTemp(),
+/// when the value was already in a register), and release() does nothing.
+///
+/// Which register a later temp() gets depends on where and in what order
+/// the earlier ones were released, so moving a release changes the
+/// bytecode (see `xqt planner`).
+pub const Temp = struct {
+    reg: Reg = .none,
+    n: i32 = 0,
+
+    pub const none: Temp = .{};
+
+    /// `reg`, which this does not hold: for a value whose register is
+    /// sometimes a temporary and sometimes not.
+    pub fn borrowed(reg: Reg) Temp {
+        return .{ .reg = reg };
+    }
+
+    /// `reg`, which was not taken with temp() (it is from Parse.newReg()),
+    /// to be given to the temporaries by release().
+    pub fn adopt(reg: Reg) Temp {
+        return .{ .reg = reg, .n = 1 };
+    }
+
+    /// Whether release() has registers to give back.
+    pub fn held(t: Temp) bool {
+        return t.n != 0;
+    }
+
+    /// The `i`-th register of a range.
+    pub fn at(t: Temp, i: anytype) Reg {
+        return t.reg.at(i);
+    }
+
+    /// The first register alone: releasing it leaves the rest of the
+    /// range taken.
+    pub fn first(t: Temp) Temp {
+        return .{ .reg = t.reg, .n = @min(t.n, 1) };
+    }
+
+    /// The register, never to be released: its value is needed for the
+    /// rest of the statement, or SQLite does not release it either.
+    pub fn keep(t: Temp) Reg {
+        return t.reg;
+    }
+
+    /// Port of sqlite3ReleaseTempReg() and sqlite3ReleaseTempRange().
+    pub fn release(t: Temp, p: *Parse) void {
+        if (t.n == 1) {
+            releaseTempReg(p, t.reg);
+        } else if (t.n > p.n_range_reg) {
+            p.n_range_reg = t.n;
+            p.i_range_reg = t.reg;
+        }
+    }
+};
+
+/// A register for a value that is not needed for long.
+pub fn temp(p: *Parse) Temp {
+    return .{ .reg = getTempReg(p), .n = 1 };
 }
 
-/// Port of sqlite3ReleaseTempRange().
-pub fn releaseTempRange(p: *Parse, reg: Reg, n: anytype) void {
+/// Port of sqlite3GetTempRange(): `n` registers in a row (none if `n`
+/// is zero).
+pub fn tempRange(p: *Parse, n: anytype) Temp {
     const n_reg: i32 = @intCast(n);
-    if (n_reg == 1) return releaseTempReg(p, reg);
-    if (n_reg > p.n_range_reg) {
-        p.n_range_reg = n_reg;
-        p.i_range_reg = reg;
-    }
+    if (n_reg == 0) return .none;
+    if (n_reg == 1) return temp(p);
+    if (n_reg > p.n_range_reg) return .{ .reg = p.newRegs(n_reg), .n = n_reg };
+    const first_reg = p.i_range_reg;
+    p.i_range_reg = first_reg.at(n_reg);
+    p.n_range_reg -= n_reg;
+    return .{ .reg = first_reg, .n = n_reg };
 }
 
 /// Port of sqlite3ClearTempRegCache(): no temporary register may be

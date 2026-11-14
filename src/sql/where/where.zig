@@ -367,14 +367,14 @@ fn constructAutomaticIndex(p: *Parse, wc: *WhereClause, not_ready: Bitmask, leve
         ec.exprIfFalse(p, pe, l, true);
         loop.ws_flags.PARTIALIDX = true;
     }
-    const reg_record = expr_mod.getTempReg(p);
-    const reg_base: Reg = delete.generateIndexKey(p, idx, tab_cur, reg_record, false, null, null, .none);
+    const record = expr_mod.temp(p);
+    const reg_base: Reg = delete.generateIndexKey(p, idx, tab_cur, record.reg, false, null, null, .none);
     if (!level.reg_filter.isNone()) {
         std.debug.assert(we.loopBloomable(loop));
         _ = aux.emitInt(v, .FilterAdd, .{ level.reg_filter, 0, reg_base }, loop.btree.n_eq);
     }
     aux.scanStatusCounters(v, addr_exp, addr_exp, aux.here(v));
-    _ = aux.emit5(v, .IdxInsert, .{ idx_cur, reg_record }, .{ .use_seek_result = true });
+    _ = aux.emit5(v, .IdxInsert, .{ idx_cur, record.reg }, .{ .use_seek_result = true });
     if (skip_row) |l| aux.place(v, l);
     if (src.fg.via_coroutine) {
         std.debug.assert(src.fg.is_subquery and src.u4.subq != null);
@@ -388,7 +388,7 @@ fn constructAutomaticIndex(p: *Parse, wc: *WhereClause, not_ready: Bitmask, leve
         _ = aux.emit5(v, .Next, .{ tab_cur, addr_top.plus(1) }, .autoindex);
         if (src.fg.jointype.LEFT) aux.landHere(v, addr_top);
     }
-    expr_mod.releaseTempReg(p, reg_record);
+    record.release(p);
 
     // Jump here when skipping the initialization.
     aux.landHere(v, addr_init);
@@ -446,21 +446,22 @@ fn constructBloomFilter(w: *WhereInfo, i_level_arg: usize, level_arg: *WhereLeve
             }
         }
         if (loop.ws_flags.IPK) {
-            const r1 = expr_mod.getTempReg(p);
-            _ = aux.emit(v, .Rowid, .{ cur, r1 });
-            _ = aux.emitInt(v, .FilterAdd, .{ filter, 0, r1 }, 1);
-            expr_mod.releaseTempReg(p, r1);
+            const rowid = expr_mod.temp(p);
+            defer rowid.release(p);
+            _ = aux.emit(v, .Rowid, .{ cur, rowid.reg });
+            _ = aux.emitInt(v, .FilterAdd, .{ filter, 0, rowid.reg }, 1);
         } else {
             const idx = loop.btree.index.?;
             const n: i32 = loop.btree.n_eq;
-            const r1 = expr_mod.getTempRange(p, n);
+            std.debug.assert(n > 0);
+            const key = expr_mod.tempRange(p, n);
+            defer key.release(p);
             var jj: i32 = 0;
             while (jj < n) : (jj += 1) {
                 std.debug.assert(idx.table == item.s_tab.?);
-                ec.codeLoadIndexColumn(p, idx, cur, @intCast(jj), r1.at(jj));
+                ec.codeLoadIndexColumn(p, idx, cur, @intCast(jj), key.at(jj));
             }
-            _ = aux.emitInt(v, .FilterAdd, .{ filter, 0, r1 }, n);
-            expr_mod.releaseTempRange(p, r1, n);
+            _ = aux.emitInt(v, .FilterAdd, .{ filter, 0, key.reg }, n);
         }
         aux.place(v, addr_cont);
         _ = aux.emit(v, .Next, .{ cur, addr_top.plus(1) });

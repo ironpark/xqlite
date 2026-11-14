@@ -613,11 +613,11 @@ fn codeDistinct(p: *Parse, e_tnct_type: int.WHERE_DISTINCT, tab: Cursor, repeat:
         },
         int.WHERE_DISTINCT.UNIQUE => return .unique,
         else => {
-            const r1 = expr_mod.getTempReg(p);
+            const record = expr_mod.temp(p);
+            defer record.release(p);
             _ = aux.emitInt(v, .Found, .{ tab, repeat, elem }, n_result_col);
-            _ = aux.emit(v, .MakeRecord, .{ elem, n_result_col, r1 });
-            _ = aux.emit45(v, .IdxInsert, .{ tab, r1, elem }, .{ .int32 = n_result_col }, .{ .use_seek_result = true });
-            expr_mod.releaseTempReg(p, r1);
+            _ = aux.emit(v, .MakeRecord, .{ elem, n_result_col, record.reg });
+            _ = aux.emit45(v, .IdxInsert, .{ tab, record.reg, elem }, .{ .int32 = n_result_col }, .{ .use_seek_result = true });
             return .{ .table = tab };
         },
     }
@@ -647,16 +647,16 @@ fn fixDistinctOpenEph(p: *Parse, d: int.Distinct, open_eph: Addr) void {
 /// the rows ever queued, the cursor after the queue; if `skip_seen`, a
 /// record found there already is not queued again.
 fn pushOntoQueue(p: *Parse, v: *Vdbe, queue: Cursor, distinct: bool, skip_seen: bool, row: Reg, n: i32) void {
-    const r1 = expr_mod.getTempReg(p);
-    _ = aux.emit(v, .MakeRecord, .{ row, n, r1 });
+    const record = expr_mod.temp(p);
+    defer record.release(p);
+    _ = aux.emit(v, .MakeRecord, .{ row, n, record.reg });
     var skip: ?Addr = null;
     if (distinct) {
-        if (skip_seen) skip = aux.emitInt(v, .Found, .{ queue.at(1), 0, r1 }, 0);
-        _ = aux.emitInt(v, .IdxInsert, .{ queue.at(1), r1, row }, n);
+        if (skip_seen) skip = aux.emitInt(v, .Found, .{ queue.at(1), 0, record.reg }, 0);
+        _ = aux.emitInt(v, .IdxInsert, .{ queue.at(1), record.reg, row }, n);
     }
-    _ = aux.emit(v, .QueuePush, .{ queue, r1 });
+    _ = aux.emit(v, .QueuePush, .{ queue, record.reg });
     if (skip) |a| aux.landHere(v, a);
-    expr_mod.releaseTempReg(p, r1);
 }
 
 /// Port of selectInnerLoop():the inside of the loop of a SELECT: compute
@@ -749,17 +749,17 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
         SRT.Table, SRT.EphemTab => {
             // Store the row as data with a new rowid.
             const tab = dest.parm.cursor;
-            const r1 = expr_mod.getTempRange(p, n_prefix_reg + 1);
-            _ = aux.emit(v, .MakeRecord, .{ result, n_result_col, r1.at(n_prefix_reg) });
+            const record = expr_mod.tempRange(p, n_prefix_reg + 1);
+            defer record.release(p);
+            _ = aux.emit(v, .MakeRecord, .{ result, n_result_col, record.at(n_prefix_reg) });
             if (sort) |so| {
-                pushOntoSorter(p, so, s, r1.at(n_prefix_reg), orig, 1, n_prefix_reg);
+                pushOntoSorter(p, so, s, record.at(n_prefix_reg), orig, 1, n_prefix_reg);
             } else {
-                const r2 = expr_mod.getTempReg(p);
-                _ = aux.emit(v, .NewRowid, .{ tab, r2 });
-                _ = aux.emit5(v, .Insert, .{ tab, r1, r2 }, .{ .append = true });
-                expr_mod.releaseTempReg(p, r2);
+                const rowid = expr_mod.temp(p);
+                defer rowid.release(p);
+                _ = aux.emit(v, .NewRowid, .{ tab, rowid.reg });
+                _ = aux.emit5(v, .Insert, .{ tab, record.reg, rowid.reg }, .{ .append = true });
             }
-            expr_mod.releaseTempRange(p, r1, n_prefix_reg + 1);
         },
         SRT.Upfrom => {
             if (sort) |so| {
@@ -767,7 +767,7 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
             } else {
                 const i_2 = dest.n_pk;
                 const tab = dest.parm.cursor;
-                const r1 = expr_mod.getTempReg(p);
+                const r1 = expr_mod.temp(p).keep();
                 // An aggregate matching no rows still makes one; skip it.
                 _ = aux.emit(v, .IsNull, .{ result, break_to });
                 _ = aux.emit(v, .MakeRecord, .{ result.at(@intFromBool(i_2 < 0)), n_result_col - @intFromBool(i_2 < 0), r1 });
@@ -785,14 +785,14 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
                 pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
                 dest.reg_bloom = .none;
             } else {
-                const r1 = expr_mod.getTempReg(p);
-                _ = aux.emitStr(v, .MakeRecord, .{ result, n_result_col, r1 }, dest.aff_sdst.?);
-                _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, r1, result }, n_result_col);
+                const record = expr_mod.temp(p);
+                defer record.release(p);
+                _ = aux.emitStr(v, .MakeRecord, .{ result, n_result_col, record.reg }, dest.aff_sdst.?);
+                _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, record.reg, result }, n_result_col);
                 if (!dest.reg_bloom.isNone()) {
                     _ = aux.emitInt(v, .FilterAdd, .{ dest.reg_bloom, 0, result }, n_result_col);
                     _ = aux.explain(p, false, "CREATE BLOOM FILTER", .{});
                 }
-                expr_mod.releaseTempReg(p, r1);
             }
         },
         SRT.Exists => {
@@ -825,9 +825,9 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
             const so = dest.order_by.?;
             const n_key: i32 = @intCast(so.len());
             const queue = dest.parm.cursor;
-            const r1 = expr_mod.getTempReg(p);
-            const r2 = expr_mod.getTempRange(p, n_key + 2);
-            const r3 = r2.at(n_key + 1);
+            const record = expr_mod.temp(p);
+            const key = expr_mod.tempRange(p, n_key + 2);
+            const r3 = key.at(n_key + 1);
             var addr_test: ?Addr = null;
             if (e_dest == SRT.DistQueue) {
                 // The cursor after `queue` holds every row ever queued.
@@ -838,14 +838,14 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
                 _ = aux.emit5(v, .IdxInsert, .{ queue.at(1), r3 }, .{ .use_seek_result = true });
             }
             for (so.slice(), 0..) |item, i| {
-                _ = aux.emit(v, .SCopy, .{ result.at(@as(i32, item.u.x.order_by_col) - 1), r2.at(i) });
+                _ = aux.emit(v, .SCopy, .{ result.at(@as(i32, item.u.x.order_by_col) - 1), key.at(i) });
             }
-            _ = aux.emit(v, .Sequence, .{ queue, r2.at(n_key) });
-            _ = aux.emit(v, .MakeRecord, .{ r2, n_key + 2, r1 });
-            _ = aux.emitInt(v, .IdxInsert, .{ queue, r1, r2 }, n_key + 2);
+            _ = aux.emit(v, .Sequence, .{ queue, key.at(n_key) });
+            _ = aux.emit(v, .MakeRecord, .{ key.reg, n_key + 2, record.reg });
+            _ = aux.emitInt(v, .IdxInsert, .{ queue, record.reg, key.reg }, n_key + 2);
             if (addr_test) |a| aux.landHere(v, a);
-            expr_mod.releaseTempReg(p, r1);
-            expr_mod.releaseTempRange(p, r2, n_key + 2);
+            record.release(p);
+            key.release(p);
         },
         else => {
             // SRT_Discard: a SELECT in a trigger, run for its side effects.
@@ -896,20 +896,21 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
 
     const tab = sort.cursor;
     // A temporary register for the rowid or the record, if one is needed.
-    var rowid: Reg = .none;
-    var row: Reg = undefined;
+    var rowid: expr_mod.Temp = .none;
+    var row: expr_mod.Temp = undefined;
     if (e_dest == SRT.Output or e_dest == SRT.Coroutine or e_dest == SRT.Mem) {
         if (e_dest == SRT.Mem and !s.i_offset.isNone()) _ = aux.emit(v, .Null, .{ 0, dest.i_sdst });
-        row = dest.i_sdst;
+        row = .borrowed(dest.i_sdst);
     } else {
-        rowid = expr_mod.getTempReg(p);
+        rowid = expr_mod.temp(p);
         if (e_dest == SRT.EphemTab or e_dest == SRT.Table) {
-            row = expr_mod.getTempReg(p);
+            row = expr_mod.temp(p);
             n_column = 0;
         } else {
-            row = expr_mod.getTempRange(p, n_column);
+            row = expr_mod.tempRange(p, n_column);
         }
     }
+    const reg_row = row.reg;
     // The cursor the sorted row is read from, and the top of the loop.
     var sort_tab: Cursor = undefined;
     var addr: Addr = undefined;
@@ -944,19 +945,19 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
             i_read = i_col;
             i_col -= 1;
         }
-        _ = aux.emit(v, .Column, .{ sort_tab, i_read, row.at(i) });
+        _ = aux.emit(v, .Column, .{ sort_tab, i_read, reg_row.at(i) });
     }
     if (addr_explain) |a| aux.scanStatusRange(v, a, .{ .span = .{ .start = a } });
     switch (e_dest) {
         SRT.Table, SRT.EphemTab => {
             const out = dest.parm.cursor;
-            _ = aux.emit(v, .Column, .{ sort_tab, n_key + b_seq, row });
-            _ = aux.emit(v, .NewRowid, .{ out, rowid });
-            _ = aux.emit5(v, .Insert, .{ out, row, rowid }, .{ .append = true });
+            _ = aux.emit(v, .Column, .{ sort_tab, n_key + b_seq, reg_row });
+            _ = aux.emit(v, .NewRowid, .{ out, rowid.reg });
+            _ = aux.emit5(v, .Insert, .{ out, reg_row, rowid.reg }, .{ .append = true });
         },
         SRT.Set => {
-            _ = aux.emitStr(v, .MakeRecord, .{ row, n_column, rowid }, dest.aff_sdst.?);
-            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, rowid, row }, n_column);
+            _ = aux.emitStr(v, .MakeRecord, .{ reg_row, n_column, rowid.reg }, dest.aff_sdst.?);
+            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, rowid.reg, reg_row }, n_column);
         },
         SRT.Mem => {
             // The LIMIT ends the loop.
@@ -964,12 +965,12 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
         SRT.Upfrom => {
             const i_2 = dest.n_pk;
             const out = dest.parm.cursor;
-            const r1 = expr_mod.getTempReg(p);
-            _ = aux.emit(v, .MakeRecord, .{ row.at(@intFromBool(i_2 < 0)), n_column - @intFromBool(i_2 < 0), r1 });
+            const r1 = expr_mod.temp(p).keep();
+            _ = aux.emit(v, .MakeRecord, .{ reg_row.at(@intFromBool(i_2 < 0)), n_column - @intFromBool(i_2 < 0), r1 });
             if (i_2 < 0) {
-                _ = aux.emit(v, .Insert, .{ out, r1, row });
+                _ = aux.emit(v, .Insert, .{ out, r1, reg_row });
             } else {
-                _ = aux.emitInt(v, .IdxInsert, .{ out, r1, row }, i_2);
+                _ = aux.emitInt(v, .IdxInsert, .{ out, r1, reg_row }, i_2);
             }
         },
         else => {
@@ -980,13 +981,15 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
             }
         },
     }
-    if (!rowid.isNone()) {
+    if (rowid.held()) {
         if (e_dest == SRT.Set) {
-            expr_mod.releaseTempRange(p, row, n_column);
+            row.release(p);
         } else {
-            expr_mod.releaseTempReg(p, row);
+            // Only the first register goes back, also of a range (as in
+            // C, which releases it with sqlite3ReleaseTempReg()).
+            row.first().release(p);
         }
-        expr_mod.releaseTempReg(p, rowid);
+        rowid.release(p);
     }
     // The bottom of the loop.
     aux.place(v, next);
@@ -1659,30 +1662,31 @@ fn generateOutputSubroutine(p: *Parse, s: *Select, in: *SelectDest, dest: *Selec
             pushOntoQueue(p, v, dest.parm.cursor, dest.e_dest == SRT.DistFifo, false, row, in.n_sdst);
         },
         SRT.Table, SRT.EphemTab => {
-            const r1 = expr_mod.getTempReg(p);
-            const r2 = expr_mod.getTempReg(p);
+            const record = expr_mod.temp(p);
+            defer record.release(p);
+            const rowid = expr_mod.temp(p);
+            defer rowid.release(p);
             const tab = dest.parm.cursor;
-            _ = aux.emit(v, .MakeRecord, .{ row, in.n_sdst, r1 });
-            _ = aux.emit(v, .NewRowid, .{ tab, r2 });
-            _ = aux.emit5(v, .Insert, .{ tab, r1, r2 }, .{ .append = true });
-            expr_mod.releaseTempReg(p, r2);
-            expr_mod.releaseTempReg(p, r1);
+            _ = aux.emit(v, .MakeRecord, .{ row, in.n_sdst, record.reg });
+            _ = aux.emit(v, .NewRowid, .{ tab, rowid.reg });
+            _ = aux.emit5(v, .Insert, .{ tab, record.reg, rowid.reg }, .{ .append = true });
         },
         SRT.Exists => _ = aux.emit(v, .Integer, .{ 1, dest.parm.reg }),
         SRT.Set => {
-            const r1 = expr_mod.getTempReg(p);
-            _ = aux.emitStr(v, .MakeRecord, .{ row, in.n_sdst, r1 }, dest.aff_sdst.?);
-            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, r1, row }, in.n_sdst);
+            const record = expr_mod.temp(p);
+            defer record.release(p);
+            _ = aux.emitStr(v, .MakeRecord, .{ row, in.n_sdst, record.reg }, dest.aff_sdst.?);
+            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, record.reg, row }, in.n_sdst);
             if (!dest.reg_bloom.isNone()) {
                 _ = aux.emitInt(v, .FilterAdd, .{ dest.reg_bloom, 0, row }, in.n_sdst);
                 _ = aux.explain(p, false, "CREATE BLOOM FILTER", .{});
             }
-            expr_mod.releaseTempReg(p, r1);
         },
         SRT.Mem => ec.codeMove(p, in.i_sdst, dest.parm.reg, in.n_sdst),
         SRT.Coroutine => {
             if (dest.i_sdst.isNone()) {
-                dest.i_sdst = expr_mod.getTempRange(p, in.n_sdst);
+                // dest keeps it.
+                dest.i_sdst = expr_mod.tempRange(p, in.n_sdst).keep();
                 dest.n_sdst = in.n_sdst;
             }
             ec.codeMove(p, in.i_sdst, dest.i_sdst, in.n_sdst);
@@ -1692,19 +1696,19 @@ fn generateOutputSubroutine(p: *Parse, s: *Select, in: *SelectDest, dest: *Selec
             const so = dest.order_by.?;
             const queue = dest.parm.cursor;
             const n_key: i32 = @intCast(so.len());
-            const r1 = expr_mod.getTempReg(p);
-            const r2 = expr_mod.getTempRange(p, n_key + 2);
-            const r3 = r2.at(n_key + 1);
+            const record = expr_mod.temp(p);
+            const key = expr_mod.tempRange(p, n_key + 2);
+            const r3 = key.at(n_key + 1);
             _ = aux.emit(v, .MakeRecord, .{ row, in.n_sdst, r3 });
             if (dest.e_dest == SRT.DistQueue) _ = aux.emit(v, .IdxInsert, .{ queue.at(1), r3 });
             for (so.slice(), 0..) |item, ii| {
-                _ = aux.emit(v, .SCopy, .{ row.at(@as(i32, item.u.x.order_by_col) - 1), r2.at(ii) });
+                _ = aux.emit(v, .SCopy, .{ row.at(@as(i32, item.u.x.order_by_col) - 1), key.at(ii) });
             }
-            _ = aux.emit(v, .Sequence, .{ queue, r2.at(n_key) });
-            _ = aux.emit(v, .MakeRecord, .{ r2, n_key + 2, r1 });
-            _ = aux.emitInt(v, .IdxInsert, .{ queue, r1, r2 }, n_key + 2);
-            expr_mod.releaseTempReg(p, r1);
-            expr_mod.releaseTempRange(p, r2, n_key + 2);
+            _ = aux.emit(v, .Sequence, .{ queue, key.at(n_key) });
+            _ = aux.emit(v, .MakeRecord, .{ key.reg, n_key + 2, record.reg });
+            _ = aux.emitInt(v, .IdxInsert, .{ queue, record.reg, key.reg }, n_key + 2);
+            record.release(p);
+            key.release(p);
         },
         SRT.Discard => {},
         else => {
@@ -3317,7 +3321,8 @@ fn finalizeAggFunctions(p: *Parse, agg: *AggInfo) void {
         if (f.i_ob_tab) |ob_tab| {
             // Feed the rows of the ORDER BY table to OP_AggStep in order.
             const n_arg: i32 = @intCast(list.?.len());
-            const reg_agg = expr_mod.getTempRange(p, n_arg);
+            const args = expr_mod.tempRange(p, n_arg);
+            defer args.release(p);
             var n_key: i32 = 0;
             if (f.b_ob_payload) {
                 n_key = @intCast(f.f_expr.left.?.x.list.?.len());
@@ -3325,22 +3330,21 @@ fn finalizeAggFunctions(p: *Parse, agg: *AggInfo) void {
             }
             const top = aux.emit(v, .Rewind, .{ob_tab});
             var j = n_arg - 1;
-            while (j >= 0) : (j -= 1) _ = aux.emit(v, .Column, .{ ob_tab, n_key + j, reg_agg.at(j) });
+            while (j >= 0) : (j -= 1) _ = aux.emit(v, .Column, .{ ob_tab, n_key + j, args.at(j) });
             if (f.b_use_subtype) {
-                const reg_subtype = expr_mod.getTempReg(p);
+                const subtype = expr_mod.temp(p);
+                defer subtype.release(p);
                 const i_base_col = n_key + n_arg + @intFromBool(!f.b_ob_payload and !f.b_ob_unique);
                 j = n_arg - 1;
                 while (j >= 0) : (j -= 1) {
-                    _ = aux.emit(v, .Column, .{ ob_tab, i_base_col + j, reg_subtype });
-                    _ = aux.emit(v, .SetSubtype, .{ reg_subtype, reg_agg.at(j) });
+                    _ = aux.emit(v, .Column, .{ ob_tab, i_base_col + j, subtype.reg });
+                    _ = aux.emit(v, .SetSubtype, .{ subtype.reg, args.at(j) });
                 }
-                expr_mod.releaseTempReg(p, reg_subtype);
             }
-            _ = aux.emit5(v, .AggStep, .{ 0, reg_agg, agg.funcReg(i) }, @intCast(n_arg));
+            _ = aux.emit5(v, .AggStep, .{ 0, args.reg, agg.funcReg(i) }, @intCast(n_arg));
             aux.appendP4(v, .{ .funcdef = f.func.? });
             _ = aux.emit(v, .Next, .{ ob_tab, top.plus(1) });
             aux.landHere(v, top);
-            expr_mod.releaseTempRange(p, reg_agg, n_arg);
         }
         _ = aux.emit(v, .AggFinal, .{ agg.funcReg(i), if (list) |l| l.len() else 0 });
         aux.appendP4(v, .{ .funcdef = f.func.? });
@@ -3359,7 +3363,7 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
     for (agg.funcs.items, 0..) |*f, i| {
         // After the step: where a row the FILTER or DISTINCT leaves out goes.
         var next: ?Label = null;
-        var reg_agg: Reg = .none;
+        var args: expr_mod.Temp = .none;
         var reg_agg_sz: i32 = 0;
         var reg_distinct: Reg = .none;
         var n_arg: i32 = 0;
@@ -3388,32 +3392,32 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
             if (f.b_ob_payload) reg_agg_sz += n_arg;
             if (f.b_use_subtype) reg_agg_sz += n_arg;
             reg_agg_sz += 1;
-            reg_agg = expr_mod.getTempRange(p, reg_agg_sz);
-            reg_distinct = reg_agg;
-            _ = ec.codeExprList(p, ob_list, reg_agg, .none, ec.ECEL_DUP);
+            args = expr_mod.tempRange(p, reg_agg_sz);
+            reg_distinct = args.reg;
+            _ = ec.codeExprList(p, ob_list, args.reg, .none, ec.ECEL_DUP);
             var jj: i32 = @intCast(ob_list.len());
             if (!f.b_ob_unique) {
-                _ = aux.emit(v, .Sequence, .{ ob_tab, reg_agg.at(jj) });
+                _ = aux.emit(v, .Sequence, .{ ob_tab, args.at(jj) });
                 jj += 1;
             }
             if (f.b_ob_payload) {
-                reg_distinct = reg_agg.at(jj);
+                reg_distinct = args.at(jj);
                 _ = ec.codeExprList(p, list.?, reg_distinct, .none, ec.ECEL_DUP);
                 jj += n_arg;
             }
             if (f.b_use_subtype) {
-                const reg_base = if (f.b_ob_payload) reg_distinct else reg_agg;
+                const reg_base = if (f.b_ob_payload) reg_distinct else args.reg;
                 var kk: i32 = 0;
                 while (kk < n_arg) : (kk += 1) {
-                    _ = aux.emit(v, .GetSubtype, .{ reg_base.at(kk), reg_agg.at(jj) });
+                    _ = aux.emit(v, .GetSubtype, .{ reg_base.at(kk), args.at(jj) });
                     jj += 1;
                 }
             }
         } else if (list) |l| {
             n_arg = @intCast(l.len());
-            reg_agg = expr_mod.getTempRange(p, n_arg);
-            reg_distinct = reg_agg;
-            _ = ec.codeExprList(p, l, reg_agg, .none, ec.ECEL_DUP);
+            args = expr_mod.tempRange(p, n_arg);
+            reg_distinct = args.reg;
+            _ = ec.codeExprList(p, l, args.reg, .none, ec.ECEL_DUP);
         }
         if (list) |l| switch (f.distinct) {
             .table => |cur| {
@@ -3424,10 +3428,10 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
         };
         if (f.i_ob_tab) |ob_tab| {
             // A row of the ORDER BY table.
-            const record = reg_agg.at(reg_agg_sz - 1);
-            _ = aux.emit(v, .MakeRecord, .{ reg_agg, reg_agg_sz - 1, record });
-            _ = aux.emitInt(v, .IdxInsert, .{ ob_tab, record, reg_agg }, reg_agg_sz - 1);
-            expr_mod.releaseTempRange(p, reg_agg, reg_agg_sz);
+            const record = args.at(reg_agg_sz - 1);
+            _ = aux.emit(v, .MakeRecord, .{ args.reg, reg_agg_sz - 1, record });
+            _ = aux.emitInt(v, .IdxInsert, .{ ob_tab, record, args.reg }, reg_agg_sz - 1);
+            args.release(p);
         } else {
             if (f.func.?.func_flags.NEEDCOLL) {
                 var c: ?*const CollSeq = null;
@@ -3440,9 +3444,9 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
                 }
                 _ = aux.emit4(v, .CollSeq, .{reg_hit}, .{ .collseq = c orelse coll_mod.dfltColl(p.db) });
             }
-            _ = aux.emit5(v, .AggStep, .{ 0, reg_agg, agg.funcReg(i) }, @intCast(n_arg));
+            _ = aux.emit5(v, .AggStep, .{ 0, args.reg, agg.funcReg(i) }, @intCast(n_arg));
             aux.appendP4(v, .{ .funcdef = f.func.? });
-            expr_mod.releaseTempRange(p, reg_agg, n_arg);
+            args.release(p);
         }
         if (next) |l| aux.place(v, l);
         if (p.n_err != 0) return;
@@ -4232,28 +4236,28 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
                         j += 1;
                     }
                 }
-                const reg_base = expr_mod.getTempRange(p, n_col);
-                _ = ec.codeExprList(p, gb, reg_base, .none, 0);
+                const key = expr_mod.tempRange(p, n_col);
+                _ = ec.codeExprList(p, gb, key.reg, .none, 0);
                 j = n_gb;
                 agg.direct_mode = true;
                 for (agg.cols.items) |c| {
                     if (c.i_sorter_column >= j) {
-                        ec.exprCode(p, c.c_expr, reg_base.at(j));
+                        ec.exprCode(p, c.c_expr, key.at(j));
                         j += 1;
                     }
                 }
                 agg.direct_mode = false;
-                const reg_record = expr_mod.getTempReg(p);
+                const record = expr_mod.temp(p);
                 aux.scanStatusCounters(v, addr_exp, null, aux.here(v));
-                _ = aux.emit(v, .MakeRecord, .{ reg_base, n_col, reg_record });
-                _ = aux.emit(v, .SorterInsert, .{ sorting_idx, reg_record });
+                _ = aux.emit(v, .MakeRecord, .{ key.reg, n_col, record.reg });
+                _ = aux.emit(v, .SorterInsert, .{ sorting_idx, record.reg });
                 aux.scanStatusRange(v, addr_exp, .{ .span = .{ .start = aux.here(v).plus(-2) } });
-                expr_mod.releaseTempReg(p, reg_record);
-                expr_mod.releaseTempRange(p, reg_base, n_col);
+                record.release(p);
+                key.release(p);
                 where_mod.whereEnd(w);
                 sort_ptab = p.newCursor();
                 agg.sorting_idx_ptab = sort_ptab;
-                sort_out = expr_mod.getTempReg(p);
+                sort_out = expr_mod.temp(p).keep();
                 aux.scanStatusCounters(v, addr_exp, aux.here(v), null);
                 _ = aux.emit(v, .OpenPseudo, .{ sort_ptab, sort_out, n_col });
                 _ = aux.emit(v, .SorterSort, .{ sorting_idx, addr_end });

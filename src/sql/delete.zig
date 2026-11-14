@@ -430,20 +430,20 @@ pub fn generateIndexKey(p: *Parse, idx: *Index, data_cur: Cursor, reg_out: Reg, 
         }
     }
     const n_col: i32 = if (prefix_only and idx.uniq_not_null) idx.n_key_col else idx.n_column;
-    const reg_base = expr_mod.getTempRange(p, n_col);
-    if (prior) |pr| if (reg_base != reg_prior or pr.part_idx_where != null) {
+    const base = expr_mod.tempRange(p, n_col);
+    defer base.release(p);
+    if (prior) |pr| if (base.reg != reg_prior or pr.part_idx_where != null) {
         prior = null;
     };
     for (0..@intCast(n_col)) |j| {
         if (prior) |pr| if (pr.ai_column[j] == idx.ai_column[j] and pr.ai_column[j] != int.XN_EXPR) continue;
-        ec.codeLoadIndexColumn(p, idx, data_cur, j, reg_base.at(j));
+        ec.codeLoadIndexColumn(p, idx, data_cur, j, base.at(j));
         // A REAL column stored as an integer goes back into the index as
         // an integer.
         if (idx.ai_column[j] >= 0) _ = aux.deletePriorOpcode(v, OP.RealAffinity);
     }
-    if (!reg_out.isNone()) _ = aux.emit(v, .MakeRecord, .{ reg_base, n_col, reg_out });
-    expr_mod.releaseTempRange(p, reg_base, n_col);
-    return reg_base;
+    if (!reg_out.isNone()) _ = aux.emit(v, .MakeRecord, .{ base.reg, n_col, reg_out });
+    return base.reg;
 }
 
 /// Port of sqlite3ResolvePartIdxLabel().

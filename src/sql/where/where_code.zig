@@ -632,7 +632,8 @@ fn codeVirtualLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, level: *WhereLevel, cur: 
     const loop = level.w_loop.?;
     const n_constraint: usize = loop.n_lterm;
     // The arguments of xFilter: idxNum, argc, and then the values.
-    const reg_args = expr_mod.getTempRange(p, n_constraint + 2);
+    // Kept for the IN loops: values are reloaded into them below.
+    const reg_args = expr_mod.tempRange(p, n_constraint + 2).keep();
     var addr_not_found = level.addr_brk;
     for (0..n_constraint) |j| {
         const target = reg_args.at(j + 2);
@@ -777,7 +778,7 @@ fn filterPullDown(p: *Parse, w: *WhereInfo, i_level_arg: usize, addr_nxt: Label,
         level.addr_brk = addr_nxt;
         if (loop.ws_flags.IPK) {
             const term = loop.a_lterm[0].?;
-            var reg_rowid = expr_mod.getTempReg(p);
+            var reg_rowid = expr_mod.temp(p).keep();
             reg_rowid = try codeEqualityTerm(p, term, level, 0, false, reg_rowid);
             _ = aux.emit(p.vdbe.?, .MustBeInt, .{ reg_rowid, addr_nxt });
             _ = aux.emitInt(p.vdbe.?, .Filter, .{ level.reg_filter, addr_nxt, reg_rowid }, 1);
@@ -892,9 +893,10 @@ pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, leve
         // Case 2: one row by rowid equality, or several by "rowid IN (...)".
         std.debug.assert(loop.btree.n_eq == 1);
         const term = loop.a_lterm[0].?;
-        const release_reg = p.newReg();
-        const rowid_reg = try codeEqualityTerm(p, term, level, 0, b_rev, release_reg);
-        if (rowid_reg != release_reg) expr_mod.releaseTempReg(p, release_reg);
+        // Given to the temporaries if the rowid is elsewhere (as in C).
+        const spare = expr_mod.Temp.adopt(p.newReg());
+        const rowid_reg = try codeEqualityTerm(p, term, level, 0, b_rev, spare.reg);
+        if (rowid_reg != spare.reg) spare.release(p);
         const addr_nxt = level.addr_nxt;
         if (!level.reg_filter.isNone()) {
             _ = aux.emit(v, .MustBeInt, .{ rowid_reg, addr_nxt });
@@ -926,22 +928,20 @@ pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, leve
             std.debug.assert(TK.LE == TK.GT + 1 and TK.LT == TK.GT + 2 and TK.GE == TK.GT + 3);
             std.debug.assert(!s.wt_flags.VNULL);
             const x = s.expr;
-            var r1: Reg = undefined;
-            var r_temp: Reg = .none;
+            var bound: expr_mod.Temp = undefined;
             var op: OP = undefined;
             if (expr_mod.isVector(x.right.?)) {
-                r_temp = expr_mod.getTempReg(p);
-                r1 = r_temp;
-                codeExprOrVector(p, x.right, r1, 1);
+                bound = expr_mod.temp(p);
+                codeExprOrVector(p, x.right, bound.reg, 1);
                 const k: usize = @intCast(((@as(i32, x.op) - TK.GT - 1) & 0x3) | 0x1);
                 op = a_move_op[k];
             } else {
-                r1 = ec.codeTemp(p, x.right, &r_temp);
+                bound = ec.codeTemp(p, x.right);
                 disableTerm(level, s);
                 op = a_move_op[x.op - TK.GT];
             }
-            _ = aux.emitAny(v, op, .{ .cursor, .jump, .reg }, .{ cur, addr_brk, r1 });
-            expr_mod.releaseTempReg(p, r_temp);
+            _ = aux.emitAny(v, op, .{ .cursor, .jump, .reg }, .{ cur, addr_brk, bound.reg });
+            bound.release(p);
         } else {
             _ = aux.emitAny(v, if (b_rev) OP.Last else OP.Rewind, .{ .cursor, .jump, .int }, .{ cur, level.addr_halt });
         }
@@ -1052,21 +1052,24 @@ pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, leve
     // matched, by storing its PK in the iMatch index and the Bloom filter.
     if (level.rj) |rj| {
         const tab = w.tab_list.at(level.i_from).s_tab.?;
-        var r: Reg = undefined;
+        // The record, then the PK.
+        var key: expr_mod.Temp = undefined;
         var n_pk: i32 = undefined;
         if (tab.hasRowid()) {
-            r = expr_mod.getTempRange(p, 2);
-            ec.codeGetColumnOfTable(v, tab, level.i_tab_cur, -1, r.at(1));
+            key = expr_mod.tempRange(p, 2);
+            ec.codeGetColumnOfTable(v, tab, level.i_tab_cur, -1, key.at(1));
             n_pk = 1;
         } else {
             const pk = build.primaryKeyIndex(tab).?;
             n_pk = pk.n_key_col;
-            r = expr_mod.getTempRange(p, n_pk + 1);
+            key = expr_mod.tempRange(p, n_pk + 1);
             for (0..pk.n_key_col) |i_pk| {
                 const i_col = pk.ai_column[i_pk];
-                ec.codeGetColumnOfTable(v, tab, cur, i_col, r.at(1 + i_pk));
+                ec.codeGetColumnOfTable(v, tab, cur, i_col, key.at(1 + i_pk));
             }
         }
+        defer key.release(p);
+        const r = key.reg;
         const jmp1 = aux.emitInt(v, .Found, .{ rj.i_match, 0, r.at(1) }, n_pk);
         _ = aux.emit(v, .MakeRecord, .{ r.at(1), n_pk, r });
         _ = aux.emitInt(v, .IdxInsert, .{ rj.i_match, r, r.at(1) }, n_pk);
@@ -1074,7 +1077,6 @@ pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, leve
             _ = aux.emitInt(v, .FilterAdd, .{ rj.reg_bloom, 0, r.at(1) }, n_pk);
         }
         aux.landHere(v, jmp1);
-        expr_mod.releaseTempRange(p, r, n_pk + 1);
     }
 
     // LEFT OUTER JOIN: record that a row of the right table matched.
@@ -1353,7 +1355,7 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
     } else if (cur != idx_cur) {
         const pk = build.primaryKeyIndex(ix.table).?;
         const n_pk: i32 = pk.n_key_col;
-        const rowid_reg = expr_mod.getTempRange(p, n_pk);
+        const rowid_reg = expr_mod.tempRange(p, n_pk).keep();
         for (0..pk.n_key_col) |jj| {
             const k = build.tableColumnToIndex(ix, pk.ai_column[jj]);
             _ = aux.emit(v, .Column, .{ idx_cur, k, rowid_reg.at(jj) });
@@ -1517,7 +1519,9 @@ fn codeMultiOrLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *W
             } else {
                 const pk = build.primaryKeyIndex(tab).?;
                 const n_pk: i32 = pk.n_key_col;
-                const r = expr_mod.getTempRange(p, n_pk);
+                const key = expr_mod.tempRange(p, n_pk);
+                defer key.release(p);
+                const r = key.reg;
                 for (0..pk.n_key_col) |i_pk| {
                     const i_col = pk.ai_column[i_pk];
                     ec.codeGetColumnOfTable(v, tab, cur, i_col, r.at(i_pk));
@@ -1532,7 +1536,6 @@ fn codeMultiOrLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *W
                     _ = aux.emitInt(v, .IdxInsert, .{ seen_cur, reg_rowid, r }, n_pk);
                     if (i_set != 0) aux.changeP5(v, vi.InsertP5{ .use_seek_result = true });
                 }
-                expr_mod.releaseTempRange(p, r, n_pk);
             }
         }
 
@@ -1654,12 +1657,12 @@ pub fn rightJoinLoop(w: *WhereInfo, i_level: usize, level: *WhereLevel) Oom!void
             _ = aux.emitInt(v, .Filter, .{ rj.reg_bloom, aux.here(v).plus(2), r }, n_pk);
         }
         _ = aux.emitInt(v, .Found, .{ rj.i_match, addr_cont, r }, n_pk);
-        const r2 = expr_mod.getTempReg(p);
+        const record = expr_mod.temp(p);
 
         // Record the row in the iMatch index.
-        _ = aux.emit(v, .MakeRecord, .{ r, n_pk, r2 });
-        _ = aux.emitInt(v, .IdxInsert, .{ rj.i_match, r2, r }, n_pk);
-        expr_mod.releaseTempReg(p, r2);
+        _ = aux.emit(v, .MakeRecord, .{ r, n_pk, record.reg });
+        _ = aux.emitInt(v, .IdxInsert, .{ rj.i_match, record.reg, r }, n_pk);
+        record.release(p);
         if (!rj.reg_bloom.isNone()) {
             _ = aux.emitInt(v, .FilterAdd, .{ rj.reg_bloom, 0, r }, n_pk);
         }

@@ -1866,7 +1866,7 @@ pub fn whereEnd(w: *WhereInfo) void {
                 while (j < n) : (j += 1) {
                     _ = aux.emit(v, .Column, .{ idx_cur, j, r1.at(j) });
                 }
-                const op: OP = if (step.op == OP.Prev) OP.SeekLT else OP.SeekGT;
+                const op = wi.Dir.ofStep(step.op).seek(false);
                 addr_seek = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ idx_cur, 0, r1 }, n);
                 _ = aux.emit(v, .Goto, .{ 1, step.top });
                 if (addr_if_null) |a| aux.landHere(v, a);
@@ -1884,9 +1884,9 @@ pub fn whereEnd(w: *WhereInfo) void {
                 // P5 of OP_VNext is not a counter; it stays 0.
                 if (step.p5 != .none) aux.changeP5(v, step.p5);
                 if (addr_seek) |a| aux.landHere(v, a);
-                if (level.addr_bignull) |l| {
-                    aux.place(v, l);
-                    _ = aux.emit(v, .DecrJumpZero, .{ level.reg_bignull, step.top.plus(-1) });
+                if (level.bignull) |b| {
+                    aux.place(v, b.next);
+                    _ = aux.emit(v, .DecrJumpZero, .{ b.flag, step.top.plus(-1) });
                 }
             },
             .goto => |top| _ = aux.emit(v, .Goto, .{ 0, top }),
@@ -1899,7 +1899,7 @@ pub fn whereEnd(w: *WhereInfo) void {
                 const in_ = &level.in_loops[j - 1];
                 std.debug.assert(aux.getOp(v, in_.addr_in_top.plus(1)).opcode == OP.IsNull or db.malloc_failed);
                 aux.landHere(v, in_.addr_in_top.plus(1));
-                if (in_.e_end_loop_op != OP.Noop) {
+                if (in_.end_op) |end_op| {
                     if (in_.n_prefix != 0) {
                         const b_early_out: i32 = @intFromBool(!loop.ws_flags.VIRTUALTABLE and
                             loop.ws_flags.IN_EARLYOUT);
@@ -1917,7 +1917,7 @@ pub fn whereEnd(w: *WhereInfo) void {
                             aux.landHere(v, in_.addr_in_top.plus(1));
                         }
                     }
-                    _ = aux.emitAny(v, in_.e_end_loop_op, .{ .cursor, .jump, .int }, .{ in_.i_cur, in_.addr_in_top });
+                    _ = aux.emitAny(v, end_op, .{ .cursor, .jump, .int }, .{ in_.i_cur, in_.addr_in_top });
                 }
                 aux.landHere(v, in_.addr_in_top.plus(-1));
             }
@@ -1931,8 +1931,8 @@ pub fn whereEnd(w: *WhereInfo) void {
             aux.landHere(v, skip);
             aux.landHere(v, skip.plus(-2));
         }
-        if (level.addr_like_rep) |a| {
-            _ = aux.emit(v, .DecrJumpZero, .{ Reg.from(@intCast(level.i_like_rep_cntr >> 1)), a });
+        if (level.like_rep) |lr| {
+            _ = aux.emit(v, .DecrJumpZero, .{ lr.cntr, lr.top });
         }
         if (!level.i_left_join.isNone()) {
             const ws = loop.ws_flags;
@@ -1960,7 +1960,7 @@ pub fn whereEnd(w: *WhereInfo) void {
             }
             if (ws.IN_ABLE) {
                 for (level.in_loops) |*in_| {
-                    if (in_.e_end_loop_op != OP.Noop) _ = aux.emit(v, .NullRow, .{in_.i_cur});
+                    if (in_.end_op != null) _ = aux.emit(v, .NullRow, .{in_.i_cur});
                 }
             }
             switch (level.end) {

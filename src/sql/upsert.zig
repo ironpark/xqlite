@@ -170,7 +170,7 @@ pub fn ofIndex(list: ?*Upsert, idx: ?*Index) ?*Upsert {
 pub fn doUpdate(p: *Parse, top: *Upsert, t: *Table, idx: ?*Index, cur: Cursor) Oom!void {
     const v = p.vdbe.?;
     const a = p.arena;
-    const data_cur = top.i_data_cur;
+    const data_cur = top.cursors.data;
     const u = ofIndex(top, idx).?;
     if (idx) |ix| if (cur != data_cur) {
         // Move the table cursor to the conflicting row.

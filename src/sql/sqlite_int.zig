@@ -659,8 +659,8 @@ pub const Upsert = struct {
     idx: ?*Index = null,
     src: ?*SrcList = null,
     reg_data: Reg = .none,
-    i_data_cur: Cursor = .from(0),
-    i_idx_cur: Cursor = .from(0),
+    /// The cursors of the INSERT's table.
+    cursors: @import("insert.zig").TableCursors = undefined,
 };
 
 /// Materialization hint of a CTE (M10d_*).

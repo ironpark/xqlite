@@ -119,10 +119,64 @@ pub const WhereRightJoin = struct {
     end_subrtn: Addr = .from(0),
 };
 
+/// The direction of a scan: a reverse scan starts at the last entry and
+/// steps back (the bit of the level in WhereInfo.rev_mask).
+pub const Dir = enum {
+    fwd,
+    rev,
+
+    pub fn of(rev: bool) Dir {
+        return if (rev) .rev else .fwd;
+    }
+
+    /// The direction of a loop that ends with `step_op`.
+    pub fn ofStep(step_op: OP) Dir {
+        return of(step_op == OP.Prev);
+    }
+
+    pub fn flip(d: Dir) Dir {
+        return switch (d) {
+            .fwd => .rev,
+            .rev => .fwd,
+        };
+    }
+
+    /// The order in which a scan of `ix` in direction `d` meets the values
+    /// of its column `i`: reversed if the column is descending.
+    pub fn overColumn(d: Dir, ix: *const Index, i: usize) Dir {
+        // CREATE INDEX rejects NULLS FIRST/LAST, so no BIGNULL bit here.
+        std.debug.assert(ix.sort_order[i] == int.SortOrder.asc or ix.sort_order[i] == int.SortOrder.desc);
+        return if (ix.sort_order[i] == int.SortOrder.desc) d.flip() else d;
+    }
+
+    /// The opcode that moves to the next entry.
+    pub fn step(d: Dir) OP {
+        return switch (d) {
+            .fwd => OP.Next,
+            .rev => OP.Prev,
+        };
+    }
+
+    /// The opcode that moves to the first entry.
+    pub fn scanStart(d: Dir) OP {
+        return switch (d) {
+            .fwd => OP.Rewind,
+            .rev => OP.Last,
+        };
+    }
+
+    /// The seek to the first entry at (`inclusive`) or past the key.
+    pub fn seek(d: Dir, inclusive: bool) OP {
+        return switch (d) {
+            .fwd => if (inclusive) OP.SeekGE else OP.SeekGT,
+            .rev => if (inclusive) OP.SeekLE else OP.SeekLT,
+        };
+    }
+};
+
 /// One IN operator driving a loop (struct InLoop).
 pub const InLoop = struct {
-    /// The VDBE cursor used by this IN operator (with e_end_loop_op not
-    /// OP_Noop).
+    /// The VDBE cursor used by this IN operator (with end_op).
     i_cur: Cursor = .from(0),
     /// Top of the IN loop.
     addr_in_top: Addr = .from(0),
@@ -130,8 +184,30 @@ pub const InLoop = struct {
     i_base: Reg = .none,
     /// Number of prior entries in the key.
     n_prefix: i32 = 0,
-    /// IN loop terminator: OP_Next or OP_Prev.
-    e_end_loop_op: OP = @fromBackingInt(0),
+    /// IN loop terminator, OP_Next or OP_Prev; null for a later field of
+    /// a vector IN, read from the cursor of the IN loop before it.
+    end_op: ?OP = null,
+};
+
+/// A "big-null" index scan (ASC NULLS LAST or DESC NULLS FIRST) scans the
+/// non-NULL and the NULL entries of a column in two passes.
+pub const BigNull = struct {
+    /// True during the pass over the non-NULL entries, false during the
+    /// NULL-scan.
+    flag: Reg,
+    /// Jump here to end the current pass.
+    next: Label,
+};
+
+/// A range scan for the LIKE optimization runs twice: once comparing the
+/// bounds as text, then as BLOBs.
+pub const LikeRep = struct {
+    /// The pass counter: 1 on the first pass, then 0 (OP_DecrJumpZero).
+    cntr: Reg,
+    /// The order in which the scan meets the values of the LIKE column.
+    dir: Dir,
+    /// Where the second pass starts.
+    top: Addr,
 };
 
 /// The instruction that ends the loop of a WhereLevel.
@@ -188,15 +264,10 @@ pub const WhereLevel = struct {
     addr_body: Addr = .from(0),
     /// Address at which a row is visited (SQLITE_ENABLE_STMT_SCANSTATUS).
     addr_visit: Addr = .from(0),
-    /// big-null flag reg. True if a NULL-scan is needed.
-    reg_bignull: Reg = .none,
-    /// Jump here for next part of big-null scan; set with reg_bignull.
-    addr_bignull: ?Label = null,
-    /// LIKE range processing counter register (times 2), plus 1 for a
-    /// descending scan.
-    i_like_rep_cntr: u32 = 0,
-    /// LIKE range processing address, if any.
-    addr_like_rep: ?Addr = null,
+    /// The two passes of a big-null scan, if any.
+    bignull: ?BigNull = null,
+    /// The two passes of a LIKE range scan, if any.
+    like_rep: ?LikeRep = null,
     /// Bloom filter, if any.
     reg_filter: Reg = .none,
     /// Extra information for RIGHT JOIN.

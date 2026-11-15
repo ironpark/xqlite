@@ -1627,9 +1627,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
         prior_key = p.tempRange(pk.?.n_key_col);
         _ = aux.emit(v, .Null, .{ 1, prior_key, prior_key.at(@as(i32, pk.?.n_key_col) - 1) });
     }
-    var data_cur: Cursor = undefined;
-    var idx_cur: Cursor = undefined;
-    _ = insert.openTableAndIndices(p, t, OP.OpenRead, .{}, .from(1), null, &data_cur, &idx_cur);
+    const cursors = insert.openTableAndIndices(p, t, OP.OpenRead, .{}, .from(1), null);
     // Register 7 counts the rows, 8+j the entries of the j-th index.
     _ = aux.emit(v, .Integer, .{ 0, ck.rows });
     var j: i32 = 0;
@@ -1638,7 +1636,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
         idx_opt = idx.next;
         j += 1;
     }) _ = aux.emit(v, .Integer, .{ 0, ck.counts.at(j) });
-    _ = aux.emit(v, .Rewind, .{data_cur});
+    _ = aux.emit(v, .Rewind, .{cursors.data});
     const loop_top = aux.emit(v, .AddImm, .{ ck.rows, 1 });
 
     // Fetch the right-most column, which parses and sanity-checks the
@@ -1654,21 +1652,21 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
         mx_col = @as(i32, build.primaryKeyIndex(t).?.n_column) - 1;
     }
     if (mx_col >= 0) {
-        _ = aux.emit(v, .Column, .{ data_cur, mx_col, ck.msg });
+        _ = aux.emit(v, .Column, .{ cursors.data, mx_col, ck.msg });
         aux.typeofColumn(v, ck.msg);
     }
 
     if (pk) |pki| {
         // The keys of a WITHOUT ROWID table must be in order.
         const n_key: i32 = pki.n_key_col;
-        const a1 = aux.emitInt(v, .IdxGT, .{ data_cur, 0, prior_key }, n_key);
+        const a1 = aux.emitInt(v, .IdxGT, .{ cursors.data, 0, prior_key }, n_key);
         _ = aux.emit(v, .IsNull, .{prior_key});
         const msg = try build.mprintf(p, "row not in PRIMARY KEY order for %s", &.{.{ .str = t.name }});
         _ = aux.loadString(v, ck.msg, msg);
         _ = integrityCheckResultRow(v);
         aux.landHere(v, a1);
         aux.landHere(v, a1.plus(1));
-        for (0..pki.n_key_col) |jj| ec.codeLoadIndexColumn(p, pki, data_cur, jj, prior_key.at(jj));
+        for (0..pki.n_key_col) |jj| ec.codeLoadIndexColumn(p, pki, cursors.data, jj, prior_key.at(jj));
     }
 
     // The datatype of every column:
@@ -1684,12 +1682,12 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
         const do_type_check = if (strict) col.e_ctype.int() > int.COLTYPE.ANY.int() else col.affinity > int.Aff.blob;
         if (col.not_null == .None and !do_type_check) continue;
 
-        // What is tested: a column of the record of data_cur (with the
+        // What is tested: a column of the record of cursors.data (with the
         // type of its default, p4, if the record is shorter), or the
         // value of a VIRTUAL column computed into ck.msg.
         var p4: i32 = vi.SQLITE_NULL;
         const tested: IsTypeOf = if (col.col_flags.VIRTUAL) virtual: {
-            ec.codeGetColumnOfTable(v, t, data_cur, jc, ck.msg);
+            ec.codeGetColumnOfTable(v, t, cursors.data, jc, ck.msg);
             break :virtual .{ .reg = ck.msg };
         } else stored: {
             if (col.i_dflt != 0) {
@@ -1711,14 +1709,14 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
             // (1) NOT NULL columns may not hold NULL.
             // Not NULL; a REAL in a column is checked below.
             const not_null: vi.TypeMaskP5 = .{ .integer = true, .float = tested == .reg, .text = true, .blob = true };
-            const jmp2 = tested.emit(v, data_cur, label_ok, p4, not_null);
+            const jmp2 = tested.emit(v, cursors.data, label_ok, p4, not_null);
             var jmp3: Addr = undefined;
             if (tested == .reg) {
                 jmp3 = jmp2;
             } else {
                 // OP_IsType takes a NaN stored as REAL for a REAL, but it
                 // reads as NULL: load the value to be sure.
-                _ = aux.emit(v, .Column, .{ data_cur, tested.column, ck.msg });
+                _ = aux.emit(v, .Column, .{ cursors.data, tested.column, ck.msg });
                 update.columnDefault(v, t, jc, ck.msg);
                 jmp3 = aux.emit(v, .NotNull, .{ ck.msg, label_ok });
             }
@@ -1741,7 +1739,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
                 .{ .null = true, .integer = true, .float = true },
                 .{ .null = true, .text = true },
             };
-            _ = tested.emit(v, data_cur, label_ok, p4, std_type_mask[col.e_ctype.stdTypeIndex()]);
+            _ = tested.emit(v, cursors.data, label_ok, p4, std_type_mask[col.e_ctype.stdTypeIndex()]);
             const msg = try build.mprintf(p, "non-%s value in %s.%s", &.{
                 .{ .str = build.std_type[col.e_ctype.stdTypeIndex()] },
                 .{ .str = t.name },
@@ -1750,15 +1748,15 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
             _ = aux.loadString(v, ck.msg, msg);
         } else if (!strict and col.affinity == int.Aff.text) {
             // (3) TEXT columns hold NULL, TEXT or BLOB.
-            _ = tested.emit(v, data_cur, label_ok, p4, .{ .null = true, .text = true, .blob = true });
+            _ = tested.emit(v, cursors.data, label_ok, p4, .{ .null = true, .text = true, .blob = true });
             const msg = try build.mprintf(p, "NUMERIC value in %s.%s", &.{ .{ .str = t.name }, .{ .str = col.name() } });
             _ = aux.loadString(v, ck.msg, msg);
         } else if (!strict and col.affinity >= int.Aff.numeric) {
             // (4) Numeric columns hold no TEXT that looks like a number.
-            _ = tested.emit(v, data_cur, label_ok, p4, .{ .null = true, .integer = true, .float = true, .blob = true });
-            if (tested == .column) ec.codeGetColumnOfTable(v, t, data_cur, jc, ck.msg);
+            _ = tested.emit(v, cursors.data, label_ok, p4, .{ .null = true, .integer = true, .float = true, .blob = true });
+            if (tested == .column) ec.codeGetColumnOfTable(v, t, cursors.data, jc, ck.msg);
             _ = aux.emit4(v, .Affinity, .{ ck.msg, 1 }, .{ .z = "C" });
-            _ = IsTypeOf.emit(.{ .reg = ck.msg }, v, data_cur, label_ok, p4, .{ .null = true, .text = true, .blob = true });
+            _ = IsTypeOf.emit(.{ .reg = ck.msg }, v, cursors.data, label_ok, p4, .{ .null = true, .text = true, .blob = true });
             const msg = try build.mprintf(p, "TEXT value in %s.%s", &.{ .{ .str = t.name }, .{ .str = col.name() } });
             _ = aux.loadString(v, ck.msg, msg);
         }
@@ -1772,7 +1770,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
         const check = (try expr.listDup(p.arena, checks)).?;
         const ck_fault = aux.newLabel(p);
         const ck_ok = aux.newLabel(p);
-        p.i_self_tab = data_cur.int() + 1;
+        p.i_self_tab = cursors.data.int() + 1;
         var kk = check.len() - 1;
         while (kk > 0) : (kk -= 1) ec.exprIfFalse(p, check.at(kk).expr, ck_fault, false);
         ec.exprIfTrue(p, check.at(0).expr, ck_ok, true);
@@ -1800,11 +1798,11 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
             defer key_temps.end(p);
             const ck_uniq = aux.newLabel(p);
             var jmp3: ?Label = null;
-            r1 = delete.generateIndexKey(p, idx, data_cur, .none, false, &jmp3, prior, r1);
+            r1 = delete.generateIndexKey(p, idx, cursors.data, .none, false, &jmp3, prior, r1);
             prior = idx;
             // The key of the row in this index, and the cursor of the index.
             const key = r1;
-            const cur = idx_cur.at(j);
+            const cur = cursors.idx.at(j);
             const n_column: i32 = idx.n_column;
             // Count the entry.
             _ = aux.emit(v, .AddImm, .{ ck.counts.at(j), 1 });
@@ -1879,7 +1877,7 @@ fn integrityCheckTable(p: *Parse, v: *Vdbe, t: *Table, is_quick: bool) Oom!void 
             delete.resolvePartIdxLabel(p, jmp3);
         }
     }
-    _ = aux.emit(v, .Next, .{ data_cur, loop_top });
+    _ = aux.emit(v, .Next, .{ cursors.data, loop_top });
     aux.landHere(v, loop_top.plus(-1));
 }
 

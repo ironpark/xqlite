@@ -1,8 +1,8 @@
 //! Port of wherecode.c: code generation for one loop of the WHERE clause,
-//! the EXPLAIN QUERY PLAN text of a loop, and the RIGHT JOIN loop.
+//! the EXPLAIN QUERY PLAN text and scan status of a loop, and the RIGHT
+//! JOIN loop.
 //!
-//! Not ported: the virtual-table loop (Case 1), cursor hints
-//! (SQLITE_ENABLE_CURSOR_HINTS is off) and scan status.
+//! Not ported: cursor hints (SQLITE_ENABLE_CURSOR_HINTS is off).
 
 const std = @import("std");
 const int = @import("../sqlite_int.zig");
@@ -45,6 +45,13 @@ const WhereTerm = wi.WhereTerm;
 const WhereClause = wi.WhereClause;
 const TERM = wi.TERM;
 const WO = wi.WO;
+const Jump = aux.operand.Jump;
+const Dir = wi.Dir;
+
+/// OP_Rewind or OP_Last on `cur`, jumping to `dest` if it is empty.
+fn emitScanStart(v: *Vdbe, dir: Dir, cur: Cursor, dest: Jump) Addr {
+    return aux.emitAny(v, dir.scanStart(), .{ .cursor, .jump, .int }, .{ cur, dest });
+}
 
 // ============================================================ EXPLAIN
 
@@ -398,7 +405,7 @@ fn removeUnindexableInClauseTerms(p: *Parse, i_eq: usize, loop: *WhereLoop, x: *
 
 /// Port of codeINTerm(): code an X IN (...) term of loop `level`: set up
 /// a loop over the values of X, the current one in register `target`.
-fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_rev_arg: bool, target: Reg) Oom!void {
+fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, dir_arg: Dir, target: Reg) Oom!void {
     const x = term.expr;
     var e_type: ec.IN_INDEX = .NOOP;
     // Null only if out of memory (findInIndex() not called): IN_INDEX_LOOP
@@ -408,11 +415,11 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_re
     const v = p.vdbe.?;
     var n_eq: usize = 0;
     var ai_map: ?[]i32 = null;
-    var b_rev = b_rev_arg;
+    var dir = dir_arg;
 
     if (!loop.ws_flags.VIRTUALTABLE) {
         if (loop.btree.index) |ix| {
-            if (ix.sort_order[i_eq] != 0) b_rev = !b_rev;
+            dir = dir.overColumn(ix, i_eq);
         }
     }
     std.debug.assert(x.op == TK.IN);
@@ -444,8 +451,8 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_re
     }
     const tab = tab_opt orelse Cursor.first;
 
-    if (e_type == .INDEX_DESC) b_rev = !b_rev;
-    _ = aux.emitAny(v, if (b_rev) OP.Last else OP.Rewind, .{ .cursor, .jump, .int }, .{ tab, 0 });
+    if (e_type == .INDEX_DESC) dir = dir.flip();
+    _ = emitScanStart(v, dir, tab, .none);
 
     std.debug.assert(!loop.ws_flags.MULTI_OR);
     loop.ws_flags.IN_ABLE = true;
@@ -475,15 +482,13 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_re
         _ = aux.emit(v, .IsNull, .{out});
         if (i == i_eq) {
             in.i_cur = tab;
-            in.e_end_loop_op = if (b_rev) OP.Prev else OP.Next;
+            in.end_op = dir.step();
             if (i_eq > 0) {
                 in.i_base = target.at(-@as(i32, @intCast(i)));
                 in.n_prefix = @intCast(i);
             } else {
                 in.n_prefix = 0;
             }
-        } else {
-            in.e_end_loop_op = OP.Noop;
         }
         i_in += 1;
     }
@@ -495,7 +500,7 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_re
 /// Port of codeEqualityTerm(): code an == or IN term; the register
 /// holding its current value is returned (`target` is only guaranteed
 /// for ISNULL and IN).
-fn codeEqualityTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, b_rev: bool, target: Reg) Oom!Reg {
+fn codeEqualityTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, dir: Dir, target: Reg) Oom!Reg {
     const x = term.expr;
     var reg: Reg = undefined;
     std.debug.assert(level.w_loop.?.a_lterm[i_eq] == term);
@@ -508,7 +513,7 @@ fn codeEqualityTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize
     } else {
         std.debug.assert(x.op == TK.IN);
         reg = target;
-        try codeINTerm(p, term, level, i_eq, b_rev, target);
+        try codeINTerm(p, term, level, i_eq, dir, target);
     }
     // The term driving the index is always true, so disable it, unless it
     // is a transitive constraint (forum post eb8613976a).
@@ -518,12 +523,19 @@ fn codeEqualityTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize
     return reg;
 }
 
+/// The registers of the == and IN constraints of an index loop.
+const EqualityRegs = struct {
+    /// The first register.
+    base: Reg,
+    /// A copy of the index affinity string with entries that need no
+    /// conversion set to BLOB; null if out of memory.
+    aff: ?[:0]u8,
+};
+
 /// Port of codeAllEqualityTerms(): code the == and IN constraints of an
 /// index loop into nEq consecutive registers (plus n_extra_reg more for a
-/// range constraint), returning the first. `z_aff_out` receives a copy of
-/// the index affinity string with entries that need no conversion set
-/// to BLOB.
-fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, b_rev: bool, n_extra_reg: i32, z_aff_out: *?[:0]u8) Oom!Reg {
+/// range constraint).
+fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, dir: Dir, n_extra_reg: i32) Oom!EqualityRegs {
     const v = p.vdbe.?;
     const loop = level.w_loop.?;
     std.debug.assert(!loop.ws_flags.VIRTUALTABLE);
@@ -542,10 +554,10 @@ fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, b_rev: bool, n_extra_reg:
         const idx_cur = level.i_idx_cur;
         const ns: i32 = @intCast(n_skip);
         _ = aux.emit(v, .Null, .{ 0, reg_base, reg_base.at(ns - 1) });
-        _ = aux.emitAny(v, if (b_rev) OP.Last else OP.Rewind, .{ .cursor, .jump, .int }, .{idx_cur});
+        _ = emitScanStart(v, dir, idx_cur, .none);
         const j = aux.emit(v, .Goto, .{});
         std.debug.assert(level.addr_skip == null);
-        const skip = aux.emitAnyInt(v, if (b_rev) OP.SeekLT else OP.SeekGT, .{ .cursor, .jump, .reg }, .{ idx_cur, 0, reg_base }, ns);
+        const skip = aux.emitAnyInt(v, dir.seek(false), .{ .cursor, .jump, .reg }, .{ idx_cur, 0, reg_base }, ns);
         level.addr_skip = skip;
         aux.landHere(v, j);
         for (0..n_skip) |jj| {
@@ -558,7 +570,7 @@ fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, b_rev: bool, n_extra_reg:
     while (j < n_eq) : (j += 1) {
         const term = loop.a_lterm[j].?;
         const reg_j = reg_base.at(j);
-        const r1 = try codeEqualityTerm(p, term, level, j, b_rev, reg_j);
+        const r1 = try codeEqualityTerm(p, term, level, j, dir, reg_j);
         if (r1 != reg_j) _ = aux.emit(v, .Copy, .{ r1, reg_j });
         if (term.e_operator & WO.IN != 0) {
             // The RHS of "? IN (SELECT ...)" already has the comparison
@@ -579,8 +591,7 @@ fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, b_rev: bool, n_extra_reg:
             }
         }
     }
-    z_aff_out.* = z_aff;
-    return reg_base;
+    return .{ .base = reg_base, .aff = z_aff };
 }
 
 /// Port of whereLikeOptimizationStringFixup(): if the last instruction
@@ -589,11 +600,30 @@ fn codeAllEqualityTerms(p: *Parse, level: *WhereLevel, b_rev: bool, n_extra_reg:
 /// casts it to a BLOB.
 fn whereLikeOptimizationStringFixup(v: *Vdbe, level: *const WhereLevel, term: *const WhereTerm) void {
     if (term.wt_flags.LIKEOPT) {
-        std.debug.assert(level.i_like_rep_cntr > 0);
+        const lr = level.like_rep.?;
         const op = aux.getLastOp(v);
         std.debug.assert(op.opcode == OP.String8 or v.db.malloc_failed);
-        op.p3 = @intCast(level.i_like_rep_cntr >> 1);
-        op.p5 = @intCast(level.i_like_rep_cntr & 1);
+        op.p3 = lr.cntr.int();
+        op.p5 = @intFromBool(lr.dir == .rev);
+    }
+}
+
+/// The number of columns of the primary key of `tab`: 1 for the rowid.
+fn pkColumnCount(tab: *int.Table) i32 {
+    return if (tab.hasRowid()) 1 else build.primaryKeyIndex(tab).?.n_key_col;
+}
+
+/// Load the primary key of the current row of `tab` on cursor `cur` into
+/// registers `dest`..: the rowid, or the PK columns of a WITHOUT ROWID
+/// table.
+fn codeLoadPrimaryKey(v: *Vdbe, tab: *int.Table, cur: Cursor, dest: Reg) void {
+    if (tab.hasRowid()) {
+        ec.codeGetColumnOfTable(v, tab, cur, -1, dest);
+        return;
+    }
+    const pk = build.primaryKeyIndex(tab).?;
+    for (0..pk.n_key_col) |i_pk| {
+        ec.codeGetColumnOfTable(v, tab, cur, pk.ai_column[i_pk], dest.at(i_pk));
     }
 }
 
@@ -627,9 +657,15 @@ fn codeDeferredSeek(w: *WhereInfo, idx: *Index, cur: Cursor, idx_cur: Cursor) Oo
 
 /// Case 1 of sqlite3WhereCodeOneLoopStart(): the loop over virtual table
 /// cursor `cur`, by OP_VFilter and OP_VNext.
-fn codeVirtualLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, level: *WhereLevel, cur: Cursor, b_rev: bool) Oom!void {
+fn codeVirtualLoop(c: LoopCtx) Oom!void {
+    const p = c.p;
+    const v = c.v;
+    const w = c.w;
+    const level = c.level;
+    const loop = c.loop;
+    const cur = c.cur;
+    const dir = c.dir;
     const db = p.db;
-    const loop = level.w_loop.?;
     const n_constraint: usize = loop.n_lterm;
     // The arguments of xFilter: idxNum, argc, and then the values.
     // Kept for the IN loops: values are reloaded into them below.
@@ -645,7 +681,7 @@ fn codeVirtualLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, level: *WhereLevel, cur: 
                 ec.codeRhsOfIN(p, term.expr, tab, false);
                 _ = aux.emit(v, .VInitIn, .{ tab, target, cache });
             } else {
-                _ = try codeEqualityTerm(p, term, level, j, b_rev, target);
+                _ = try codeEqualityTerm(p, term, level, j, dir, target);
                 addr_not_found = level.addr_nxt;
             }
         } else {
@@ -765,8 +801,11 @@ fn whereApplyPartialIndexConstraints(truth_arg: *Expr, i_tab_cur: i32, wc: *Wher
 /// Port of filterPullDown(): right after an OP_Filter, also check the
 /// Bloom filters of inner loops before the index lookup, and clear their
 /// reg_filter so they are not checked again.
-fn filterPullDown(p: *Parse, w: *WhereInfo, i_level_arg: usize, addr_nxt: Label, not_ready: Bitmask) Oom!void {
-    var i_level = i_level_arg + 1;
+fn filterPullDown(c: LoopCtx, addr_nxt: Label) Oom!void {
+    const p = c.p;
+    const w = c.w;
+    const not_ready = c.not_ready;
+    var i_level = c.i_level + 1;
     while (i_level < w.n_level) : (i_level += 1) {
         const level = &w.a[i_level];
         const loop = level.w_loop.?;
@@ -779,17 +818,16 @@ fn filterPullDown(p: *Parse, w: *WhereInfo, i_level_arg: usize, addr_nxt: Label,
         if (loop.ws_flags.IPK) {
             const term = loop.a_lterm[0].?;
             var reg_rowid = p.newReg();
-            reg_rowid = try codeEqualityTerm(p, term, level, 0, false, reg_rowid);
+            reg_rowid = try codeEqualityTerm(p, term, level, 0, .fwd, reg_rowid);
             _ = aux.emit(p.vdbe.?, .MustBeInt, .{ reg_rowid, addr_nxt });
             _ = aux.emitInt(p.vdbe.?, .Filter, .{ level.reg_filter, addr_nxt, reg_rowid }, 1);
         } else {
             const n_eq = loop.btree.n_eq;
-            var z_start_aff: ?[:0]u8 = null;
             std.debug.assert(loop.ws_flags.INDEXED);
             std.debug.assert(!loop.ws_flags.COLUMN_IN);
-            const r1 = try codeAllEqualityTerms(p, level, false, 0, &z_start_aff);
-            codeApplyAffinity(p, r1, n_eq, z_start_aff);
-            _ = aux.emitInt(p.vdbe.?, .Filter, .{ level.reg_filter, addr_nxt, r1 }, n_eq);
+            const eq = try codeAllEqualityTerms(p, level, .fwd, 0);
+            codeApplyAffinity(p, eq.base, n_eq, eq.aff);
+            _ = aux.emitInt(p.vdbe.?, .Filter, .{ level.reg_filter, addr_nxt, eq.base }, n_eq);
         }
         level.reg_filter = .none;
         level.addr_brk = saved_addr_brk;
@@ -830,254 +868,148 @@ fn whereExprIsReady(w: *WhereInfo, level: *const WhereLevel, tab_item: *const Sr
 
 // ================================================================ loops
 
-/// Null for the two combinations that cannot happen (0 in C).
-const a_start_op = [8]?OP{
-    null,
-    null,
-    OP.Rewind, // 2: (!start_constraints && startEq &&  !bRev)
-    OP.Last, // 3: (!start_constraints && startEq &&   bRev)
-    OP.SeekGT, // 4: (start_constraints  && !startEq && !bRev)
-    OP.SeekLT, // 5: (start_constraints  && !startEq &&  bRev)
-    OP.SeekGE, // 6: (start_constraints  &&  startEq && !bRev)
-    OP.SeekLE, // 7: (start_constraints  &&  startEq &&  bRev)
+/// The instruction that starts an index range scan in direction `dir`:
+/// a seek to the first entry at (`inclusive`) or past the key, or without
+/// any key (`constrained` false) the first entry of the index.
+fn rangeStartOp(constrained: bool, inclusive: bool, dir: Dir) OP {
+    if (!constrained) {
+        // Without a key there is no bound to exclude.
+        std.debug.assert(inclusive);
+        return dir.scanStart();
+    }
+    return dir.seek(inclusive);
+}
+
+/// The test that leaves an index range scan in direction `dir` once the
+/// index cursor is past the key at the end of the range, which belongs to
+/// the range if `inclusive`.
+fn rangeEndOp(inclusive: bool, dir: Dir) OP {
+    return switch (dir) {
+        .fwd => if (inclusive) OP.IdxGT else OP.IdxGE,
+        .rev => if (inclusive) OP.IdxLT else OP.IdxLE,
+    };
+}
+
+/// The seek to the first rowid satisfying "rowid <tk> X". A vector X
+/// (a row value) only bounds the first field, so the seek includes it
+/// and the term stays to be tested.
+fn rowidSeekOp(tk: u8, vector: bool) OP {
+    return switch (tk) {
+        TK.GT => if (vector) OP.SeekGE else OP.SeekGT,
+        TK.GE => OP.SeekGE,
+        TK.LT => if (vector) OP.SeekLE else OP.SeekLT,
+        TK.LE => OP.SeekLE,
+        else => unreachable,
+    };
+}
+
+/// The comparison of the end value (P1) with the rowid (P3) that leaves
+/// a rowid range scan in direction `dir`; the end value belongs to the
+/// range if `inclusive`.
+fn rowidEndOp(inclusive: bool, dir: Dir) OP {
+    return switch (dir) {
+        .fwd => if (inclusive) OP.Gt else OP.Ge,
+        .rev => if (inclusive) OP.Lt else OP.Le,
+    };
+}
+
+/// How a loop reads its table: the cases of sqlite3WhereCodeOneLoopStart().
+const Kind = enum {
+    /// A FROM-clause subquery implemented as a co-routine.
+    coroutine,
+    /// A virtual table, read with OP_VFilter and OP_VNext.
+    vtab,
+    /// One row by rowid equality, or several by "rowid IN (...)".
+    rowid_eq,
+    /// An inequality on the rowid.
+    rowid_range,
+    /// A search or scan of an index.
+    index,
+    /// Two or more separately indexed terms connected by OR.
+    multi_or,
+    /// No usable index: the whole table.
+    full_scan,
+
+    fn classify(item: *const SrcItem, loop: *const WhereLoop) Kind {
+        const f = loop.ws_flags;
+        if (item.fg.via_coroutine) return .coroutine;
+        if (f.VIRTUALTABLE) return .vtab;
+        if (f.IPK and f.intersects(.{ .COLUMN_IN = true, .COLUMN_EQ = true })) return .rowid_eq;
+        if (f.IPK and f.COLUMN_RANGE) return .rowid_range;
+        if (f.INDEXED) return .index;
+        if (f.MULTI_OR) return .multi_or;
+        return .full_scan;
+    }
 };
 
-const a_end_op = [4]OP{
-    OP.IdxGE, // 0: (end_constraints && !bRev && !endEq)
-    OP.IdxGT, // 1: (end_constraints && !bRev &&  endEq)
-    OP.IdxLE, // 2: (end_constraints &&  bRev && !endEq)
-    OP.IdxLT, // 3: (end_constraints &&  bRev &&  endEq)
+/// The loop being coded: level `i_level` of `w`.
+const LoopCtx = struct {
+    p: *Parse,
+    v: *Vdbe,
+    w: *WhereInfo,
+    i_level: usize,
+    level: *WhereLevel,
+    loop: *WhereLoop,
+    /// The FROM entry the loop reads.
+    item: *SrcItem,
+    /// Its table cursor.
+    cur: Cursor,
+    dir: Dir,
+    /// The tables not available before this loop, this one included
+    /// (level.not_ready is without it).
+    not_ready: Bitmask,
 };
 
 /// Port of sqlite3WhereCodeOneLoopStart(): code the start of loop
 /// `i_level` (`level` is &w.a[i_level]); returns the tables not yet
 /// available after it.
 pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *WhereLevel, not_ready: Bitmask) Oom!Bitmask {
-    const wc = &w.s_wc;
-    const loop = level.w_loop.?;
-    const tab_item = w.tab_list.at(level.i_from);
-    const i_cur = tab_item.i_cursor;
-    const cur: Cursor = .from(i_cur);
-    level.not_ready = not_ready & ~wi.getMask(&w.s_mask_set, i_cur);
-    const b_rev_bit: u1 = @intCast((w.rev_mask >> @intCast(i_level)) & 1);
-    const b_rev = b_rev_bit != 0;
-    var idx: ?*Index = null;
+    const item = w.tab_list.at(level.i_from);
+    level.not_ready = not_ready & ~wi.getMask(&w.s_mask_set, item.i_cursor);
+    const c: LoopCtx = .{
+        .p = p,
+        .v = v,
+        .w = w,
+        .i_level = i_level,
+        .level = level,
+        .loop = level.w_loop.?,
+        .item = item,
+        .cur = .from(item.i_cursor),
+        .dir = .of((w.rev_mask >> @intCast(i_level)) & 1 != 0),
+        .not_ready = not_ready,
+    };
 
     // Labels for "break" and "continue". addr_nxt continues with the next
     // IN combination; without IN operators it is addr_brk.
-    const addr_brk = level.addr_brk;
     level.addr_nxt = level.addr_brk;
-    const addr_cont = aux.newLabel(p);
-    level.addr_cont = addr_cont;
+    level.addr_cont = aux.newLabel(p);
 
     // The match flag of the right table of a LEFT JOIN.
     std.debug.assert(w.wctrl_flags.intersects(.{ .OR_SUBCLAUSE = true, .RIGHT_JOIN = true }) or
-        level.i_from > 0 or !tab_item.fg.jointype.LEFT);
-    if (level.i_from > 0 and tab_item.fg.jointype.LEFT) {
+        level.i_from > 0 or !item.fg.jointype.LEFT);
+    if (level.i_from > 0 and item.fg.jointype.LEFT) {
         level.i_left_join = p.newReg();
         _ = aux.emit(v, .Integer, .{ 0, level.i_left_join });
-        if (tab_item.fg.via_coroutine) _ = aux.emit(v, .NullRow, .{ cur, 1 });
+        if (item.fg.via_coroutine) _ = aux.emit(v, .NullRow, .{ c.cur, 1 });
     }
 
-    if (tab_item.fg.via_coroutine) {
-        // A FROM-clause subquery implemented as a co-routine.
-        std.debug.assert(tab_item.fg.is_subquery);
-        const subq = tab_item.u4.subq.?;
-        const reg_yield = subq.reg_return;
-        _ = aux.emit(v, .InitCoroutine, .{ reg_yield, 0, subq.addr_fill_sub.? });
-        level.end = .{ .goto = aux.emit(v, .Yield, .{ reg_yield, addr_brk }) };
-    } else if (loop.ws_flags.VIRTUALTABLE) {
-        // Case 1: a virtual table, read with OP_VFilter and OP_VNext.
-        try codeVirtualLoop(p, v, w, level, cur, b_rev);
-    } else if (loop.ws_flags.IPK and loop.ws_flags.intersects(.{ .COLUMN_IN = true, .COLUMN_EQ = true })) {
-        // Case 2: one row by rowid equality, or several by "rowid IN (...)".
-        std.debug.assert(loop.btree.n_eq == 1);
-        const term = loop.a_lterm[0].?;
-        // Not given back, even when the rowid is elsewhere.
-        const rowid_reg = try codeEqualityTerm(p, term, level, 0, b_rev, p.newReg());
-        const addr_nxt = level.addr_nxt;
-        if (!level.reg_filter.isNone()) {
-            _ = aux.emit(v, .MustBeInt, .{ rowid_reg, addr_nxt });
-            _ = aux.emitInt(v, .Filter, .{ level.reg_filter, addr_nxt, rowid_reg }, 1);
-            try filterPullDown(p, w, i_level, addr_nxt, not_ready);
-        }
-        _ = aux.emit(v, .SeekRowid, .{ cur, addr_nxt, rowid_reg });
-        level.end = .none;
-    } else if (loop.ws_flags.IPK and loop.ws_flags.COLUMN_RANGE) {
-        // Case 3: an inequality on the rowid.
-        var test_op: OP = OP.Noop;
-        var mem_end_value: Reg = .none;
-        var j: usize = 0;
-        var start: ?*WhereTerm = null;
-        var end: ?*WhereTerm = null;
-        if (loop.ws_flags.BTM_LIMIT) {
-            start = loop.a_lterm[j];
-            j += 1;
-        }
-        if (loop.ws_flags.TOP_LIMIT) {
-            end = loop.a_lterm[j];
-            j += 1;
-        }
-        std.debug.assert(start != null or end != null);
-        if (b_rev) std.mem.swap(?*WhereTerm, &start, &end);
-        if (start) |s| {
-            // Maps TK_GT, TK_LE, TK_LT, TK_GE to seek opcodes.
-            const a_move_op = [4]OP{ OP.SeekGT, OP.SeekLE, OP.SeekLT, OP.SeekGE };
-            std.debug.assert(TK.LE == TK.GT + 1 and TK.LT == TK.GT + 2 and TK.GE == TK.GT + 3);
-            std.debug.assert(!s.wt_flags.VNULL);
-            const x = s.expr;
-            const temps = p.tempScope();
-            defer temps.end(p);
-            var bound: Reg = undefined;
-            var op: OP = undefined;
-            if (expr_mod.isVector(x.right.?)) {
-                bound = p.temp();
-                codeExprOrVector(p, x.right, bound, 1);
-                const k: usize = @intCast(((@as(i32, x.op) - TK.GT - 1) & 0x3) | 0x1);
-                op = a_move_op[k];
-            } else {
-                bound = ec.codeTemp(p, x.right);
-                disableTerm(level, s);
-                op = a_move_op[x.op - TK.GT];
-            }
-            _ = aux.emitAny(v, op, .{ .cursor, .jump, .reg }, .{ cur, addr_brk, bound });
-        } else {
-            _ = aux.emitAny(v, if (b_rev) OP.Last else OP.Rewind, .{ .cursor, .jump, .int }, .{ cur, level.addr_halt });
-        }
-        if (end) |e| {
-            const x = e.expr;
-            std.debug.assert(!e.wt_flags.VNULL);
-            mem_end_value = p.newReg();
-            codeExprOrVector(p, x.right, mem_end_value, 1);
-            const is_vec = expr_mod.isVector(x.right.?);
-            if (!is_vec and (x.op == TK.LT or x.op == TK.GT)) {
-                test_op = if (b_rev) OP.Le else OP.Ge;
-            } else {
-                test_op = if (b_rev) OP.Lt else OP.Gt;
-            }
-            if (!is_vec) disableTerm(level, e);
-        }
-        level.end = .{ .step = .{ .op = if (b_rev) OP.Prev else OP.Next, .cur = cur, .top = aux.here(v) } };
-        if (test_op != OP.Noop) {
-            const rowid_reg = p.newReg();
-            _ = aux.emit(v, .Rowid, .{ cur, rowid_reg });
-            _ = aux.emitAny(v, test_op, .{ .reg, .jump, .reg }, .{ mem_end_value, addr_brk, rowid_reg });
-            aux.changeP5(v, vi.CmpP5.init(Aff.numeric, .{ .jump_if_null = true }));
-        }
-    } else if (loop.ws_flags.INDEXED) {
-        idx = try codeIndexLoop(p, v, w, i_level, level, not_ready, b_rev_bit);
-    } else if (loop.ws_flags.MULTI_OR) {
-        try codeMultiOrLoop(p, v, w, i_level, level);
-    } else {
-        // Case 6: no usable index; scan the whole table.
-        const a_step = [2]OP{ OP.Next, OP.Prev };
-        const a_start = [2]OP{ OP.Rewind, OP.Last };
-        if (tab_item.fg.is_recursive) {
-            // A recursive table has one row in a pseudo-cursor: no Rewind
-            // or Next.
-            level.end = .none;
-        } else {
-            const start = aux.emitAny(v, a_start[b_rev_bit], .{ .cursor, .jump, .int }, .{ cur, level.addr_halt });
-            level.end = .{ .step = .{ .op = a_step[b_rev_bit], .cur = cur, .top = start.plus(1), .p5 = .fullscan_step } };
-        }
+    // The index whose columns the WHERE terms may read, if the loop reads
+    // an index and the table too.
+    var idx: ?*Index = null;
+    switch (Kind.classify(item, c.loop)) {
+        .coroutine => codeCoroutineLoop(c),
+        .vtab => try codeVirtualLoop(c),
+        .rowid_eq => try codeRowidEqLoop(c),
+        .rowid_range => codeRowidRangeLoop(c),
+        .index => idx = try codeIndexLoop(c),
+        .multi_or => try codeMultiOrLoop(c),
+        .full_scan => codeFullScan(c),
     }
-
     level.addr_visit = aux.here(v);
 
-    // Code every term that can be computed from the tables available now:
-    // pass 1 only terms covered by the index, pass 2 the rest without
-    // correlated subqueries, pass 3 everything else ("MySQL push-down").
-    var i_loop: i32 = if (idx != null) 1 else 2;
-    while (true) {
-        var i_next: i32 = 0;
-        for (wc.terms()) |*term| {
-            var skip_like: ?Addr = null;
-            if (term.wt_flags.intersects(.{ .VIRTUAL = true, .CODED = true })) continue;
-            if (term.prereq_all & level.not_ready != 0) {
-                w.untested_terms = true;
-                continue;
-            }
-            const e = term.expr;
-            if (!whereExprIsReady(w, level, tab_item, e)) continue;
-            if (i_loop == 1 and !expr_mod.coveredByIndex(e, level.i_tab_cur.int(), idx.?)) {
-                i_next = 2;
-                continue;
-            }
-            if (i_loop < 3 and term.wt_flags.VARSELECT) {
-                if (i_next == 0) i_next = 3;
-                continue;
-            }
-            if (term.wt_flags.LIKECOND) {
-                // The range scan proves the LIKE true for strings, so skip
-                // the like() call except on the pass that compares BLOBs.
-                const x = level.i_like_rep_cntr;
-                if (x > 0) {
-                    skip_like = aux.emitAny(v, if (x & 1 != 0) OP.IfNot else OP.If, .{ .reg, .jump, .int }, .{Reg.from(@intCast(x >> 1))});
-                }
-            }
-            ec.exprIfFalse(p, e, addr_cont, true);
-            if (skip_like) |a| aux.landHere(v, a);
-            term.wt_flags.CODED = true;
-        }
-        i_loop = i_next;
-        if (i_loop <= 0) break;
-    }
-
-    // Implied constraints by transitivity of "==": with "t1.a=t2.b" and
-    // "t2.b=123", the t1 loop can test "t1.a=123".
-    for (wc.a[0..@intCast(wc.n_base)]) |*term| {
-        if (term.wt_flags.intersects(.{ .VIRTUAL = true, .CODED = true })) continue;
-        if (term.e_operator & (WO.EQ | WO.IS) == 0) continue;
-        if (term.e_operator & WO.EQUIV == 0) continue;
-        if (term.left_cursor != i_cur) continue;
-        if (tab_item.fg.jointype.intersects(.{ .LEFT = true, .LTORJ = true, .RIGHT = true })) continue;
-        const e = term.expr;
-        std.debug.assert(!e.flags.OuterON);
-        std.debug.assert(term.prereq_right & level.not_ready != 0);
-        std.debug.assert(term.e_operator & (WO.OR | WO.AND) == 0);
-        const alt = wl.findTerm(wc, i_cur, term.left_column, not_ready, WO.EQ | WO.IN | WO.IS, null) orelse continue;
-        if (alt.wt_flags.CODED) continue;
-        if (alt.expr.flags.Collate) continue;
-        if (alt.e_operator & WO.IN != 0 and alt.expr.useXSelect() and alt.expr.x.select.?.e_list.?.len() > 1) {
-            continue;
-        }
-        var e_alt = alt.expr.*;
-        e_alt.left = e.left;
-        ec.exprIfFalse(p, &e_alt, addr_cont, true);
-        alt.wt_flags.CODED = true;
-    }
-
-    // RIGHT OUTER JOIN: record that the current row of the right table
-    // matched, by storing its PK in the iMatch index and the Bloom filter.
-    if (level.rj) |rj| {
-        const tab = w.tab_list.at(level.i_from).s_tab.?;
-        // The record, then the PK.
-        const temps = p.tempScope();
-        defer temps.end(p);
-        var key: Reg = undefined;
-        var n_pk: i32 = undefined;
-        if (tab.hasRowid()) {
-            key = p.tempRange(2);
-            ec.codeGetColumnOfTable(v, tab, level.i_tab_cur, -1, key.at(1));
-            n_pk = 1;
-        } else {
-            const pk = build.primaryKeyIndex(tab).?;
-            n_pk = pk.n_key_col;
-            key = p.tempRange(n_pk + 1);
-            for (0..pk.n_key_col) |i_pk| {
-                const i_col = pk.ai_column[i_pk];
-                ec.codeGetColumnOfTable(v, tab, cur, i_col, key.at(1 + i_pk));
-            }
-        }
-        const r = key;
-        const jmp1 = aux.emitInt(v, .Found, .{ rj.i_match, 0, r.at(1) }, n_pk);
-        _ = aux.emit(v, .MakeRecord, .{ r.at(1), n_pk, r });
-        _ = aux.emitInt(v, .IdxInsert, .{ rj.i_match, r, r.at(1) }, n_pk);
-        if (!rj.reg_bloom.isNone()) {
-            _ = aux.emitInt(v, .FilterAdd, .{ rj.reg_bloom, 0, r.at(1) }, n_pk);
-        }
-        aux.landHere(v, jmp1);
-    }
+    codePushDownTerms(c, idx);
+    codeTransitiveTerms(c);
+    if (level.rj) |rj| codeRightJoinMatch(c, rj);
 
     // LEFT OUTER JOIN: record that a row of the right table matched.
     if (!level.i_left_join.isNone()) {
@@ -1095,21 +1027,235 @@ pub fn codeOneLoopStart(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, leve
         p.within_rj_subrtn += 1;
     }
 
-    if (!level.i_left_join.isNone() or level.rj != null) {
-        // WHERE clause constraints apply to the result of the OUTER JOIN,
-        // so code them after its row elimination (tag-20220513a).
-        for (wc.a[0..@intCast(wc.n_base)]) |*term| {
+    if (!level.i_left_join.isNone() or level.rj != null) codeOuterJoinTerms(c);
+    return level.not_ready;
+}
+
+/// A FROM-clause subquery implemented as a co-routine: each OP_Yield
+/// gives the next row.
+fn codeCoroutineLoop(c: LoopCtx) void {
+    std.debug.assert(c.item.fg.is_subquery);
+    const subq = c.item.u4.subq.?;
+    const reg_yield = subq.reg_return;
+    _ = aux.emit(c.v, .InitCoroutine, .{ reg_yield, 0, subq.addr_fill_sub.? });
+    c.level.end = .{ .goto = aux.emit(c.v, .Yield, .{ reg_yield, c.level.addr_brk }) };
+}
+
+/// Case 2 of sqlite3WhereCodeOneLoopStart(): one row by rowid equality,
+/// or several by "rowid IN (...)".
+fn codeRowidEqLoop(c: LoopCtx) Oom!void {
+    const p = c.p;
+    const v = c.v;
+    const level = c.level;
+    std.debug.assert(c.loop.btree.n_eq == 1);
+    const term = c.loop.a_lterm[0].?;
+    // A register of its own, kept even if the rowid ends up in another.
+    const rowid_reg = try codeEqualityTerm(p, term, level, 0, c.dir, p.newReg());
+    const addr_nxt = level.addr_nxt;
+    if (!level.reg_filter.isNone()) {
+        _ = aux.emit(v, .MustBeInt, .{ rowid_reg, addr_nxt });
+        _ = aux.emitInt(v, .Filter, .{ level.reg_filter, addr_nxt, rowid_reg }, 1);
+        try filterPullDown(c, addr_nxt);
+    }
+    _ = aux.emit(v, .SeekRowid, .{ c.cur, addr_nxt, rowid_reg });
+    level.end = .none;
+}
+
+/// Case 3 of sqlite3WhereCodeOneLoopStart(): an inequality on the rowid.
+fn codeRowidRangeLoop(c: LoopCtx) void {
+    const p = c.p;
+    const v = c.v;
+    const level = c.level;
+    const loop = c.loop;
+    const cur = c.cur;
+    const addr_brk = level.addr_brk;
+    var test_op: OP = OP.Noop;
+    var mem_end_value: Reg = .none;
+    var j: usize = 0;
+    var start: ?*WhereTerm = null;
+    var end: ?*WhereTerm = null;
+    if (loop.ws_flags.BTM_LIMIT) {
+        start = loop.a_lterm[j];
+        j += 1;
+    }
+    if (loop.ws_flags.TOP_LIMIT) {
+        end = loop.a_lterm[j];
+        j += 1;
+    }
+    std.debug.assert(start != null or end != null);
+    if (c.dir == .rev) std.mem.swap(?*WhereTerm, &start, &end);
+    if (start) |s| {
+        std.debug.assert(!s.wt_flags.VNULL);
+        const x = s.expr;
+        const temps = p.tempScope();
+        defer temps.end(p);
+        var bound: Reg = undefined;
+        const is_vec = expr_mod.isVector(x.right.?);
+        if (is_vec) {
+            bound = p.temp();
+            codeExprOrVector(p, x.right, bound, 1);
+        } else {
+            bound = ec.codeTemp(p, x.right);
+            disableTerm(level, s);
+        }
+        const op = rowidSeekOp(x.op, is_vec);
+        _ = aux.emitAny(v, op, .{ .cursor, .jump, .reg }, .{ cur, addr_brk, bound });
+    } else {
+        _ = emitScanStart(v, c.dir, cur, .of(level.addr_halt));
+    }
+    if (end) |e| {
+        const x = e.expr;
+        std.debug.assert(!e.wt_flags.VNULL);
+        mem_end_value = p.newReg();
+        codeExprOrVector(p, x.right, mem_end_value, 1);
+        const is_vec = expr_mod.isVector(x.right.?);
+        test_op = rowidEndOp(is_vec or (x.op != TK.LT and x.op != TK.GT), c.dir);
+        if (!is_vec) disableTerm(level, e);
+    }
+    level.end = .{ .step = .{ .op = c.dir.step(), .cur = cur, .top = aux.here(v) } };
+    if (test_op != OP.Noop) {
+        const rowid_reg = p.newReg();
+        _ = aux.emit(v, .Rowid, .{ cur, rowid_reg });
+        _ = aux.emitAny(v, test_op, .{ .reg, .jump, .reg }, .{ mem_end_value, addr_brk, rowid_reg });
+        aux.changeP5(v, vi.CmpP5.init(Aff.numeric, .{ .jump_if_null = true }));
+    }
+}
+
+/// Case 6 of sqlite3WhereCodeOneLoopStart(): no usable index; scan the
+/// whole table.
+fn codeFullScan(c: LoopCtx) void {
+    const level = c.level;
+    if (c.item.fg.is_recursive) {
+        // A recursive table has one row in a pseudo-cursor: no OP_Rewind
+        // or OP_Next.
+        level.end = .none;
+    } else {
+        const start = emitScanStart(c.v, c.dir, c.cur, .of(level.addr_halt));
+        level.end = .{ .step = .{ .op = c.dir.step(), .cur = c.cur, .top = start.plus(1), .p5 = .fullscan_step } };
+    }
+}
+
+/// The passes of codePushDownTerms(), in order.
+const PushDownPass = enum {
+    /// Only terms covered by the index the loop reads.
+    covered,
+    /// All other terms but those with correlated subqueries.
+    plain,
+    /// Everything else.
+    varselect,
+};
+
+/// Code every term that can be computed from the tables available now
+/// ("MySQL push-down"), in passes: first the terms covered by `idx`, the
+/// index the loop reads, so they are tested before the table is.
+fn codePushDownTerms(c: LoopCtx, idx: ?*Index) void {
+    const p = c.p;
+    const v = c.v;
+    const w = c.w;
+    const level = c.level;
+    var pass: PushDownPass = if (idx != null) .covered else .plain;
+    while (true) {
+        var next: ?PushDownPass = null;
+        for (w.s_wc.terms()) |*term| {
+            var skip_like: ?Addr = null;
             if (term.wt_flags.intersects(.{ .VIRTUAL = true, .CODED = true })) continue;
             if (term.prereq_all & level.not_ready != 0) {
-                std.debug.assert(w.untested_terms);
+                w.untested_terms = true;
                 continue;
             }
-            if (tab_item.fg.jointype.LTORJ) continue;
-            ec.exprIfFalse(p, term.expr, addr_cont, true);
+            const e = term.expr;
+            if (!whereExprIsReady(w, level, c.item, e)) continue;
+            if (pass == .covered and !expr_mod.coveredByIndex(e, level.i_tab_cur.int(), idx.?)) {
+                next = .plain;
+                continue;
+            }
+            if (pass != .varselect and term.wt_flags.VARSELECT) {
+                if (next == null) next = .varselect;
+                continue;
+            }
+            if (term.wt_flags.LIKECOND) {
+                // The range scan proves the LIKE true for strings, so skip
+                // the like() call except on the pass that compares BLOBs.
+                if (level.like_rep) |lr| {
+                    const op: OP = switch (lr.dir) {
+                        .fwd => OP.If,
+                        .rev => OP.IfNot,
+                    };
+                    skip_like = aux.emitAny(v, op, .{ .reg, .jump, .int }, .{lr.cntr});
+                }
+            }
+            ec.exprIfFalse(p, e, level.addr_cont, true);
+            if (skip_like) |a| aux.landHere(v, a);
             term.wt_flags.CODED = true;
         }
+        pass = next orelse break;
     }
-    return level.not_ready;
+}
+
+/// Implied constraints by transitivity of "==": with "t1.a=t2.b" and
+/// "t2.b=123", the t1 loop can test "t1.a=123".
+fn codeTransitiveTerms(c: LoopCtx) void {
+    const wc = &c.w.s_wc;
+    const level = c.level;
+    const i_cur = c.item.i_cursor;
+    for (wc.a[0..@intCast(wc.n_base)]) |*term| {
+        if (term.wt_flags.intersects(.{ .VIRTUAL = true, .CODED = true })) continue;
+        if (term.e_operator & (WO.EQ | WO.IS) == 0) continue;
+        if (term.e_operator & WO.EQUIV == 0) continue;
+        if (term.left_cursor != i_cur) continue;
+        if (c.item.fg.jointype.intersects(.{ .LEFT = true, .LTORJ = true, .RIGHT = true })) continue;
+        const e = term.expr;
+        std.debug.assert(!e.flags.OuterON);
+        std.debug.assert(term.prereq_right & level.not_ready != 0);
+        std.debug.assert(term.e_operator & (WO.OR | WO.AND) == 0);
+        const alt = wl.findTerm(wc, i_cur, term.left_column, c.not_ready, WO.EQ | WO.IN | WO.IS, null) orelse continue;
+        if (alt.wt_flags.CODED) continue;
+        if (alt.expr.flags.Collate) continue;
+        if (alt.e_operator & WO.IN != 0 and alt.expr.useXSelect() and alt.expr.x.select.?.e_list.?.len() > 1) {
+            continue;
+        }
+        var e_alt = alt.expr.*;
+        e_alt.left = e.left;
+        ec.exprIfFalse(c.p, &e_alt, level.addr_cont, true);
+        alt.wt_flags.CODED = true;
+    }
+}
+
+/// RIGHT OUTER JOIN: record that the current row of the right table
+/// matched, by storing its PK in the iMatch index and the Bloom filter.
+fn codeRightJoinMatch(c: LoopCtx, rj: *wi.WhereRightJoin) void {
+    const p = c.p;
+    const v = c.v;
+    const tab = c.item.s_tab.?;
+    const temps = p.tempScope();
+    defer temps.end(p);
+    const n_pk = pkColumnCount(tab);
+    // r: the record, then the PK.
+    const r = p.tempRange(n_pk + 1);
+    codeLoadPrimaryKey(v, tab, c.cur, r.at(1));
+    const jmp1 = aux.emitInt(v, .Found, .{ rj.i_match, 0, r.at(1) }, n_pk);
+    _ = aux.emit(v, .MakeRecord, .{ r.at(1), n_pk, r });
+    _ = aux.emitInt(v, .IdxInsert, .{ rj.i_match, r, r.at(1) }, n_pk);
+    if (!rj.reg_bloom.isNone()) {
+        _ = aux.emitInt(v, .FilterAdd, .{ rj.reg_bloom, 0, r.at(1) }, n_pk);
+    }
+    aux.landHere(v, jmp1);
+}
+
+/// WHERE clause constraints apply to the result of an OUTER JOIN, so they
+/// are coded after its row elimination (tag-20220513a).
+fn codeOuterJoinTerms(c: LoopCtx) void {
+    const wc = &c.w.s_wc;
+    for (wc.a[0..@intCast(wc.n_base)]) |*term| {
+        if (term.wt_flags.intersects(.{ .VIRTUAL = true, .CODED = true })) continue;
+        if (term.prereq_all & c.level.not_ready != 0) {
+            std.debug.assert(c.w.untested_terms);
+            continue;
+        }
+        if (c.item.fg.jointype.LTORJ) continue;
+        ec.exprIfFalse(c.p, term.expr, c.level.addr_cont, true);
+        term.wt_flags.CODED = true;
+    }
 }
 
 /// The instruction that starts an index range scan: a seek, whose P3 is
@@ -1126,15 +1272,15 @@ fn emitRangeStart(v: *Vdbe, op: OP, cur: Cursor, dest: Label, key: Reg, n_key: i
 /// with zero or more ==/IN/IS terms on its left-most columns and maybe
 /// an inequality on the next one. Returns pIdx, or null if the loop uses
 /// the index only.
-fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *WhereLevel, not_ready: Bitmask, b_rev_bit: u1) Oom!?*Index {
-    const loop = level.w_loop.?;
-    const wc = &w.s_wc;
-    const tab_item = w.tab_list.at(level.i_from);
-    const i_cur = tab_item.i_cursor;
-    const cur: Cursor = .from(i_cur);
+fn codeIndexLoop(c: LoopCtx) Oom!?*Index {
+    const p = c.p;
+    const v = c.v;
+    const w = c.w;
+    const level = c.level;
+    const loop = c.loop;
+    const cur = c.cur;
+    const dir = c.dir;
     const addr_cont = level.addr_cont;
-    const b_rev = b_rev_bit != 0;
-    const b_rev_i: i32 = b_rev_bit;
 
     const n_eq: u16 = loop.btree.n_eq;
     var n_btm: u16 = loop.btree.n_btm;
@@ -1142,15 +1288,13 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
     var range_start: ?*WhereTerm = null;
     var range_end: ?*WhereTerm = null;
     var n_extra_reg: i32 = 0;
-    var z_start_aff: ?[:0]u8 = null;
     var z_end_aff: ?[:0]u8 = null;
     var b_seek_past_null: i32 = 0;
     var b_stop_at_null: i32 = 0;
     var reg_bignull: Reg = .none;
     var addr_seek_scan: ?Addr = null;
 
-    var idx: ?*Index = loop.btree.index.?;
-    const ix = idx.?;
+    const ix = loop.btree.index.?;
     const idx_cur = level.i_idx_cur;
     std.debug.assert(n_eq >= loop.n_skip);
 
@@ -1169,19 +1313,13 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         n_extra_reg = @max(n_extra_reg, @as(i32, loop.btree.n_top));
         if (range_end.?.wt_flags.LIKEOPT) {
             std.debug.assert(range_start != null and range_start.?.wt_flags.LIKEOPT);
-            const reg_like = p.newReg();
-            level.i_like_rep_cntr = @intCast(reg_like.int());
-            _ = aux.emit(v, .Integer, .{ 1, reg_like });
-            level.addr_like_rep = aux.here(v);
-            // iLikeRepCntr holds 2x the counter register; the low bit is
-            // whether the scan is DESC.
-            level.i_like_rep_cntr <<= 1;
-            const desc: u32 = @intFromBool(ix.sort_order[n_eq] == int.SortOrder.desc);
-            level.i_like_rep_cntr |= @as(u32, b_rev_bit) ^ desc;
+            const cntr = p.newReg();
+            _ = aux.emit(v, .Integer, .{ 1, cntr });
+            level.like_rep = .{ .cntr = cntr, .dir = dir.overColumn(ix, n_eq), .top = aux.here(v) };
         }
         if (range_start == null) {
-            const c = ix.ai_column[n_eq];
-            if ((c >= 0 and ix.table.cols[@intCast(c)].not_null == .None) or c == int.XN_EXPR) {
+            const col = ix.ai_column[n_eq];
+            if ((col >= 0 and ix.table.cols[@intCast(col)].not_null == .None) or col == int.XN_EXPR) {
                 b_seek_past_null = 1;
             }
         }
@@ -1195,33 +1333,34 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         n_extra_reg = 1;
         b_seek_past_null = 1;
         reg_bignull = p.newReg();
-        level.reg_bignull = reg_bignull;
         if (!level.i_left_join.isNone()) _ = aux.emit(v, .Integer, .{ 0, reg_bignull });
-        level.addr_bignull = aux.newLabel(p);
+        level.bignull = .{ .flag = reg_bignull, .next = aux.newLabel(p) };
     }
 
-    // A reverse scan of an ascending index, or a forward scan of a
-    // descending one, swaps the start and end terms.
-    if (n_eq < ix.n_column and b_rev == (ix.sort_order[n_eq] == int.SortOrder.asc)) {
+    // A scan that meets the values of column nEq in descending order (a
+    // reverse scan of an ascending column, or a forward scan of a
+    // descending one) swaps the start and end terms.
+    if (n_eq < ix.n_column and dir.overColumn(ix, n_eq) == .rev) {
         std.mem.swap(?*WhereTerm, &range_end, &range_start);
         std.mem.swap(i32, &b_seek_past_null, &b_stop_at_null);
         std.mem.swap(u16, &n_btm, &n_top);
     }
 
-    if (i_level > 0 and loop.ws_flags.IN_SEEKSCAN) {
+    if (c.i_level > 0 and loop.ws_flags.IN_SEEKSCAN) {
         // Make sure the index cursor is not on a valid row for the first
         // iteration, in case OP_SeekScan is used.
         _ = aux.emit(v, .NullRow, .{idx_cur});
     }
 
     // The ==/IN terms go to registers reg_base...
-    const reg_base = try codeAllEqualityTerms(p, level, b_rev, n_extra_reg, &z_start_aff);
+    const eq = try codeAllEqualityTerms(p, level, dir, n_extra_reg);
+    const reg_base = eq.base;
+    const z_start_aff = eq.aff;
     std.debug.assert(z_start_aff == null or z_start_aff.?.len >= n_eq);
     if (z_start_aff) |z| if (n_top != 0) {
         z_end_aff = try p.arena.dupeSentinel(u8, std.mem.sliceTo(z[n_eq..], 0), 0);
     };
-    // addr_bignull is set exactly when reg_bignull is, above.
-    const addr_nxt = level.addr_bignull orelse level.addr_nxt;
+    const addr_nxt = if (level.bignull) |b| b.next else level.addr_nxt;
 
     var start_eq: i32 = @intFromBool(range_start == null or range_start.?.e_operator & (WO.LE | WO.GE) != 0);
     var end_eq: i32 = @intFromBool(range_end == null or range_end.?.e_operator & (WO.LE | WO.GE) != 0);
@@ -1262,10 +1401,10 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         if (!reg_bignull.isNone()) _ = aux.emit(v, .Integer, .{ 1, reg_bignull });
         if (!level.reg_filter.isNone()) {
             _ = aux.emitInt(v, .Filter, .{ level.reg_filter, addr_nxt, reg_base }, n_eq);
-            try filterPullDown(p, w, i_level, addr_nxt, not_ready);
+            try filterPullDown(c, addr_nxt);
         }
 
-        var op = a_start_op[@intCast((start_constraints << 2) + (start_eq << 1) + b_rev_i)].?;
+        var op = rangeStartOp(start_constraints != 0, start_eq != 0, dir);
         if (loop.ws_flags.IN_SEEKSCAN and op == OP.SeekGE) {
             std.debug.assert(reg_bignull.isNone());
             // TUNING: try about log(N) steps before giving up and seeking.
@@ -1284,7 +1423,7 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
             std.debug.assert(b_seek_past_null == 1 or b_stop_at_null == 1);
             std.debug.assert(b_stop_at_null == start_eq);
             _ = aux.emit(v, .Goto, .{ 0, aux.here(v).plus(2) });
-            op = a_start_op[@intCast(@as(i32, @intFromBool(n_constraint > 1)) * 4 + 2 + b_rev_i)].?;
+            op = rangeStartOp(n_constraint > 1, true, dir);
             emitRangeStart(v, op, idx_cur, addr_nxt, reg_base, n_constraint - start_eq);
         }
     }
@@ -1329,7 +1468,7 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
             // Skip the end-of-range check during the NULL-scan.
             _ = aux.emit(v, .IfNot, .{ reg_bignull, aux.here(v).plus(3) });
         }
-        const op = a_end_op[@intCast(b_rev_i * 2 + end_eq)];
+        const op = rangeEndOp(end_eq != 0, dir);
         _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ idx_cur, addr_nxt, reg_base }, n_constraint);
         if (addr_seek_scan) |a| aux.landHere(v, a);
     }
@@ -1337,7 +1476,7 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         // During the NULL-scan, stop at the end of the NULLs.
         std.debug.assert(b_seek_past_null + b_stop_at_null == 1);
         _ = aux.emit(v, .If, .{ reg_bignull, aux.here(v).plus(2) });
-        const op = a_end_op[@intCast(b_rev_i * 2 + b_seek_past_null)];
+        const op = rangeEndOp(b_seek_past_null != 0, dir);
         _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ idx_cur, addr_nxt, reg_base }, n_constraint + b_seek_past_null);
     }
 
@@ -1367,7 +1506,7 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         // A partial index driving the loop implies some WHERE terms; not
         // on an outer join (tickets 623eff57e76d45f6, 7dee41d32506c4ae).
         if (ix.part_idx_where) |pw| {
-            if (level.rj == null) whereApplyPartialIndexConstraints(pw, i_cur, wc);
+            if (level.rj == null) whereApplyPartialIndexConstraints(pw, c.item.i_cursor, &w.s_wc);
         }
     } else {
         // The OR optimization does not apply to the right table of a LEFT
@@ -1382,15 +1521,14 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
         level.end = .none;
     } else {
         level.end = .{ .step = .{
-            .op = if (b_rev) OP.Prev else OP.Next,
+            .op = dir.step(),
             .cur = idx_cur,
             .top = top,
             .p3 = if (loop.ws_flags.UNQ_WANTED) 1 else 0,
             .p5 = if (!loop.ws_flags.intersects(wi.WS.CONSTRAINT)) .fullscan_step else .none,
         } };
     }
-    if (omit_table) idx = null;
-    return idx;
+    return if (omit_table) null else ix;
 }
 
 /// Case 5 of sqlite3WhereCodeOneLoopStart(): two or more separately
@@ -1408,12 +1546,17 @@ fn codeIndexLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *Whe
 ///       A: <loop body>
 ///          Return     2                # Jump back to the Gosub
 ///       B: <after the loop>
-fn codeMultiOrLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *WhereLevel) Oom!void {
-    const loop = level.w_loop.?;
+fn codeMultiOrLoop(c: LoopCtx) Oom!void {
+    const p = c.p;
+    const v = c.v;
+    const w = c.w;
+    const i_level = c.i_level;
+    const level = c.level;
+    const loop = c.loop;
     const wc = &w.s_wc;
-    const tab_item = w.tab_list.at(level.i_from);
+    const tab_item = c.item;
     const i_cur = tab_item.i_cursor;
-    const cur: Cursor = .from(i_cur);
+    const cur = c.cur;
 
     var cov: ?*Index = null;
     const i_cov_cur = p.newCursor();
@@ -1514,18 +1657,14 @@ fn codeMultiOrLoop(p: *Parse, v: *Vdbe, w: *WhereInfo, i_level: usize, level: *W
         if (!w.wctrl_flags.DUPLICATES_OK) {
             const i_set: i32 = if (ii == n_or_term - 1) -1 else @intCast(ii);
             if (tab.hasRowid()) {
-                ec.codeGetColumnOfTable(v, tab, cur, -1, reg_rowid);
+                codeLoadPrimaryKey(v, tab, cur, reg_rowid);
                 jmp1 = aux.emitInt(v, .RowSetTest, .{ reg_rowset, 0, reg_rowid }, i_set);
             } else {
-                const pk = build.primaryKeyIndex(tab).?;
-                const n_pk: i32 = pk.n_key_col;
+                const n_pk = pkColumnCount(tab);
                 const temps = p.tempScope();
                 defer temps.end(p);
                 const r = p.tempRange(n_pk);
-                for (0..pk.n_key_col) |i_pk| {
-                    const i_col = pk.ai_column[i_pk];
-                    ec.codeGetColumnOfTable(v, tab, cur, i_col, r.at(i_pk));
-                }
+                codeLoadPrimaryKey(v, tab, cur, r);
                 // As with OP_RowSetTest: iSet 0 means the key cannot be
                 // present yet, -1 that it need not be inserted.
                 if (i_set != 0) {
@@ -1637,20 +1776,11 @@ pub fn rightJoinLoop(w: *WhereInfo, i_level: usize, level: *WhereLevel) Oom!void
     }
     p.within_rj_subrtn += 1;
     if (where_mod.whereBegin(p, from, sub_where, null, null, null, .{ .RIGHT_JOIN = true }, .none)) |sub| {
-        const i_cur = level.i_tab_cur;
         const tab = tab_item.s_tab.?;
-        const pk: ?*Index = if (tab.hasRowid()) null else build.primaryKeyIndex(tab).?;
-        const n_pk: i32 = if (pk) |k| k.n_key_col else 1;
+        const n_pk = pkColumnCount(tab);
         const r = p.newRegs(n_pk);
         const addr_cont = where_mod.continueLabel(sub);
-        if (pk) |k| {
-            for (0..k.n_key_col) |i_pk| {
-                const i_col = k.ai_column[i_pk];
-                ec.codeGetColumnOfTable(v, tab, i_cur, i_col, r.at(i_pk));
-            }
-        } else {
-            ec.codeGetColumnOfTable(v, tab, i_cur, -1, r);
-        }
+        codeLoadPrimaryKey(v, tab, level.i_tab_cur, r);
 
         // Skip rows of the right table that appeared in an output row.
         if (!rj.reg_bloom.isNone()) {

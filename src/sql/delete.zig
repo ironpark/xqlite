@@ -130,10 +130,11 @@ fn deleteFromImpl(p: *Parse, tab_list: *SrcList, where: ?*Expr) Oom!void {
     if (p.nested == 0) aux.countChanges(v);
     build.beginWriteOperation(p, b_complex, i_db);
 
+    // The cursors of the table and its indexes (a view uses only the
+    // first), as openTableAndIndices() gives them below.
+    var cur: insert.TableCursors = .at(t, tab_cur);
     // A view (with INSTEAD OF triggers) is realized into an ephemeral
     // table.
-    var data_cur: Cursor = tab_cur;
-    var idx_cur: Cursor = tab_cur;
     if (is_view) materializeView(p, t, where, null, null, tab_cur);
 
     var nc: NameContext = .{ .parse = p, .src_list = tab_list };
@@ -217,8 +218,8 @@ fn deleteFromImpl(p: *Parse, tab_list: *SrcList, where: ?*Expr) Oom!void {
             const o = try p.arena.alloc(bool, n_idx + 2);
             @memset(o, true);
             o[n_idx + 1] = false;
-            for (ai_cur_one_pass) |cur| {
-                if (cur) |c| o[c.offsetFrom(tab_cur)] = false;
+            for (ai_cur_one_pass) |one_pass_cur| {
+                if (one_pass_cur) |c| o[c.offsetFrom(tab_cur)] = false;
             }
             to_open = o;
             if (addr_eph_open) |a| _ = aux.changeToNoop(v, a);
@@ -241,15 +242,15 @@ fn deleteFromImpl(p: *Parse, tab_list: *SrcList, where: ?*Expr) Oom!void {
         if (!is_view) {
             // With several rows in one pass, the cursors are opened once.
             const once: ?Addr = if (e_one_pass == ONEPASS.MULTI) aux.emit(v, .Once, .{}) else null;
-            _ = insert.openTableAndIndices(p, t, OP.OpenWrite, .{ .for_delete = true }, tab_cur, to_open, &data_cur, &idx_cur);
+            cur = insert.openTableAndIndices(p, t, OP.OpenWrite, .{ .for_delete = true }, tab_cur, to_open);
             if (once) |a| aux.jumpHereOrPopInst(v, a);
         }
 
         // The loop over the keys found.
         var addr_loop: Addr = undefined;
         if (e_one_pass != ONEPASS.OFF) {
-            if (!t.isVirtual() and to_open.?[data_cur.offsetFrom(tab_cur)]) {
-                _ = aux.emitInt(v, .NotFound, .{ data_cur, bypass, key }, n_key);
+            if (!t.isVirtual() and to_open.?[cur.data.offsetFrom(tab_cur)]) {
+                _ = aux.emitInt(v, .NotFound, .{ cur.data, bypass, key }, n_key);
             }
         } else if (pk != null) {
             addr_loop = aux.emit(v, .Rewind, .{eph_cur});
@@ -272,7 +273,7 @@ fn deleteFromImpl(p: *Parse, tab_list: *SrcList, where: ?*Expr) Oom!void {
             }
             _ = aux.emit45(v, .VUpdate, .{ 0, 1, key }, build.vtabP4(db, t), OE.Abort.int());
         } else {
-            generateRowDelete(p, t, trig, data_cur, idx_cur, key, n_key, p.nested == 0, OE.Default, e_one_pass, ai_cur_one_pass[1]);
+            generateRowDelete(p, cur, trig, key, n_key, p.nested == 0, OE.Default, e_one_pass, ai_cur_one_pass[1]);
         }
 
         if (e_one_pass != ONEPASS.OFF) {
@@ -310,17 +311,15 @@ fn materializeViewImpl(p: *Parse, view: *Table, where_arg: ?*Expr, order_by: ?*E
     select_mod.select(p, sel, &dest) catch {};
 }
 
-/// Port of sqlite3GenerateRowDelete(): delete one row and its index
-/// entries. Its key is in the `n_pk` registers from `pk_reg` (a record if
-/// `n_pk` is 0); with `e_mode` other than ONEPASS.OFF `data_cur` already
-/// points at it. `idx_no_seek`, if given, is an index cursor already on
-/// the row's entry.
+/// Port of sqlite3GenerateRowDelete(): delete one row of `cur.t` and its
+/// index entries. Its key is in the `n_pk` registers from `pk_reg` (a
+/// record if `n_pk` is 0); with `e_mode` other than ONEPASS.OFF
+/// `cur.data` already points at it. `idx_no_seek`, if given, is an index
+/// cursor already on the row's entry.
 pub fn generateRowDelete(
     p: *Parse,
-    t: *Table,
+    cur: insert.TableCursors,
     trig: ?*Trigger,
-    data_cur: Cursor,
-    idx_cur: Cursor,
     pk_reg: Reg,
     n_pk: i16,
     count: bool,
@@ -329,6 +328,8 @@ pub fn generateRowDelete(
     idx_no_seek_arg: ?Cursor,
 ) void {
     const v = p.vdbe.?;
+    const t = cur.t;
+    const data_cur = cur.data;
     var idx_no_seek = idx_no_seek_arg;
     var old: Reg = .none;
 
@@ -364,7 +365,7 @@ pub fn generateRowDelete(
     // change (and calls the update hook).
     if (!t.isView()) {
         var p5: vi.DeleteP5 = .{};
-        generateRowIndexDelete(p, t, data_cur, idx_cur, null, idx_no_seek);
+        generateRowIndexDelete(p, cur, null, idx_no_seek);
         _ = aux.emit5(v, .Delete, .{ data_cur, count }, .{ .aux_delete = e_mode != ONEPASS.OFF });
         if (p.nested == 0 or std.ascii.eqlIgnoreCase(t.name, "sqlite_stat1")) aux.appendP4(v, .{ .table = t });
         if (idx_no_seek) |c| if (c != data_cur) {
@@ -380,10 +381,11 @@ pub fn generateRowDelete(
 }
 
 /// Port of sqlite3GenerateRowIndexDelete(): delete the index entries of
-/// the row `data_cur` points at (those with reg_idx[i] set, if given),
+/// the row `cur.data` points at (those with reg_idx[i] set, if given),
 /// except the one of cursor `idx_no_seek`.
-pub fn generateRowIndexDelete(p: *Parse, t: *Table, data_cur: Cursor, idx_cur: Cursor, reg_idx: ?[]const Reg, idx_no_seek: ?Cursor) void {
+pub fn generateRowIndexDelete(p: *Parse, cur: insert.TableCursors, reg_idx: ?[]const Reg, idx_no_seek: ?Cursor) void {
     const v = p.vdbe.?;
+    const t = cur.t;
     var r1: Reg = .none;
     var prior: ?*Index = null;
     const pk: ?*Index = if (t.hasRowid()) null else build.primaryKeyIndex(t);
@@ -395,15 +397,15 @@ pub fn generateRowIndexDelete(p: *Parse, t: *Table, data_cur: Cursor, idx_cur: C
     }) {
         if (reg_idx) |r| if (r[i].isNone()) continue;
         if (idx == pk) continue;
-        const cur = idx_cur.at(i);
-        if (cur == idx_no_seek) continue;
+        const this_cur = cur.idx.at(i);
+        if (this_cur == idx_no_seek) continue;
         // The key is used to the end of the iteration.
         const temps = p.tempScope();
         defer temps.end(p);
         var part_idx_label: ?Label = null;
-        r1 = generateIndexKey(p, idx, data_cur, .none, true, &part_idx_label, prior, r1);
+        r1 = generateIndexKey(p, idx, cur.data, .none, true, &part_idx_label, prior, r1);
         const rec: Reg = if (idx.has_expr and reg_idx != null) reg_idx.?[i] else .none;
-        _ = aux.emit45(v, .IdxDelete, .{ cur, r1, rec }, .{ .index = idx }, if (idx.uniq_not_null) idx.n_key_col else idx.n_column);
+        _ = aux.emit45(v, .IdxDelete, .{ this_cur, r1, rec }, .{ .index = idx }, if (idx.uniq_not_null) idx.n_key_col else idx.n_column);
         resolvePartIdxLabel(p, part_idx_label);
         prior = idx;
     }

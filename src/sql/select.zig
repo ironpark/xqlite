@@ -439,14 +439,24 @@ fn processJoin(p: *Parse, s: *Select) (Oom || int.ParseError)!void {
 
 /// Port of DistinctCtx: how DISTINCT is processed.
 const DistinctCtx = struct {
-    /// 0 not distinct, 1 DISTINCT, 2 DISTINCT and ORDER BY.
-    is_tnct: u8 = 0,
+    mode: enum {
+        /// No DISTINCT.
+        none,
+        /// SELECT DISTINCT.
+        distinct,
+        /// SELECT DISTINCT with the same ORDER BY, coded as a GROUP BY.
+        as_group_by,
+    } = .none,
     /// A WHERE_DISTINCT_* value.
     e_tnct_type: int.WHERE_DISTINCT = .NOOP,
     /// The ephemeral table of seen rows (SELECT DISTINCT only).
-    tab_tnct: ?Cursor = null,
-    /// The OP_OpenEphemeral of tab_tnct.
-    addr_tnct: ?Addr = null,
+    table: ?Seen = null,
+
+    const Seen = struct {
+        cursor: Cursor,
+        /// The OP_OpenEphemeral.
+        open: Addr,
+    };
 };
 
 /// Port of SortCtx: the ORDER BY (or GROUP BY) being coded.
@@ -454,27 +464,31 @@ const SortCtx = struct {
     order_by: ?*ExprList = null,
     /// ORDER BY terms satisfied by an index.
     n_ob_sat: i32 = 0,
-    /// The sorter cursor (set with an ORDER BY).
-    cursor: Cursor = undefined,
+    /// The sorter, opened if there is an ORDER BY.
+    sorter: ?Sorter = null,
     /// Return address of the block-output subroutine, if there is one.
     reg_return: Reg = .none,
     /// The block-output subroutine, if there is one.
     label_bk_out: ?Label = null,
-    /// The OP_SorterOpen or OP_OpenEphemeral (with an ORDER BY).
-    addr_sort_index: ?Addr = null,
     /// Jump here when done (LIMIT reached); set by pushOntoSorter().
     label_done: ?Label = null,
     /// Jump here when the sorter is full, if not to the next instruction.
     label_ob_lopt: ?Label = null,
-    sort_flags: u8 = 0,
-    deferred_row_load: ?*RowLoadInfo = null,
+    /// The sorter is an OP_SorterOpen, not an OP_OpenEphemeral: rows
+    /// need no OP_Sequence column (there is no LIMIT).
+    use_sorter: bool = false,
+    /// The result row, if it is loaded only when pushed onto the sorter.
+    deferred_row_load: ?RowLoadInfo = null,
     /// The code pushing a row onto the sorter (scan status).
     addr_push: Addr = .from(0),
     addr_push_end: Addr = .from(0),
-};
 
-/// SORTFLAG_UseSorter: OP_SorterOpen instead of OP_OpenEphemeral.
-const SORTFLAG_UseSorter: u8 = 0x01;
+    const Sorter = struct {
+        cursor: Cursor,
+        /// The OP_SorterOpen or OP_OpenEphemeral.
+        open: Addr,
+    };
+};
 
 /// Port of RowLoadInfo: what is needed to load a result row into the
 /// sorter later.
@@ -484,7 +498,7 @@ const RowLoadInfo = struct {
 };
 
 /// Port of innerLoopLoadRow().
-fn innerLoopLoadRow(p: *Parse, s: *Select, info: *RowLoadInfo) void {
+fn innerLoopLoadRow(p: *Parse, s: *Select, info: RowLoadInfo) void {
     _ = ec.codeExprList(p, s.e_list.?, info.result, .none, info.ecel_flags);
 }
 
@@ -504,7 +518,8 @@ fn makeSorterRecord(p: *Parse, sort: *SortCtx, s: *Select, base: Reg, n_base: i3
 /// first computed (none if it is not all there).
 fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: Reg, n_data: i32, n_prefix_reg: i32) void {
     const v = p.vdbe.?;
-    const b_seq: i32 = @intFromBool(sort.sort_flags & SORTFLAG_UseSorter == 0);
+    const b_seq: i32 = @intFromBool(!sort.use_sorter);
+    const sorter = sort.sorter.?;
     const n_expr: i32 = @intCast(sort.order_by.?.len());
     const n_base = n_expr + b_seq + n_data;
     var record: Reg = .none;
@@ -524,7 +539,7 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
     const done = aux.newLabel(p);
     sort.label_done = done;
     _ = ec.codeExprList(p, sort.order_by.?, base, orig_data, ec.ECEL_DUP | (if (!orig_data.isNone()) ec.ECEL_REF else 0));
-    if (b_seq != 0) _ = aux.emit(v, .Sequence, .{ sort.cursor, base.at(n_expr) });
+    if (b_seq != 0) _ = aux.emit(v, .Sequence, .{ sorter.cursor, base.at(n_expr) });
     if (n_prefix_reg == 0 and n_data > 0) ec.codeMove(p, data, base.at(n_expr + b_seq), n_data);
     if (n_ob_sat > 0) {
         record = makeSorterRecord(p, sort, s, base, n_base);
@@ -533,17 +548,16 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
         const addr_first = if (b_seq != 0)
             aux.emit(v, .IfNot, .{base.at(n_expr)})
         else
-            aux.emit(v, .SequenceTest, .{sort.cursor});
+            aux.emit(v, .SequenceTest, .{sorter.cursor});
         _ = aux.emit(v, .Compare, .{ prev_key, base, sort.n_ob_sat });
         if (p.db.malloc_failed) return;
-        const addr_sort_index = sort.addr_sort_index.?;
-        const op = aux.getOp(v, addr_sort_index);
+        const op = aux.getOp(v, sorter.open);
         op.p2 = n_key + n_data;
         const ki = op.p4As(.keyinfo);
         @memset(ki.sort_flags[0..ki.n_key_field], 0);
         aux.changeP4(v, null, .{ .keyinfo = ki });
         if (keyInfoFromExprList(p, sort.order_by.?, @intCast(n_ob_sat), ki.n_all_field - ki.n_key_field - 1)) |k| {
-            aux.getOp(v, addr_sort_index).setP4(.{ .keyinfo = k });
+            aux.getOp(v, sorter.open).setP4(.{ .keyinfo = k });
         }
         const addr_jmp = aux.here(v);
         // P1 and P3 of OP_Jump are addresses too.
@@ -552,7 +566,7 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
         sort.label_bk_out = bk_out;
         sort.reg_return = p.newReg();
         _ = aux.emit(v, .Gosub, .{ sort.reg_return, bk_out });
-        _ = aux.emit(v, .ResetSorter, .{sort.cursor});
+        _ = aux.emit(v, .ResetSorter, .{sorter.cursor});
         if (!limit.isNone()) _ = aux.emit(v, .IfNot, .{ limit, done });
         aux.landHere(v, addr_first);
         ec.codeMove(p, base, prev_key, sort.n_ob_sat);
@@ -561,7 +575,7 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
     if (!limit.isNone()) {
         // Keep at most LIMIT+OFFSET entries: replace the largest by a
         // smaller one, or skip the row.
-        const csr = sort.cursor;
+        const csr = sorter.cursor;
         _ = aux.emit(v, .IfNotZero, .{ limit, aux.here(v).plus(4) });
         _ = aux.emit(v, .Last, .{ csr, 0 });
         skip = aux.emitInt(v, .IdxLE, .{ csr, 0, base.at(n_ob_sat) }, n_expr - n_ob_sat);
@@ -569,8 +583,8 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
     }
     if (record.isNone()) record = makeSorterRecord(p, sort, s, base, n_base);
     // OP_SorterInsert does not use P3; it gets what OP_IdxInsert needs.
-    const op: OP = if (sort.sort_flags & SORTFLAG_UseSorter != 0) OP.SorterInsert else OP.IdxInsert;
-    _ = aux.emitAnyInt(v, op, .{ .cursor, .reg, .reg }, .{ sort.cursor, record, base.at(n_ob_sat) }, n_base - n_ob_sat);
+    const op: OP = if (sort.use_sorter) OP.SorterInsert else OP.IdxInsert;
+    _ = aux.emitAnyInt(v, op, .{ .cursor, .reg, .reg }, .{ sorter.cursor, record, base.at(n_ob_sat) }, n_base - n_ob_sat);
     if (skip) |a| {
         if (sort.label_ob_lopt) |l| aux.setJump(v, a, l) else aux.landHere(v, a);
     }
@@ -661,7 +675,98 @@ fn pushOntoQueue(p: *Parse, v: *Vdbe, queue: Cursor, distinct: bool, skip_seen: 
     if (skip) |a| aux.landHere(v, a);
 }
 
-/// Port of selectInnerLoop():the inside of the loop of a SELECT: compute
+/// How storeRow() stores a row.
+const StoreOpts = struct {
+    /// Where the inner loop ends, if the row comes straight from it
+    /// rather than from the sorter. Such a row may be one queued before:
+    /// SRT.DistFifo and SRT.DistQueue skip a row found in the index of
+    /// the rows ever queued (and SRT.DistQueue inserts it there with the
+    /// result of that seek). For SRT.Upfrom, a NULL first column means no
+    /// row (an aggregate matching nothing), and storeRow() jumps here.
+    from_loop: ?Jump = null,
+    /// SRT.Set: a register the caller lends for the record, which
+    /// storeRow() makes with OP_MakeRecord; none for a temporary register.
+    record: Reg = .none,
+};
+
+/// Store the `n` registers from `row` in `dest`, a destination that
+/// writes to a cursor (or SRT.Exists, which sets its flag).
+fn storeRow(p: *Parse, dest: *const SelectDest, row: Reg, n: i32, opts: StoreOpts) void {
+    const v = p.vdbe.?;
+    const temps = p.tempScope();
+    defer temps.end(p);
+    switch (dest.e_dest) {
+        SRT.Fifo, SRT.DistFifo => {
+            // The queue of a recursive CTE.
+            pushOntoQueue(p, v, dest.parm.cursor, dest.e_dest == SRT.DistFifo, opts.from_loop != null, row, n);
+        },
+        SRT.Table, SRT.EphemTab => {
+            // The row as data with a new rowid.
+            const tab = dest.parm.cursor;
+            const record = p.temp();
+            const rowid = p.temp();
+            _ = aux.emit(v, .MakeRecord, .{ row, n, record });
+            _ = aux.emit(v, .NewRowid, .{ tab, rowid });
+            _ = aux.emit5(v, .Insert, .{ tab, record, rowid }, .{ .append = true });
+        },
+        SRT.Set => {
+            // The keys of the set of "expr IN (SELECT ...)".
+            const record = if (opts.record.isNone()) p.temp() else opts.record;
+            _ = aux.emitStr(v, .MakeRecord, .{ row, n, record }, dest.aff_sdst.?);
+            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, record, row }, n);
+            if (!dest.reg_bloom.isNone()) {
+                _ = aux.emitInt(v, .FilterAdd, .{ dest.reg_bloom, 0, row }, n);
+                _ = aux.explain(p, false, "CREATE BLOOM FILTER", .{});
+            }
+        },
+        SRT.Upfrom => {
+            // The new values of an UPDATE FROM, keyed by the rowid (the
+            // first column) or by the primary key.
+            const n_pk = dest.n_pk;
+            const tab = dest.parm.cursor;
+            const record = p.newReg();
+            if (opts.from_loop) |to| {
+                // An aggregate matching no rows still makes one; skip it.
+                _ = aux.emit(v, .IsNull, .{ row, to });
+            }
+            _ = aux.emit(v, .MakeRecord, .{ row.at(@intFromBool(n_pk < 0)), n - @intFromBool(n_pk < 0), record });
+            if (n_pk < 0) {
+                _ = aux.emit(v, .Insert, .{ tab, record, row });
+            } else {
+                _ = aux.emitInt(v, .IdxInsert, .{ tab, record, row }, n_pk);
+            }
+        },
+        SRT.DistQueue, SRT.Queue => {
+            // A priority queue ordered by dest.order_by, made unique by an
+            // OP_Sequence column; the record is the last column.
+            const order_by = dest.order_by.?;
+            const n_key: i32 = @intCast(order_by.len());
+            const queue = dest.parm.cursor;
+            const distinct = dest.e_dest == SRT.DistQueue;
+            const record = p.temp();
+            const key = p.tempRange(n_key + 2);
+            const data = key.at(n_key + 1);
+            var skip: ?Addr = null;
+            if (distinct and opts.from_loop != null) {
+                // The cursor after `queue` holds every row ever queued.
+                skip = aux.emitInt(v, .Found, .{ queue.at(1), 0, row }, n);
+            }
+            _ = aux.emit(v, .MakeRecord, .{ row, n, data });
+            if (distinct) _ = aux.emit5(v, .IdxInsert, .{ queue.at(1), data }, .{ .use_seek_result = opts.from_loop != null });
+            for (order_by.slice(), 0..) |item, i| {
+                _ = aux.emit(v, .SCopy, .{ row.at(@as(i32, item.u.x.order_by_col) - 1), key.at(i) });
+            }
+            _ = aux.emit(v, .Sequence, .{ queue, key.at(n_key) });
+            _ = aux.emit(v, .MakeRecord, .{ key, n_key + 2, record });
+            _ = aux.emitInt(v, .IdxInsert, .{ queue, record, key }, n_key + 2);
+            if (skip) |a| aux.landHere(v, a);
+        },
+        SRT.Exists => _ = aux.emit(v, .Integer, .{ 1, dest.parm.reg }),
+        SRT.Mem, SRT.Coroutine, SRT.Output, SRT.Discard => unreachable,
+    }
+}
+
+/// Port of selectInnerLoop(): the inside of the loop of a SELECT: compute
 /// the row (or read it from `src_tab` if there is one), apply DISTINCT,
 /// OFFSET and LIMIT, and send it to `dest` (or the sorter). `continue_to`
 /// is where the next row starts, `break_to` where the loop ends; each is
@@ -675,7 +780,6 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
     const v = p.vdbe.?;
     const e_dest = dest.e_dest;
     var n_prefix_reg: i32 = 0;
-    var row_load: RowLoadInfo = undefined;
     var sort = sort_arg;
     const has_distinct: int.WHERE_DISTINCT = if (distinct) |d| d.e_tnct_type else int.WHERE_DISTINCT.NOOP;
     if (sort) |so| if (so.order_by == null) {
@@ -687,7 +791,7 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
     if (dest.i_sdst.isNone()) {
         if (sort) |so| {
             n_prefix_reg = @intCast(so.order_by.?.len());
-            if (so.sort_flags & SORTFLAG_UseSorter == 0) n_prefix_reg += 1;
+            if (!so.use_sorter) n_prefix_reg += 1;
             p.n_mem += n_prefix_reg;
         }
         dest.i_sdst = p.newRegs(n_result_col);
@@ -724,135 +828,68 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
                 }
             }
         }
-        row_load = .{ .result = result, .ecel_flags = ecel_flags };
+        const row_load: RowLoadInfo = .{ .result = result, .ecel_flags = ecel_flags };
         if (!s.i_limit.isNone() and ecel_flags & ec.ECEL_OMITREF != 0 and n_prefix_reg > 0) {
-            sort.?.deferred_row_load = &row_load;
+            sort.?.deferred_row_load = row_load;
             orig = .none;
         } else {
-            innerLoopLoadRow(p, s, &row_load);
+            innerLoopLoadRow(p, s, row_load);
         }
     }
 
     // Skip a row seen before.
     if (has_distinct != .NOOP) {
         const d = distinct.?;
-        const test_uses = codeDistinct(p, d.e_tnct_type, d.tab_tnct.?, continue_to, s.e_list.?, result);
-        fixDistinctOpenEph(p, test_uses, d.addr_tnct.?);
+        const table = d.table.?;
+        const test_uses = codeDistinct(p, d.e_tnct_type, table.cursor, continue_to, s.e_list.?, result);
+        fixDistinctOpenEph(p, test_uses, table.open);
         if (sort == null) codeOffset(v, s.i_offset, continue_to);
     }
 
-    switch (e_dest) {
-        SRT.Fifo, SRT.DistFifo => {
-            // Append the row to the queue of a recursive CTE (ORDER BY is
-            // ignored here: there is no sorter).
-            std.debug.assert(sort == null);
-            pushOntoQueue(p, v, dest.parm.cursor, e_dest == SRT.DistFifo, true, result, n_result_col);
-        },
-        SRT.Table, SRT.EphemTab => {
-            // Store the row as data with a new rowid.
-            const tab = dest.parm.cursor;
+    // With an ORDER BY, the destinations that keep the rows get them from
+    // the sorter in generateSortTail().
+    const to_sorter = sort != null and switch (e_dest) {
+        SRT.Table, SRT.EphemTab, SRT.Upfrom, SRT.Set, SRT.Mem, SRT.Coroutine, SRT.Output => true,
+        else => false,
+    };
+    if (to_sorter) {
+        const so = sort.?;
+        if (e_dest == SRT.Table or e_dest == SRT.EphemTab) {
+            // The sorter holds the row as one record.
             const temps = p.tempScope();
             defer temps.end(p);
             const record = p.tempRange(n_prefix_reg + 1);
             _ = aux.emit(v, .MakeRecord, .{ result, n_result_col, record.at(n_prefix_reg) });
-            if (sort) |so| {
-                pushOntoSorter(p, so, s, record.at(n_prefix_reg), orig, 1, n_prefix_reg);
-            } else {
-                const rowid = p.temp();
-                _ = aux.emit(v, .NewRowid, .{ tab, rowid });
-                _ = aux.emit5(v, .Insert, .{ tab, record, rowid }, .{ .append = true });
+            pushOntoSorter(p, so, s, record.at(n_prefix_reg), orig, 1, n_prefix_reg);
+        } else {
+            pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
+            switch (e_dest) {
+                // The ORDER BY of a set matters if there is a LIMIT; the
+                // keys come from the sorter, and get no Bloom filter.
+                SRT.Set => dest.reg_bloom = .none,
+                // A scalar subquery: the value is read from the sorter
+                // into the result registers.
+                SRT.Mem => dest.parm = .{ .reg = result },
+                else => {},
             }
-        },
-        SRT.Upfrom => {
-            if (sort) |so| {
-                pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
-            } else {
-                const i_2 = dest.n_pk;
-                const tab = dest.parm.cursor;
-                const r1 = p.newReg();
-                // An aggregate matching no rows still makes one; skip it.
-                _ = aux.emit(v, .IsNull, .{ result, break_to });
-                _ = aux.emit(v, .MakeRecord, .{ result.at(@intFromBool(i_2 < 0)), n_result_col - @intFromBool(i_2 < 0), r1 });
-                if (i_2 < 0) {
-                    _ = aux.emit(v, .Insert, .{ tab, r1, result });
-                } else {
-                    _ = aux.emitInt(v, .IdxInsert, .{ tab, r1, result }, i_2);
-                }
-            }
-        },
-        SRT.Set => {
-            // The keys of the set of "expr IN (SELECT ...)".
-            if (sort) |so| {
-                // The ORDER BY matters if there is a LIMIT.
-                pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
-                dest.reg_bloom = .none;
-            } else {
-                const temps = p.tempScope();
-                defer temps.end(p);
-                const record = p.temp();
-                _ = aux.emitStr(v, .MakeRecord, .{ result, n_result_col, record }, dest.aff_sdst.?);
-                _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, record, result }, n_result_col);
-                if (!dest.reg_bloom.isNone()) {
-                    _ = aux.emitInt(v, .FilterAdd, .{ dest.reg_bloom, 0, result }, n_result_col);
-                    _ = aux.explain(p, false, "CREATE BLOOM FILTER", .{});
-                }
-            }
-        },
-        SRT.Exists => {
-            // The LIMIT ends the loop.
-            _ = aux.emit(v, .Integer, .{ 1, dest.parm.reg });
-        },
+        }
+    } else switch (e_dest) {
         SRT.Mem => {
-            // A scalar subquery.
+            // A scalar subquery; the row is in place unless DISTINCT and
+            // OFFSET moved it.
             const mem = dest.parm.reg;
-            if (sort) |so| {
-                pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
-                dest.parm = .{ .reg = result };
-            } else if (result != mem) {
-                // With DISTINCT and OFFSET.
-                _ = aux.emit(v, .Copy, .{ result, mem, n_result_col - 1 });
-            }
+            if (result != mem) _ = aux.emit(v, .Copy, .{ result, mem, n_result_col - 1 });
         },
-        SRT.Coroutine, SRT.Output => {
-            if (sort) |so| {
-                pushOntoSorter(p, so, s, result, orig, n_result_col, n_prefix_reg);
-            } else if (e_dest == SRT.Coroutine) {
-                _ = aux.emit(v, .Yield, .{dest.parm.reg});
-            } else {
-                _ = aux.emit(v, .ResultRow, .{ result, n_result_col });
-            }
-        },
-        SRT.DistQueue, SRT.Queue => {
-            // A priority queue ordered by dest.order_by, made unique by an
-            // OP_Sequence column; the record is the last column.
-            const so = dest.order_by.?;
-            const n_key: i32 = @intCast(so.len());
-            const queue = dest.parm.cursor;
-            const temps = p.tempScope();
-            defer temps.end(p);
-            const record = p.temp();
-            const key = p.tempRange(n_key + 2);
-            const r3 = key.at(n_key + 1);
-            var addr_test: ?Addr = null;
-            if (e_dest == SRT.DistQueue) {
-                // The cursor after `queue` holds every row ever queued.
-                addr_test = aux.emitInt(v, .Found, .{ queue.at(1), 0, result }, n_result_col);
-            }
-            _ = aux.emit(v, .MakeRecord, .{ result, n_result_col, r3 });
-            if (e_dest == SRT.DistQueue) {
-                _ = aux.emit5(v, .IdxInsert, .{ queue.at(1), r3 }, .{ .use_seek_result = true });
-            }
-            for (so.slice(), 0..) |item, i| {
-                _ = aux.emit(v, .SCopy, .{ result.at(@as(i32, item.u.x.order_by_col) - 1), key.at(i) });
-            }
-            _ = aux.emit(v, .Sequence, .{ queue, key.at(n_key) });
-            _ = aux.emit(v, .MakeRecord, .{ key, n_key + 2, record });
-            _ = aux.emitInt(v, .IdxInsert, .{ queue, record, key }, n_key + 2);
-            if (addr_test) |a| aux.landHere(v, a);
+        SRT.Coroutine => _ = aux.emit(v, .Yield, .{dest.parm.reg}),
+        SRT.Output => _ = aux.emit(v, .ResultRow, .{ result, n_result_col }),
+        SRT.Discard => {
+            // A SELECT in a trigger, run for its side effects.
         },
         else => {
-            // SRT_Discard: a SELECT in a trigger, run for its side effects.
-            std.debug.assert(e_dest == SRT.Discard);
+            // The queue of a recursive CTE has no sorter. SRT.Exists: the
+            // LIMIT ends the loop.
+            std.debug.assert(sort == null or (e_dest != SRT.Fifo and e_dest != SRT.DistFifo));
+            storeRow(p, dest, result, n_result_col, .{ .from_loop = break_to });
         },
     }
 
@@ -897,7 +934,7 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
         aux.place(v, bk_out);
     }
 
-    const tab = sort.cursor;
+    const tab = sort.sorter.?.cursor;
     const temps = p.tempScope();
     defer temps.end(p);
     // A temporary register for the rowid or the record, if one is needed.
@@ -919,7 +956,7 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
     var sort_tab: Cursor = undefined;
     var addr: Addr = undefined;
     var b_seq: i32 = undefined;
-    if (sort.sort_flags & SORTFLAG_UseSorter != 0) {
+    if (sort.use_sorter) {
         const sort_out = p.newReg();
         sort_tab = p.newCursor();
         if (sort.label_bk_out != null) once = aux.emit(v, .Once, .{});
@@ -959,35 +996,20 @@ fn generateSortTail(p: *Parse, s: *Select, sort: *SortCtx, n_column_arg: i32, de
             _ = aux.emit(v, .NewRowid, .{ out, rowid });
             _ = aux.emit5(v, .Insert, .{ out, reg_row, rowid }, .{ .append = true });
         },
-        SRT.Set => {
-            _ = aux.emitStr(v, .MakeRecord, .{ reg_row, n_column, rowid }, dest.aff_sdst.?);
-            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, rowid, reg_row }, n_column);
-        },
         SRT.Mem => {
             // The LIMIT ends the loop.
         },
-        SRT.Upfrom => {
-            const i_2 = dest.n_pk;
-            const out = dest.parm.cursor;
-            const r1 = p.newReg();
-            _ = aux.emit(v, .MakeRecord, .{ reg_row.at(@intFromBool(i_2 < 0)), n_column - @intFromBool(i_2 < 0), r1 });
-            if (i_2 < 0) {
-                _ = aux.emit(v, .Insert, .{ out, r1, reg_row });
-            } else {
-                _ = aux.emitInt(v, .IdxInsert, .{ out, r1, reg_row }, i_2);
-            }
-        },
+        SRT.Output => _ = aux.emit(v, .ResultRow, .{ dest.i_sdst, n_column }),
+        SRT.Coroutine => _ = aux.emit(v, .Yield, .{dest.parm.reg}),
         else => {
-            if (e_dest == SRT.Output) {
-                _ = aux.emit(v, .ResultRow, .{ dest.i_sdst, n_column });
-            } else {
-                _ = aux.emit(v, .Yield, .{dest.parm.reg});
-            }
+            // SRT.Set and SRT.Upfrom. The record of a set goes in the
+            // register taken above; innerLoop() dropped its Bloom filter.
+            storeRow(p, dest, reg_row, n_column, .{ .record = rowid });
         },
     }
     // The bottom of the loop.
     aux.place(v, next);
-    if (sort.sort_flags & SORTFLAG_UseSorter != 0) {
+    if (sort.use_sorter) {
         _ = aux.emit(v, .SorterNext, .{ tab, addr });
     } else {
         _ = aux.emit(v, .Next, .{ tab, addr });
@@ -1499,14 +1521,14 @@ fn generateWithRecursiveQuery(p: *Parse, s: *Select, dest: *SelectDest) void {
 }
 
 /// Port of multiSelectValues(): a multi-row VALUES clause; each row is
-/// coded in turn (only the first with LIMIT 1). Returns -1 if it has
-/// window functions.
-fn multiSelectValues(p: *Parse, s_arg: *Select, dest: *SelectDest) i32 {
+/// coded in turn (only the first with LIMIT 1). Returns false, coding
+/// nothing, if it has window functions.
+fn multiSelectValues(p: *Parse, s_arg: *Select, dest: *SelectDest) bool {
     var s = s_arg;
     var n_row: i32 = 1;
     const show_all = s.limit == null;
     while (true) {
-        if (s.win != null) return -1;
+        if (s.win != null) return false;
         const pr = s.prior orelse break;
         s = pr;
         if (show_all) n_row += 1;
@@ -1519,7 +1541,7 @@ fn multiSelectValues(p: *Parse, s_arg: *Select, dest: *SelectDest) i32 {
         x.n_select_row = @truncate(n_row); // C stores the int into a LogEst
         it = x.next;
     }
-    return 0;
+    return true;
 }
 
 /// Port of hasAnchor(): the recursive SELECT still has its anchor terms.
@@ -1564,7 +1586,7 @@ fn multiSelect(p: *Parse, s: *Select, dest_arg: *SelectDest) (Oom || int.ParseEr
     }
 
     if (s.sel_flags.MultiValue) {
-        if (multiSelectValues(p, s, &dest) >= 0) return;
+        if (multiSelectValues(p, s, &dest)) return;
     }
 
     if (s.sel_flags.Recursive and hasAnchor(s)) {
@@ -1651,32 +1673,6 @@ fn generateOutputSubroutine(p: *Parse, s: *Select, in: *SelectDest, dest: *Selec
     codeOffset(v, s.i_offset, cont);
 
     switch (dest.e_dest) {
-        SRT.Fifo, SRT.DistFifo => {
-            // The queue of a recursive CTE; the rows are distinct already.
-            pushOntoQueue(p, v, dest.parm.cursor, dest.e_dest == SRT.DistFifo, false, row, in.n_sdst);
-        },
-        SRT.Table, SRT.EphemTab => {
-            const temps = p.tempScope();
-            defer temps.end(p);
-            const record = p.temp();
-            const rowid = p.temp();
-            const tab = dest.parm.cursor;
-            _ = aux.emit(v, .MakeRecord, .{ row, in.n_sdst, record });
-            _ = aux.emit(v, .NewRowid, .{ tab, rowid });
-            _ = aux.emit5(v, .Insert, .{ tab, record, rowid }, .{ .append = true });
-        },
-        SRT.Exists => _ = aux.emit(v, .Integer, .{ 1, dest.parm.reg }),
-        SRT.Set => {
-            const temps = p.tempScope();
-            defer temps.end(p);
-            const record = p.temp();
-            _ = aux.emitStr(v, .MakeRecord, .{ row, in.n_sdst, record }, dest.aff_sdst.?);
-            _ = aux.emitInt(v, .IdxInsert, .{ dest.parm.cursor, record, row }, in.n_sdst);
-            if (!dest.reg_bloom.isNone()) {
-                _ = aux.emitInt(v, .FilterAdd, .{ dest.reg_bloom, 0, row }, in.n_sdst);
-                _ = aux.explain(p, false, "CREATE BLOOM FILTER", .{});
-            }
-        },
         SRT.Mem => ec.codeMove(p, in.i_sdst, dest.parm.reg, in.n_sdst),
         SRT.Coroutine => {
             if (dest.i_sdst.isNone()) {
@@ -1687,28 +1683,12 @@ fn generateOutputSubroutine(p: *Parse, s: *Select, in: *SelectDest, dest: *Selec
             ec.codeMove(p, in.i_sdst, dest.i_sdst, in.n_sdst);
             _ = aux.emit(v, .Yield, .{dest.parm.reg});
         },
-        SRT.DistQueue, SRT.Queue => {
-            const so = dest.order_by.?;
-            const queue = dest.parm.cursor;
-            const n_key: i32 = @intCast(so.len());
-            const temps = p.tempScope();
-            defer temps.end(p);
-            const record = p.temp();
-            const key = p.tempRange(n_key + 2);
-            const r3 = key.at(n_key + 1);
-            _ = aux.emit(v, .MakeRecord, .{ row, in.n_sdst, r3 });
-            if (dest.e_dest == SRT.DistQueue) _ = aux.emit(v, .IdxInsert, .{ queue.at(1), r3 });
-            for (so.slice(), 0..) |item, ii| {
-                _ = aux.emit(v, .SCopy, .{ row.at(@as(i32, item.u.x.order_by_col) - 1), key.at(ii) });
-            }
-            _ = aux.emit(v, .Sequence, .{ queue, key.at(n_key) });
-            _ = aux.emit(v, .MakeRecord, .{ key, n_key + 2, record });
-            _ = aux.emitInt(v, .IdxInsert, .{ queue, record, key }, n_key + 2);
-        },
+        SRT.Output => _ = aux.emit(v, .ResultRow, .{ row, in.n_sdst }),
         SRT.Discard => {},
         else => {
-            std.debug.assert(dest.e_dest == SRT.Output);
-            _ = aux.emit(v, .ResultRow, .{ row, in.n_sdst });
+            // The rows are distinct already: no test against the rows
+            // ever queued.
+            storeRow(p, dest, row, in.n_sdst, .{});
         },
     }
 
@@ -2115,6 +2095,88 @@ fn compoundHasDifferentAffinities(s: *Select) bool {
     return false;
 }
 
+/// What the checks of flattenSubquery() leave to the flattening.
+const FlattenPlan = struct {
+    /// The subquery is the right operand of a LEFT JOIN.
+    is_outer_join: bool = false,
+    /// A UNION ALL subquery in a join: the copies of the outer query get
+    /// new cursor numbers.
+    renumber_cursors: bool = false,
+};
+
+/// The restrictions of flattenSubquery() from (13) on: null if the
+/// FROM-clause subquery `i_from` of `s` cannot be flattened. Changes
+/// nothing.
+fn flattenCheck(p: *Parse, s: *Select, i_from: usize, is_agg: bool) ?FlattenPlan {
+    const db = p.db;
+    const src = s.src.?;
+    const subitem = src.at(i_from);
+    const sub = subitem.u4.subq.?.select;
+    const sub_src = sub.src.?;
+
+    if (sub.limit != null and s.limit != null) return null; // (13)
+    if (sub.limit != null and sub.limit.?.right != null) return null; // (14)
+    if (s.sel_flags.Compound and sub.limit != null) return null; // (15)
+    if (sub_src.len() == 0) return null; // (7)
+    if (sub.sel_flags.Distinct) return null; // (4)
+    if (sub.limit != null and (src.len() > 1 or is_agg)) return null; // (8) (9)
+    if (s.order_by != null and sub.order_by != null) return null; // (11)
+    if (is_agg and sub.order_by != null) return null; // (16)
+    if (sub.limit != null and s.where != null) return null; // (19)
+    if (sub.limit != null and s.sel_flags.Distinct) return null; // (21)
+    if (sub.sel_flags.Recursive) return null; // (22)
+
+    // The right operand of a LEFT JOIN may not be a join itself: "t1 LEFT
+    // JOIN (t2 JOIN t3)" is not "(t1 LEFT JOIN t2) JOIN t3".
+    var plan: FlattenPlan = .{};
+    if (subitem.fg.jointype.intersects(.{ .OUTER = true, .LTORJ = true })) {
+        if (sub_src.len() > 1 or // (3a)
+            s.sel_flags.Distinct or // (3d)
+            subitem.fg.jointype.RIGHT) // (26)
+        {
+            return null;
+        }
+        plan.is_outer_join = true;
+    }
+
+    if (i_from > 0 and sub_src.at(0).fg.jointype.LTORJ) return null; // (27a)
+
+    // (17): a compound subquery is a UNION ALL of simple non-aggregate,
+    // non-DISTINCT queries.
+    if (sub.prior != null) {
+        if (sub.order_by != null) return null; // (20)
+        if (is_agg or s.sel_flags.Distinct or plan.is_outer_join) return null; // (17d1) (17d2) (17f)
+        var it: ?*Select = sub;
+        while (it) |sub1| : (it = sub1.prior) {
+            if (sub1.sel_flags.intersects(.{ .Distinct = true, .Aggregate = true }) or // (17b)
+                (sub1.prior != null and sub1.op != TK.ALL) or // (17a)
+                sub1.src.?.len() < 1 or // (17c)
+                sub1.win != null) // (17e)
+            {
+                return null;
+            }
+            // Else JT_LTORJ would be lost on the left tables of the RIGHT
+            // JOIN being flattened.
+            if (i_from > 0 and sub1.src.?.at(0).fg.jointype.LTORJ) return null; // (17g) (27b)
+        }
+
+        // (18)
+        if (s.order_by) |ob| for (ob.slice()) |item| {
+            if (item.u.x.order_by_col == 0) return null;
+        };
+
+        if (s.sel_flags.Recursive) return null; // (23)
+        if (compoundHasDifferentAffinities(sub)) return null; // (17h)
+
+        if (src.len() > 1) {
+            if (p.n_select > 500) return null;
+            if (db.optDisabled(int.OPT.FlttnUnionAll)) return null;
+            plan.renumber_cursors = true;
+        }
+    }
+    return plan;
+}
+
 /// Port of flattenSubquery(): merge the FROM-clause subquery `i_from` of
 /// `s` into `s`, as in
 ///
@@ -2135,7 +2197,6 @@ fn flattenSubquery(p: *Parse, s: *Select, i_from: usize, is_agg: bool) Oom!bool 
 
     if (s.win != null or sub.win != null) return false; // (25)
 
-    var sub_src = sub.src.?;
     // xqlite: a LATERAL subquery whose FROM has a subquery or a function
     // (which may name the terms before it, and would be coded before the
     // loops of those terms once a term of the outer query).
@@ -2155,72 +2216,17 @@ fn flattenSubquery(p: *Parse, s: *Select, i_from: usize, is_agg: bool) Oom!bool 
             };
         }
     }
-    if (sub.limit != null and s.limit != null) return false; // (13)
-    if (sub.limit != null and sub.limit.?.right != null) return false; // (14)
-    if (s.sel_flags.Compound and sub.limit != null) return false; // (15)
-    if (sub_src.len() == 0) return false; // (7)
-    if (sub.sel_flags.Distinct) return false; // (4)
-    if (sub.limit != null and (src.len() > 1 or is_agg)) return false; // (8) (9)
-    if (s.order_by != null and sub.order_by != null) return false; // (11)
-    if (is_agg and sub.order_by != null) return false; // (16)
-    if (sub.limit != null and s.where != null) return false; // (19)
-    if (sub.limit != null and s.sel_flags.Distinct) return false; // (21)
-    if (sub.sel_flags.Recursive) return false; // (22)
-
-    // The right operand of a LEFT JOIN may not be a join itself: "t1 LEFT
-    // JOIN (t2 JOIN t3)" is not "(t1 LEFT JOIN t2) JOIN t3".
-    var is_outer_join = false;
-    if (subitem.fg.jointype.intersects(.{ .OUTER = true, .LTORJ = true })) {
-        if (sub_src.len() > 1 or // (3a)
-            s.sel_flags.Distinct or // (3d)
-            subitem.fg.jointype.RIGHT) // (26)
-        {
-            return false;
-        }
-        is_outer_join = true;
-    }
-
-    if (i_from > 0 and sub_src.at(0).fg.jointype.LTORJ) return false; // (27a)
-
-    // (17): a compound subquery is a UNION ALL of simple non-aggregate,
-    // non-DISTINCT queries.
-    var csr_map: ?[]i32 = null;
-    if (sub.prior != null) {
-        if (sub.order_by != null) return false; // (20)
-        if (is_agg or s.sel_flags.Distinct or is_outer_join) return false; // (17d1) (17d2) (17f)
-        var it: ?*Select = sub;
-        while (it) |sub1| : (it = sub1.prior) {
-            if (sub1.sel_flags.intersects(.{ .Distinct = true, .Aggregate = true }) or // (17b)
-                (sub1.prior != null and sub1.op != TK.ALL) or // (17a)
-                sub1.src.?.len() < 1 or // (17c)
-                sub1.win != null) // (17e)
-            {
-                return false;
-            }
-            // Else JT_LTORJ would be lost on the left tables of the RIGHT
-            // JOIN being flattened.
-            if (i_from > 0 and sub1.src.?.at(0).fg.jointype.LTORJ) return false; // (17g) (27b)
-        }
-
-        // (18)
-        if (s.order_by) |ob| for (ob.slice()) |item| {
-            if (item.u.x.order_by_col == 0) return false;
-        };
-
-        if (s.sel_flags.Recursive) return false; // (23)
-        if (compoundHasDifferentAffinities(sub)) return false; // (17h)
-
-        if (src.len() > 1) {
-            if (p.n_select > 500) return false;
-            if (db.optDisabled(int.OPT.FlttnUnionAll)) return false;
-            const map = try p.arena.alloc(i32, @intCast(p.n_tab + 1));
-            @memset(map, 0);
-            map[0] = p.n_tab;
-            csr_map = map;
-        }
-    }
+    const plan = flattenCheck(p, s, i_from, is_agg) orelse return false;
 
     // Flattening is permitted.
+    const is_outer_join = plan.is_outer_join;
+    // New cursor numbers for the copies of the outer query.
+    const csr_map: ?[]i32 = if (plan.renumber_cursors) blk: {
+        const map = try p.arena.alloc(i32, @intCast(p.n_tab + 1));
+        @memset(map, 0);
+        map[0] = p.n_tab;
+        break :blk map;
+    } else null;
 
     // Authorize the subquery.
     const saved_auth_context = p.auth_context;
@@ -2285,7 +2291,7 @@ fn flattenSubquery(p: *Parse, s: *Select, i_from: usize, is_agg: bool) Oom!bool 
     }) {
         const sx = sub_it.?;
         const jointype = parent.src.?.at(i_from).fg.jointype;
-        sub_src = sx.src.?;
+        const sub_src = sx.src.?;
         const n_sub_src = sub_src.len();
         src = parent.src.?;
 
@@ -2736,18 +2742,27 @@ fn searchWith(with_arg: ?*With, item: *SrcItem, context: *?*With) ?*int.Cte {
     return null;
 }
 
+/// What resolveFromTermToCte() found.
+const CteResolve = enum {
+    /// The term does not name a CTE in scope.
+    not_cte,
+    /// The term is the CTE's subquery now.
+    cte,
+    /// An error, left in the Parse.
+    failed,
+};
+
 /// Port of resolveFromTermToCte(): if `from` names a CTE in scope, give
-/// it the CTE's subquery and a table for its result. Returns 0 if not a
-/// CTE, 1 if it is, 2 on error.
-fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
+/// it the CTE's subquery and a table for its result.
+fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!CteResolve {
     const db = p.db;
-    if (p.with == null) return 0;
-    if (p.n_err != 0) return 0;
+    if (p.with == null) return .not_cte;
+    if (p.n_err != 0) return .not_cte;
     // A schema qualifier rules out a CTE, as does fg.not_cte.
-    if (!from.fg.fixed_schema and from.u4.database != null) return 0;
-    if (from.fg.not_cte) return 0;
+    if (!from.fg.fixed_schema and from.u4.database != null) return .not_cte;
+    if (from.fg.not_cte) return .not_cte;
     var with: ?*With = null;
-    const cte = searchWith(p.with, from, &with) orelse return 0;
+    const cte = searchWith(p.with, from, &with) orelse return .not_cte;
 
     // An illegal recursive reference.
     if (cte.cte_err) |err| {
@@ -2758,9 +2773,9 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
         } else {
             util.errorMsg(p, "recursive reference in a subquery: {s}", .{cte.name.?});
         }
-        return 2;
+        return .failed;
     }
-    if (cannotBeFunction(p, from)) return 2;
+    if (cannotBeFunction(p, from)) return .failed;
 
     const t = try p.arena.create(Table);
     var cte_use = cte.use;
@@ -2777,12 +2792,12 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
         .tab_flags = .{ .Ephemeral = true, .NoVisibleRowid = true },
     };
     try build.srcItemAttachSubquery(p, from, (try expr_mod.selectDup(p.arena, cte.select)).?);
-    if (db.malloc_failed) return 2;
+    if (db.malloc_failed) return .failed;
     const sel = from.u4.subq.?.select;
     sel.sel_flags.CopyCte = true;
     if (from.fg.is_indexed_by) {
         util.errorMsgState(p, null, .of("42704"), "no such index: \"{s}\"", .{from.u1.indexed_by.?});
-        return 2;
+        return .failed;
     }
     from.fg.is_cte = true;
     from.u2 = .{ .cte_use = cte_use };
@@ -2803,7 +2818,7 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
                 item.fg.is_recursive = true;
                 if (rec_term.sel_flags.Recursive) {
                     util.errorMsg(p, "multiple references to recursive table: {s}", .{cte.name.?});
-                    return 2;
+                    return .failed;
                 }
                 rec_term.sel_flags.Recursive = true;
                 if (i_rec_tab < 0) {
@@ -2821,7 +2836,7 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
         p.n_nest_sel = p.n_tab;
     }
     p.n_nest_sel += 1;
-    if (checkSubqueryNestingDepth(p)) return 2;
+    if (checkSubqueryNestingDepth(p)) return .failed;
     cte.cte_err = "circular reference: %s";
     const saved_with = p.with;
     p.with = with;
@@ -2831,11 +2846,11 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
         rec_term.with = null;
         if (rc != .Continue) {
             p.with = saved_with;
-            return 2;
+            return .failed;
         }
     } else if (walker.walkSelect(w, sel) != .Continue) {
         p.with = saved_with;
-        return 2;
+        return .failed;
     }
     p.with = with;
     p.n_nest_sel -= 1;
@@ -2847,7 +2862,7 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
         if (e_list != null and e_list.?.len() != cols.len()) {
             util.errorMsg(p, "table {s} has {d} values for {d} columns", .{ cte.name.?, e_list.?.len(), cols.len() });
             p.with = saved_with;
-            return 2;
+            return .failed;
         }
         e_list = cols;
     }
@@ -2863,7 +2878,7 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!u8 {
     }
     cte.cte_err = null;
     p.with = saved_with;
-    return 1;
+    return .cte;
 }
 
 /// Port of sqlite3SelectPopWith(): pop the WITH clause of `s` (the
@@ -2973,8 +2988,8 @@ fn selectExpanderImpl(w: *Walker, s: *Select) Oom!WRC {
             if (try expandSubquery(p, from)) return WRC.Abort;
         } else {
             const rc = try resolveFromTermToCte(p, w, from);
-            if (rc > 1) return WRC.Abort;
-            if (rc == 0) {
+            if (rc == .failed) return WRC.Abort;
+            if (rc == .not_cte) {
                 // A table or view.
                 const t = build.locateTableItem(p, 0, from) orelse return WRC.Abort;
                 from.s_tab = t;
@@ -3263,6 +3278,39 @@ fn assignAggregateRegisters(p: *Parse, agg: *AggInfo) void {
     agg.i_first_reg = p.newRegs(agg.cols.items.len + agg.funcs.items.len);
 }
 
+/// The columns of a row of the ORDER BY table of an aggregate: the
+/// ORDER BY terms, an OP_Sequence column unless they are unique, the
+/// arguments unless they are the ORDER BY term itself (C: bOBPayload),
+/// and the subtypes of the arguments (C: bUseSubtype).
+const ObLayout = struct {
+    /// The number of ORDER BY terms, the first columns.
+    n_ob: i32,
+    n_arg: i32,
+    /// The OP_Sequence column, if there is one.
+    seq: ?i32,
+    /// The first argument column: the ORDER BY term (column 0) if the
+    /// arguments are not stored on their own.
+    args: i32,
+    /// The first subtype column, if there are any.
+    subtypes: ?i32,
+    /// The number of columns.
+    width: i32,
+
+    fn of(f: *const int.AggInfoFunc) ObLayout {
+        const n_ob: i32 = @intCast(f.f_expr.left.?.x.list.?.len());
+        const n_arg: i32 = if (f.f_expr.x.list) |l| @intCast(l.len()) else 0;
+        var col = n_ob;
+        const seq: ?i32 = if (f.b_ob_unique) null else col;
+        if (seq != null) col += 1;
+        // Without a payload, the one argument is the one ORDER BY term.
+        const args: i32 = if (f.b_ob_payload) col else 0;
+        if (f.b_ob_payload) col += n_arg;
+        const subtypes: ?i32 = if (f.b_use_subtype) col else null;
+        if (subtypes != null) col += n_arg;
+        return .{ .n_ob = n_ob, .n_arg = n_arg, .seq = seq, .args = args, .subtypes = subtypes, .width = col };
+    }
+};
+
 /// Port of resetAccumulator(): code NULLs into the accumulators, and open
 /// the tables of DISTINCT and ORDER BY aggregates.
 fn resetAccumulator(p: *Parse, agg: *AggInfo) void {
@@ -3294,13 +3342,11 @@ fn resetAccumulator(p: *Parse, agg: *AggInfo) void {
         }
         if (f.i_ob_tab) |ob_tab| {
             const ob_list = f.f_expr.left.?.x.list.?;
-            var n_extra: usize = 0;
-            if (!f.b_ob_unique) n_extra += 1;
-            if (f.b_ob_payload) n_extra += f.f_expr.x.list.?.len();
-            if (f.b_use_subtype) n_extra += f.f_expr.x.list.?.len();
-            const ki = keyInfoFromExprList(p, ob_list, 0, n_extra);
-            if (!f.b_ob_unique and p.n_err == 0) ki.?.n_key_field += 1;
-            _ = aux.emit4(v, .OpenEphemeral, .{ ob_tab, ob_list.len() + n_extra }, if (ki) |k| .{ .keyinfo = k } else .notused);
+            const layout: ObLayout = .of(f);
+            // The OP_Sequence column is part of the key.
+            const ki = keyInfoFromExprList(p, ob_list, 0, @intCast(layout.width - layout.n_ob));
+            if (layout.seq != null and p.n_err == 0) ki.?.n_key_field += 1;
+            _ = aux.emit4(v, .OpenEphemeral, .{ ob_tab, layout.width }, if (ki) |k| .{ .keyinfo = k } else .notused);
             _ = aux.explain(p, false, "USE TEMP B-TREE FOR {s}(ORDER BY)", .{f.func.?.name});
         }
     }
@@ -3315,24 +3361,19 @@ fn finalizeAggFunctions(p: *Parse, agg: *AggInfo) void {
         const list = f.f_expr.x.list;
         if (f.i_ob_tab) |ob_tab| {
             // Feed the rows of the ORDER BY table to OP_AggStep in order.
-            const n_arg: i32 = @intCast(list.?.len());
+            const layout: ObLayout = .of(f);
+            const n_arg = layout.n_arg;
             const temps = p.tempScope();
             defer temps.end(p);
             const args = p.tempRange(n_arg);
-            var n_key: i32 = 0;
-            if (f.b_ob_payload) {
-                n_key = @intCast(f.f_expr.left.?.x.list.?.len());
-                if (!f.b_ob_unique) n_key += 1;
-            }
             const top = aux.emit(v, .Rewind, .{ob_tab});
             var j = n_arg - 1;
-            while (j >= 0) : (j -= 1) _ = aux.emit(v, .Column, .{ ob_tab, n_key + j, args.at(j) });
-            if (f.b_use_subtype) {
+            while (j >= 0) : (j -= 1) _ = aux.emit(v, .Column, .{ ob_tab, layout.args + j, args.at(j) });
+            if (layout.subtypes) |subtypes| {
                 const subtype = p.temp();
-                const i_base_col = n_key + n_arg + @intFromBool(!f.b_ob_payload and !f.b_ob_unique);
                 j = n_arg - 1;
                 while (j >= 0) : (j -= 1) {
-                    _ = aux.emit(v, .Column, .{ ob_tab, i_base_col + j, subtype });
+                    _ = aux.emit(v, .Column, .{ ob_tab, subtypes + j, subtype });
                     _ = aux.emit(v, .SetSubtype, .{ subtype, args.at(j) });
                 }
             }
@@ -3382,32 +3423,20 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
         if (f.i_ob_tab) |ob_tab| {
             // The arguments go to the ORDER BY table; OP_AggStep runs at
             // the end.
-            n_arg = @intCast(list.?.len());
             const ob_list = f.f_expr.left.?.x.list.?;
-            reg_agg_sz = @intCast(ob_list.len());
-            if (!f.b_ob_unique) reg_agg_sz += 1;
-            if (f.b_ob_payload) reg_agg_sz += n_arg;
-            if (f.b_use_subtype) reg_agg_sz += n_arg;
-            reg_agg_sz += 1;
+            const layout: ObLayout = .of(f);
+            n_arg = layout.n_arg;
+            // The row, and the register of its record.
+            reg_agg_sz = layout.width + 1;
             args = p.tempRange(reg_agg_sz);
-            reg_distinct = args;
             _ = ec.codeExprList(p, ob_list, args, .none, ec.ECEL_DUP);
-            var jj: i32 = @intCast(ob_list.len());
-            if (!f.b_ob_unique) {
-                _ = aux.emit(v, .Sequence, .{ ob_tab, args.at(jj) });
-                jj += 1;
-            }
-            if (f.b_ob_payload) {
-                reg_distinct = args.at(jj);
-                _ = ec.codeExprList(p, list.?, reg_distinct, .none, ec.ECEL_DUP);
-                jj += n_arg;
-            }
-            if (f.b_use_subtype) {
-                const reg_base = if (f.b_ob_payload) reg_distinct else args;
+            if (layout.seq) |seq| _ = aux.emit(v, .Sequence, .{ ob_tab, args.at(seq) });
+            reg_distinct = args.at(layout.args);
+            if (f.b_ob_payload) _ = ec.codeExprList(p, list.?, reg_distinct, .none, ec.ECEL_DUP);
+            if (layout.subtypes) |subtypes| {
                 var kk: i32 = 0;
                 while (kk < n_arg) : (kk += 1) {
-                    _ = aux.emit(v, .GetSubtype, .{ reg_base.at(kk), args.at(jj) });
-                    jj += 1;
+                    _ = aux.emit(v, .GetSubtype, .{ reg_distinct.at(kk), args.at(subtypes + kk) });
                 }
             }
         } else if (list) |l| {
@@ -4026,7 +4055,7 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     var where = s.where;
     var group_by = s.group_by;
     const having = s.having;
-    var distinct: DistinctCtx = .{ .is_tnct = @intFromBool(s.sel_flags.Distinct) };
+    var distinct: DistinctCtx = .{ .mode = if (s.sel_flags.Distinct) .distinct else .none };
 
     // "SELECT DISTINCT xyz ... ORDER BY xyz" is coded as "... GROUP BY xyz
     // ORDER BY xyz".
@@ -4041,14 +4070,17 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
         };
         s.sel_flags.Aggregate = true;
         is_agg = true;
-        distinct.is_tnct = 2;
+        distinct.mode = .as_group_by;
     }
 
     // The sorter of the ORDER BY (made a no-op if rows come out sorted).
     if (sort.order_by) |ob| {
         const ki = keyInfoFromExprList(p, ob, 0, e_list.len());
-        sort.cursor = p.newCursor();
-        sort.addr_sort_index = aux.emit4(v, .OpenEphemeral, .{ sort.cursor, ob.len() + 1 + e_list.len() }, if (ki) |k| .{ .keyinfo = k } else .notused);
+        const cursor = p.newCursor();
+        sort.sorter = .{
+            .cursor = cursor,
+            .open = aux.emit4(v, .OpenEphemeral, .{ cursor, ob.len() + 1 + e_list.len() }, if (ki) |k| .{ .keyinfo = k } else .notused),
+        };
     }
 
     // The output table.
@@ -4070,17 +4102,17 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     const end = aux.newLabel(p);
     if (!s.sel_flags.FixedLimit) s.n_select_row = 320;
     if (s.limit != null) computeLimitRegisters(p, s, end);
-    if (s.i_limit.isNone() and sort.addr_sort_index != null) {
-        aux.changeOpcode(v, sort.addr_sort_index.?, OP.SorterOpen);
-        sort.sort_flags |= SORTFLAG_UseSorter;
-    }
+    if (s.i_limit.isNone()) if (sort.sorter) |sorter| {
+        aux.changeOpcode(v, sorter.open, OP.SorterOpen);
+        sort.use_sorter = true;
+    };
 
     // The table of DISTINCT.
     if (s.sel_flags.Distinct) {
         const tab = p.newCursor();
-        distinct.tab_tnct = tab;
         const ki = keyInfoFromExprList(p, s.e_list.?, 0, 0);
-        distinct.addr_tnct = aux.emit45(v, .OpenEphemeral, .{tab}, if (ki) |k| .{ .keyinfo = k } else .notused, BTREE_UNORDERED);
+        const open = aux.emit45(v, .OpenEphemeral, .{tab}, if (ki) |k| .{ .keyinfo = k } else .notused, BTREE_UNORDERED);
+        distinct.table = .{ .cursor = tab, .open = open };
         distinct.e_tnct_type = int.WHERE_DISTINCT.UNORDERED;
     } else {
         distinct.e_tnct_type = int.WHERE_DISTINCT.NOOP;
@@ -4089,7 +4121,7 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     if (!is_agg and group_by == null) {
         // No aggregates and no GROUP BY.
         // C: selFlags & SF_FixedLimit, the bit of WHERE_USE_LIMIT.
-        const wctrl_flags: WHERE = .{ .WANT_DISTINCT = distinct.is_tnct != 0, .USE_LIMIT = s.sel_flags.FixedLimit };
+        const wctrl_flags: WHERE = .{ .WANT_DISTINCT = distinct.mode != .none, .USE_LIMIT = s.sel_flags.FixedLimit };
         const win = s.win; // The main window object, or null.
         if (win != null) window.windowCodeInit(p, s);
         const w = where_mod.whereBegin(p, tab_list, where, sort.order_by, s.e_list, s, wctrl_flags, if (wctrl_flags.USE_LIMIT) .{ .limit = s.n_select_row } else .none) orelse return error.ParseFailed;
@@ -4098,14 +4130,16 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             // A UNION CTE implies DISTINCT.
             if (dest.e_dest.int() <= SRT.DistQueue.int() and dest.e_dest.int() >= SRT.DistFifo.int()) s.n_select_row -= 30;
         }
-        if (distinct.is_tnct != 0 and where_mod.isDistinct(w) != .NOOP) distinct.e_tnct_type = where_mod.isDistinct(w);
+        if (distinct.mode != .none and where_mod.isDistinct(w) != .NOOP) distinct.e_tnct_type = where_mod.isDistinct(w);
         if (sort.order_by) |ob| {
             sort.n_ob_sat = where_mod.isOrdered(w);
             sort.label_ob_lopt = where_mod.orderByLimitOptLabel(w);
             if (sort.n_ob_sat == ob.len()) sort.order_by = null;
         }
         // An unneeded sorter.
-        if (sort.addr_sort_index != null and sort.order_by == null) _ = aux.changeToNoop(v, sort.addr_sort_index.?);
+        if (sort.sorter) |sorter| if (sort.order_by == null) {
+            _ = aux.changeToNoop(v, sorter.open);
+        };
 
         if (win != null) {
             const addr_gosub = aux.newLabel(p);
@@ -4161,11 +4195,12 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             expr_mod.analyzeAggregates(&nc, h);
         }
         agg.n_accumulator = @intCast(agg.cols.items.len);
-        var min_max_order_by: ?*ExprList = null;
-        const min_max_flag: WHERE = if (s.group_by == null and s.having == null and agg.funcs.items.len == 1)
-            try minMaxQuery(p, agg.funcs.items[0].f_expr, &min_max_order_by)
+        const min_max: ?MinMax = if (s.group_by == null and s.having == null and agg.funcs.items.len == 1)
+            try minMaxQuery(p, agg.funcs.items[0].f_expr)
         else
-            WHERE.ORDERBY_NORMAL;
+            null;
+        const min_max_flag: WHERE = if (min_max) |m| m.flag else WHERE.ORDERBY_NORMAL;
+        const min_max_order_by: ?*ExprList = if (min_max) |m| m.order_by else null;
         analyzeAggFuncArgs(agg, &nc);
         if (db.malloc_failed) return error.ParseFailed;
 
@@ -4206,8 +4241,8 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             // loop delivers them so.
             _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
             const w = where_mod.whereBegin(p, tab_list, where, gb, distinct_list, s, dist_flag.with(.{
-                .DISTINCTBY = distinct.is_tnct == 2,
-                .GROUPBY = distinct.is_tnct != 2,
+                .DISTINCTBY = distinct.mode == .as_group_by,
+                .GROUPBY = distinct.mode != .as_group_by,
                 .SORTBYGROUP = order_by_grp,
             }), .none) orelse return error.ParseFailed;
             if (p.idx_epr != null) optimizeAggregateUseOfIndexedExpr(s, agg, &nc);
@@ -4221,7 +4256,7 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             if (where_mod.isOrdered(w) == n_gb) {
                 group_by_sort = false;
             } else {
-                const addr_exp = aux.explain(p, false, "USE TEMP B-TREE FOR {s}", .{if (distinct.is_tnct != 0 and !s.sel_flags.Distinct) "DISTINCT" else "GROUP BY"});
+                const addr_exp = aux.explain(p, false, "USE TEMP B-TREE FOR {s}", .{if (distinct.mode != .none and !s.sel_flags.Distinct) "DISTINCT" else "GROUP BY"});
                 group_by_sort = true;
                 var n_col: i32 = n_gb;
                 var j: i32 = n_gb;
@@ -4270,7 +4305,7 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             // Rows already in ORDER BY order need no sorter.
             if (order_by_grp and !db.optDisabled(int.OPT.GroupByOrder) and (group_by_sort or where_mod.isSorted(w))) {
                 sort.order_by = null;
-                _ = aux.changeToNoop(v, sort.addr_sort_index.?);
+                _ = aux.changeToNoop(v, sort.sorter.?.open);
             }
 
             // The current GROUP BY terms go to b0, b1, ...; compare with the
@@ -4435,29 +4470,35 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     if (p.n_err > 0) return error.ParseFailed;
 }
 
-/// Port of minMaxQuery(): WHERE_ORDERBY_MIN or _MAX if `func` is min()
-/// or max() of one argument, with the ORDER BY that lets the loop find
-/// the value in `min_max` ; else WHERE_ORDERBY_NORMAL.
-fn minMaxQuery(p: *Parse, func: *Expr, min_max: *?*ExprList) Oom!WHERE {
+/// A min() or max() aggregate that the loop finds with an ORDER BY.
+const MinMax = struct {
+    /// WHERE_ORDERBY_MIN or WHERE_ORDERBY_MAX.
+    flag: WHERE,
+    order_by: *ExprList,
+};
+
+/// Port of minMaxQuery(): if `func` is min() or max() of one argument,
+/// the WHERE flag and the ORDER BY that let the loop find the value;
+/// else null.
+fn minMaxQuery(p: *Parse, func: *Expr) Oom!?MinMax {
     std.debug.assert(func.op == TK.AGG_FUNCTION);
-    const list = func.x.list orelse return WHERE.ORDERBY_NORMAL;
-    if (list.len() != 1 or func.flags.WinFunc or p.db.optDisabled(int.OPT.MinMaxOpt)) return WHERE.ORDERBY_NORMAL;
+    const list = func.x.list orelse return null;
+    if (list.len() != 1 or func.flags.WinFunc or p.db.optDisabled(int.OPT.MinMaxOpt)) return null;
     const name = func.token();
-    var ret: WHERE = undefined;
+    var flag: WHERE = undefined;
     var sort_flags: u8 = 0;
     if (ctype.eqlNoCase(name, "min")) {
-        ret = .{ .ORDERBY_MIN = true };
+        flag = .{ .ORDERBY_MIN = true };
         if (expr_mod.canBeNull(list.at(0).expr.?)) sort_flags = int.KeyInfoOrder.bignull;
     } else if (ctype.eqlNoCase(name, "max")) {
-        ret = .{ .ORDERBY_MAX = true };
+        flag = .{ .ORDERBY_MAX = true };
         sort_flags = int.KeyInfoOrder.desc;
     } else {
-        return WHERE.ORDERBY_NORMAL;
+        return null;
     }
     const ob = (try expr_mod.listDup(p.arena, list)).?;
     ob.at(0).fg.sort_flags = sort_flags;
-    min_max.* = ob;
-    return ret;
+    return .{ .flag = flag, .order_by = ob };
 }
 
 /// Port of explainTempTable().

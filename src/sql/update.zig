@@ -138,23 +138,20 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
     // Cursors for the table and all its indexes (used or not, the index
     // cursors follow the table's).
     const base_cur = p.newCursor();
-    var data_cur = base_cur;
-    var idx_cur = data_cur.at(1);
     const pk: ?*Index = if (t.hasRowid()) null else build.primaryKeyIndex(t);
     var n_idx: usize = 0;
     var idx_opt = t.index;
     while (idx_opt) |ix| : (idx_opt = ix.next) {
-        const cur = p.newCursor();
-        if (pk == ix) data_cur = cur;
+        _ = p.newCursor();
         n_idx += 1;
     }
+    var cur: insert.TableCursors = .at(t, base_cur);
     if (upsert) |u| {
         // The cursors the INSERT opened.
-        data_cur = u.i_data_cur;
-        idx_cur = u.i_idx_cur;
+        cur = u.cursors;
         p.n_tab = base_cur.int();
     }
-    tab_list.at(0).i_cursor = data_cur.int();
+    tab_list.at(0).i_cursor = cur.data.int();
 
     // ax_ref[i]: the change of column i, or -1. reg_idx: a register range
     // per index to update (none if not), and one for the record. to_open:
@@ -290,7 +287,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
 
     // A view (with INSTEAD OF triggers) is realized into an ephemeral
     // table.
-    if (n_change_from == 0 and is_view) delete_mod.materializeView(p, t, where, null, null, data_cur);
+    if (n_change_from == 0 and is_view) delete_mod.materializeView(p, t, where, null, null, cur.data);
 
     if (n_change_from == 0) resolve.resolveExprNames(&nc, where) catch return;
 
@@ -340,7 +337,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
             }
             if (n_change_from != 0) {
                 try updateFromSelect(p, eph_cur, pk, changes, tab_list, where);
-                if (is_view) data_cur = eph_cur;
+                if (is_view) cur.data = eph_cur;
             }
         }
     }
@@ -370,14 +367,14 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
             {
                 flags.ONEPASS_MULTIROW = true;
             }
-            w = where_mod.whereBegin(p, tab_list, where, null, null, null, flags, .{ .cursor = idx_cur }) orelse return;
+            w = where_mod.whereBegin(p, tab_list, where, null, null, null, flags, .{ .cursor = cur.idx }) orelse return;
             e_one_pass = where_mod.okOnePass(w.?, &ai_cur_one_pass);
             b_finish_seek = where_mod.usesDeferredSeek(w.?);
             if (e_one_pass != ONEPASS.SINGLE) {
                 main_mod.multiWrite(p);
                 if (e_one_pass == ONEPASS.MULTI) {
                     if (ai_cur_one_pass[1]) |c| {
-                        if (c != data_cur and to_open[c.offsetFrom(base_cur)]) e_one_pass = ONEPASS.OFF;
+                        if (c != cur.data and to_open[c.offsetFrom(base_cur)]) e_one_pass = ONEPASS.OFF;
                     }
                 }
             }
@@ -385,7 +382,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
 
         if (t.hasRowid()) {
             // The rowid of the row: to the FIFO for two passes.
-            _ = aux.emit(v, .Rowid, .{ data_cur, old_rowid });
+            _ = aux.emit(v, .Rowid, .{ cur.data, old_rowid });
             if (e_one_pass == ONEPASS.OFF) {
                 reg_idx[n_all_idx] = p.newReg();
                 _ = aux.emit(v, .Insert, .{ eph_cur, row_set, old_rowid });
@@ -396,7 +393,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
             // The PRIMARY KEY of the row: a record in the ephemeral table
             // for two passes.
             const k = pk.?;
-            for (0..k.n_key_col) |i| ec.codeGetColumnOfTable(v, t, data_cur, k.ai_column[i], pk_reg.at(i));
+            for (0..k.n_key_col) |i| ec.codeGetColumnOfTable(v, t, cur.data, k.ai_column[i], pk_reg.at(i));
             if (e_one_pass != ONEPASS.OFF) {
                 if (addr_open) |a| _ = aux.changeToNoop(v, a);
                 n_key = n_pk;
@@ -416,22 +413,20 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
         if (!is_view) {
             // Open the indexes to update.
             if (e_one_pass != ONEPASS.OFF) {
-                for (ai_cur_one_pass) |cur| {
-                    if (cur) |c| to_open[c.offsetFrom(base_cur)] = false;
+                for (ai_cur_one_pass) |one_pass_cur| {
+                    if (one_pass_cur) |c| to_open[c.offsetFrom(base_cur)] = false;
                 }
             }
             var addr_once: ?Addr = null;
             if (e_one_pass == ONEPASS.MULTI and n_idx - @intFromBool(ai_cur_one_pass[1] != null) > 0) addr_once = aux.emit(v, .Once, .{});
-            var not_used1: Cursor = undefined;
-            var not_used2: Cursor = undefined;
-            _ = insert.openTableAndIndices(p, t, OP.OpenWrite, .{}, base_cur, to_open, &not_used1, &not_used2);
+            _ = insert.openTableAndIndices(p, t, OP.OpenWrite, .{}, base_cur, to_open);
             if (addr_once) |a| aux.jumpHereOrPopInst(v, a);
         }
 
         // The top of the loop over the rows.
         if (e_one_pass != ONEPASS.OFF) {
-            if (ai_cur_one_pass[0] != data_cur and ai_cur_one_pass[1] != data_cur) {
-                _ = aux.emitInt(v, .NotFound, .{ data_cur, label_break, key }, n_key);
+            if (ai_cur_one_pass[0] != cur.data and ai_cur_one_pass[1] != cur.data) {
+                _ = aux.emitInt(v, .NotFound, .{ cur.data, label_break, key }, n_key);
             }
             if (e_one_pass != ONEPASS.SINGLE) label_continue = aux.newLabel(p);
             _ = aux.emit(v, .IsNull, .{ if (pk != null) key else old_rowid, label_break });
@@ -443,21 +438,21 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
                 if (!is_view) {
                     if (pk != null) {
                         for (0..@intCast(n_pk)) |i| _ = aux.emit(v, .Column, .{ eph_cur, i, pk_reg.at(i) });
-                        _ = aux.emitInt(v, .NotFound, .{ data_cur, label_continue, pk_reg }, n_pk);
+                        _ = aux.emitInt(v, .NotFound, .{ cur.data, label_continue, pk_reg }, n_pk);
                     } else {
                         _ = aux.emit(v, .Rowid, .{ eph_cur, old_rowid });
-                        _ = aux.emit(v, .NotExists, .{ data_cur, label_continue, old_rowid });
+                        _ = aux.emit(v, .NotExists, .{ cur.data, label_continue, old_rowid });
                     }
                 }
             } else {
                 _ = aux.emit(v, .RowData, .{ eph_cur, key });
-                _ = aux.emitInt(v, .NotFound, .{ data_cur, label_continue, key }, 0);
+                _ = aux.emitInt(v, .NotFound, .{ cur.data, label_continue, key }, 0);
             }
         } else {
             _ = aux.emit(v, .Rewind, .{ eph_cur, label_break });
             label_continue = aux.newLabel(p);
             addr_top = aux.emit(v, .Rowid, .{ eph_cur, old_rowid });
-            _ = aux.emit(v, .NotExists, .{ data_cur, label_continue, old_rowid });
+            _ = aux.emit(v, .NotExists, .{ cur.data, label_continue, old_rowid });
         }
     }
 
@@ -479,7 +474,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
         for (t.cols, 0..) |c, i| {
             const k = reg_old.at(build.tableColumnToStorage(t, @intCast(i)));
             if (oldmask == 0xffffffff or (i < 32 and oldmask & (@as(u32, 1) << @intCast(i)) != 0) or c.col_flags.PRIMKEY) {
-                ec.codeGetColumnOfTable(v, t, data_cur, @intCast(i), k);
+                ec.codeGetColumnOfTable(v, t, cur.data, @intCast(i), k);
             } else {
                 _ = aux.emit(v, .Null, .{ 0, k });
             }
@@ -522,7 +517,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
                         }
                     };
                 } else if (tmask & int.TRIGGER_BEFORE == 0 or i > 31 or newmask & (@as(u32, 1) << @intCast(i)) != 0) {
-                    ec.codeGetColumnOfTable(v, t, data_cur, @intCast(i), k);
+                    ec.codeGetColumnOfTable(v, t, cur.data, @intCast(i), k);
                     b_finish_seek = false;
                 } else {
                     _ = aux.emit(v, .Null, .{ 0, k });
@@ -539,9 +534,9 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
         if (!is_view) {
             // The trigger may have deleted the row: then go to the next.
             if (pk != null) {
-                _ = aux.emitInt(v, .NotFound, .{ data_cur, label_continue, key }, n_key);
+                _ = aux.emitInt(v, .NotFound, .{ cur.data, label_continue, key }, n_key);
             } else {
-                _ = aux.emit(v, .NotExists, .{ data_cur, label_continue, old_rowid });
+                _ = aux.emit(v, .NotExists, .{ cur.data, label_continue, old_rowid });
             }
             // It may also have changed the columns the UPDATE does not
             // set: reload them (the others keep their values from before
@@ -552,7 +547,7 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
                 if (c.col_flags.intersects(COLFLAG.GENERATED)) {
                     if (c.col_flags.VIRTUAL) k = k.at(-1);
                 } else if (ax_ref[i] < 0 and @as(i32, @intCast(i)) != t.i_pkey) {
-                    ec.codeGetColumnOfTable(v, t, data_cur, @intCast(i), k);
+                    ec.codeGetColumnOfTable(v, t, cur.data, @intCast(i), k);
                 }
             }
             if (t.tab_flags.intersects(TF.HasGenerated)) insert.computeGeneratedColumns(p, reg_new, t);
@@ -560,30 +555,28 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
     }
 
     if (!is_view) {
-        var replaced = b_replace;
-        insert.generateConstraintChecks(p, t, reg_idx, data_cur, idx_cur, new_rowid, old_rowid, chng_key, on_error, label_continue, &replaced, ax_ref, null);
-        b_replace = replaced;
+        b_replace = insert.generateConstraintChecks(p, cur, reg_idx, new_rowid, .{ .rowid = old_rowid, .changed = ax_ref }, chng_key, on_error, label_continue, null);
 
         // REPLACE or a new key may have moved the cursor.
         if (b_replace or chng_key) {
             if (pk != null) {
-                _ = aux.emitInt(v, .NotFound, .{ data_cur, label_continue, key }, n_key);
+                _ = aux.emitInt(v, .NotFound, .{ cur.data, label_continue, key }, n_key);
             } else {
-                _ = aux.emit(v, .NotExists, .{ data_cur, label_continue, old_rowid });
+                _ = aux.emit(v, .NotExists, .{ cur.data, label_continue, old_rowid });
             }
         }
 
         if (has_fk != 0) fkey.fkCheck(p, t, old_rowid, .none, ax_ref, chng_key);
 
         // Replace the index entries and the record.
-        delete_mod.generateRowIndexDelete(p, t, data_cur, idx_cur, reg_idx, null);
+        delete_mod.generateRowIndexDelete(p, cur, reg_idx, null);
 
         // OP_FinishSeek resolves an OP_DeferredSeek if no OP_Column may
         // have run since; it is skipped when it surely did.
-        if (b_finish_seek) _ = aux.emit(v, .FinishSeek, .{data_cur});
-        if (has_fk > 1 or chng_key) _ = aux.emit(v, .Delete, .{data_cur});
+        if (b_finish_seek) _ = aux.emit(v, .FinishSeek, .{cur.data});
+        if (has_fk > 1 or chng_key) _ = aux.emit(v, .Delete, .{cur.data});
         if (has_fk != 0) fkey.fkCheck(p, t, .none, new_rowid, ax_ref, chng_key);
-        insert.completeInsertion(p, t, data_cur, idx_cur, new_rowid, reg_idx, .{ .is_update = true, .save_position = e_one_pass == ONEPASS.MULTI }, false, false);
+        insert.completeInsertion(p, cur, new_rowid, reg_idx, .{ .update = .{ .save_position = e_one_pass == ONEPASS.MULTI } });
         if (has_fk != 0) fkey.fkActions(p, t, changes, old_rowid, ax_ref, chng_key);
     }
 
@@ -711,7 +704,7 @@ fn updateVirtualTable(p: *Parse, src: *SrcList, t: *int.Table, changes: *ExprLis
         while (i < n_arg) : (i += 1) _ = aux.emit(v, .Column, .{ ephem_tab, i, reg_arg.at(i) });
     }
     vtab.makeWritable(p, t);
-    _ = aux.emit45(v, .VUpdate, .{ 0, n_arg, reg_arg }, build.vtabP4(db, t), (if (on_error == OE.Default) OE.Abort else on_error).int());
+    _ = aux.emit45(v, .VUpdate, .{ 0, n_arg, reg_arg }, build.vtabP4(db, t), insert.resolveAction(.Default, on_error).int());
     main_mod.mayAbort(p);
 
     // The end of the loop over the ephemeral table; or with one pass,

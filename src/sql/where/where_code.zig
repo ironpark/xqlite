@@ -407,10 +407,6 @@ fn removeUnindexableInClauseTerms(p: *Parse, i_eq: usize, loop: *WhereLoop, x: *
 /// a loop over the values of X, the current one in register `target`.
 fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, dir_arg: Dir, target: Reg) Oom!void {
     const x = term.expr;
-    var e_type: ec.IN_INDEX = .NOOP;
-    // Null only if out of memory (findInIndex() not called): IN_INDEX_LOOP
-    // is never IN_INDEX.NOOP.
-    var tab_opt: ?Cursor = null;
     const loop = level.w_loop.?;
     const v = p.vdbe.?;
     var n_eq: usize = 0;
@@ -434,24 +430,30 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, dir_
         if (lt.?.expr == x) n_eq += 1;
     }
 
-    if (!x.useXSelect() or x.x.select.?.e_list.?.len() == 1) {
-        e_type = ec.findInIndex(p, x, ec.IN_INDEX_LOOP, null, null, &tab_opt);
-    } else {
+    const in_index = if (!x.useXSelect() or x.x.select.?.e_list.?.len() == 1)
+        ec.findInIndex(p, x, .{ .loop = true }, null)
+    else blk: {
         const x_mod = try removeUnindexableInClauseTerms(p, i_eq, loop, x);
         // An IN(SELECT ...) driving more than one index column disables
         // the seek-scan optimization.
         if (n_eq > 1) loop.ws_flags.IN_SEEKSCAN = false;
-        if (!p.db.malloc_failed) {
-            const n_col = x.x.select.?.e_list.?.len();
-            const m = try p.arena.alloc(i32, n_col);
-            @memset(m, 0);
-            ai_map = m;
-            e_type = ec.findInIndex(p, x_mod, ec.IN_INDEX_LOOP, null, m, &tab_opt);
-        }
-    }
-    const tab = tab_opt orelse Cursor.first;
-
-    if (e_type == .INDEX_DESC) dir = dir.flip();
+        if (p.db.malloc_failed) return error.OutOfMemory;
+        const n_col = x.x.select.?.e_list.?.len();
+        const m = try p.arena.alloc(i32, n_col);
+        @memset(m, 0);
+        ai_map = m;
+        break :blk ec.findInIndex(p, x_mod, .{ .loop = true }, m);
+    };
+    const tab: Cursor = switch (in_index) {
+        .rowid => |cur| cur,
+        .index => |ix| blk: {
+            if (ix.desc) dir = dir.flip();
+            break :blk ix.cur;
+        },
+        .eph => |eph| eph.cur,
+        // Not without noop_ok.
+        .noop => unreachable,
+    };
     _ = emitScanStart(v, dir, tab, .none);
 
     std.debug.assert(!loop.ws_flags.MULTI_OR);
@@ -469,7 +471,7 @@ fn codeINTerm(p: *Parse, term: *WhereTerm, level: *WhereLevel, i_eq: usize, dir_
         if (loop.a_lterm[i].?.expr != x) continue;
         const in = &level.in_loops[i_in];
         const out = target.at(i - i_eq);
-        if (e_type == .ROWID) {
+        if (in_index == .rowid) {
             in.addr_in_top = aux.emit(v, .Rowid, .{ tab, out });
         } else {
             var i_col: i32 = 0;
@@ -1268,6 +1270,216 @@ fn emitRangeStart(v: *Vdbe, op: OP, cur: Cursor, dest: Label, key: Reg, n_key: i
     }
 }
 
+/// One end of the range of an index range scan, on index column nEq.
+const Bound = struct {
+    /// The inequality that bounds the range, or null for none.
+    term: ?*WhereTerm = null,
+    /// The number of index columns the term constrains: more than one for
+    /// a row value.
+    n_col: u16 = 0,
+    /// Whether the entries equal to the bound are in the range.
+    inclusive: bool = true,
+    /// Whether NULL is the bound instead of a term: the start of the range
+    /// is past the NULLs, or its end is at the first NULL.
+    at_null: bool = false,
+
+    fn of(term: *WhereTerm, n_col: u16) Bound {
+        return .{ .term = term, .n_col = n_col, .inclusive = term.e_operator & (WO.LE | WO.GE) != 0 };
+    }
+};
+
+/// An index range scan coded by codeIndexLoop(): the ==/IN values of the
+/// first nEq index columns, then a range on the next one.
+const IndexRange = struct {
+    ix: *Index,
+    idx_cur: Cursor,
+    n_eq: u16,
+    /// The bounds in scan order: the scan starts at `start`.
+    start: Bound,
+    end: Bound,
+    /// The key: the ==/IN values from here, then the value of a bound.
+    reg_base: Reg,
+    /// The affinities of the key, and a copy of those after nEq for the
+    /// end bound; null if out of memory.
+    z_start_aff: ?[:0]u8,
+    z_end_aff: ?[:0]u8,
+    /// Where the scan goes once past the range.
+    addr_nxt: Label,
+    /// The flag of a big-null scan (WhereLevel.BigNull), or none.
+    reg_bignull: Reg,
+};
+
+/// Seek the index cursor to the start of range `r`: the start bound goes
+/// to the key after the ==/IN values, then the seek, unless the skip-scan
+/// code already left the cursor there. A big-null scan gets a second seek,
+/// to the other side of the NULLs, which the first pass jumps over.
+/// Returns the OP_SeekScan whose jump the end-of-range test sets, if any.
+fn codeRangeStart(c: LoopCtx, r: *IndexRange) Oom!?Addr {
+    const p = c.p;
+    const v = c.v;
+    const level = c.level;
+    const loop = c.loop;
+    const start = &r.start;
+    const key = r.reg_base.at(r.n_eq);
+
+    var n_constraint: i32 = r.n_eq;
+    if (start.term) |t| {
+        std.debug.assert(!start.at_null);
+        const right = t.expr.right.?;
+        codeExprOrVector(p, right, key, start.n_col);
+        whereLikeOptimizationStringFixup(v, level, t);
+        if (!t.wt_flags.VNULL and expr_mod.canBeNull(right)) {
+            _ = aux.emit(v, .IsNull, .{ key, r.addr_nxt });
+        }
+        if (r.z_start_aff) |z| updateRangeAffinityStr(right, start.n_col, z[r.n_eq..]);
+        n_constraint += start.n_col;
+        if (!expr_mod.isVector(right)) {
+            disableTerm(level, t);
+        } else {
+            // A row value bounds the seek only; the term stays to be tested.
+            start.inclusive = true;
+        }
+    } else if (start.at_null) {
+        // Seek past the NULLs.
+        start.inclusive = false;
+        _ = aux.emit(v, .Null, .{ 0, key });
+        n_constraint += 1;
+    } else if (!r.reg_bignull.isNone()) {
+        // A big-null scan whose first pass is over the NULLs: seek to
+        // them.
+        _ = aux.emit(v, .Null, .{ 0, key });
+        n_constraint += 1;
+    }
+    codeApplyAffinity(p, r.reg_base, n_constraint - @intFromBool(start.at_null), r.z_start_aff);
+    if (loop.n_skip > 0 and n_constraint == loop.n_skip) {
+        // The skip-scan code in codeAllEqualityTerms() already left the
+        // cursor on the right row.
+        return null;
+    }
+
+    if (!r.reg_bignull.isNone()) _ = aux.emit(v, .Integer, .{ 1, r.reg_bignull });
+    if (!level.reg_filter.isNone()) {
+        _ = aux.emitInt(v, .Filter, .{ level.reg_filter, r.addr_nxt, r.reg_base }, r.n_eq);
+        try filterPullDown(c, r.addr_nxt);
+    }
+
+    // Without any key (n_constraint 0) the scan starts at the first entry.
+    var addr_seek_scan: ?Addr = null;
+    const op = rangeStartOp(n_constraint > 0, start.inclusive, c.dir);
+    if (loop.ws_flags.IN_SEEKSCAN and op == OP.SeekGE) {
+        std.debug.assert(r.reg_bignull.isNone());
+        // TUNING: try about log(N) steps before giving up and seeking.
+        const scan = aux.emit(v, .SeekScan, .{@divTrunc(@as(i32, r.ix.ai_row_log_est[0]) + 9, 10)});
+        if (start.term != null or r.end.term != null) {
+            aux.changeP5(v, 1);
+            aux.setJump(v, scan, aux.here(v).plus(1));
+        } else {
+            addr_seek_scan = scan;
+        }
+    }
+    emitRangeStart(v, op, r.idx_cur, r.addr_nxt, r.reg_base, n_constraint);
+
+    std.debug.assert(!start.at_null or !r.end.at_null);
+    if (!r.reg_bignull.isNone()) {
+        // The seek of the second pass, to the other side of the NULLs.
+        std.debug.assert(start.at_null or r.end.at_null);
+        std.debug.assert(r.end.at_null == start.inclusive);
+        _ = aux.emit(v, .Goto, .{ 0, aux.here(v).plus(2) });
+        const op2 = rangeStartOp(n_constraint > 1, true, c.dir);
+        emitRangeStart(v, op2, r.idx_cur, r.addr_nxt, r.reg_base, n_constraint - @intFromBool(start.inclusive));
+    }
+    return addr_seek_scan;
+}
+
+/// The end of range `r`: the end bound goes to the key after the ==/IN
+/// values, then, at the top of the loop body (returned), the test that
+/// leaves the loop once the index cursor is past it. A big-null scan has
+/// a test for each of its passes, chosen by its flag.
+/// `addr_seek_scan` is the OP_SeekScan that jumps to the test, if any.
+fn codeRangeEnd(c: LoopCtx, r: *IndexRange, addr_seek_scan: ?Addr) Addr {
+    const p = c.p;
+    const v = c.v;
+    const level = c.level;
+    const end = &r.end;
+    const key = r.reg_base.at(r.n_eq);
+
+    var n_constraint: i32 = r.n_eq;
+    std.debug.assert(level.end == .none);
+    if (end.term) |t| {
+        const right = t.expr.right.?;
+        std.debug.assert(addr_seek_scan == null);
+        codeExprOrVector(p, right, key, end.n_col);
+        whereLikeOptimizationStringFixup(v, level, t);
+        if (!t.wt_flags.VNULL and expr_mod.canBeNull(right)) {
+            _ = aux.emit(v, .IsNull, .{ key, r.addr_nxt });
+        }
+        if (r.z_end_aff) |z| {
+            updateRangeAffinityStr(right, end.n_col, z);
+            codeApplyAffinity(p, key, end.n_col, z);
+        } else {
+            std.debug.assert(p.db.malloc_failed);
+        }
+        n_constraint += end.n_col;
+        if (!expr_mod.isVector(right)) {
+            disableTerm(level, t);
+        } else {
+            // As at the start: the term stays to be tested.
+            end.inclusive = true;
+        }
+    } else if (end.at_null) {
+        // The NULLs end the range, excluded. A big-null scan has the
+        // NULL in the key already, from the start, and includes it.
+        if (r.reg_bignull.isNone()) {
+            _ = aux.emit(v, .Null, .{ 0, key });
+            end.inclusive = false;
+        }
+        n_constraint += 1;
+    }
+
+    const top = aux.here(v);
+    if (n_constraint != 0) {
+        if (!r.reg_bignull.isNone()) {
+            // Skip the end-of-range check during the NULL-scan.
+            _ = aux.emit(v, .IfNot, .{ r.reg_bignull, aux.here(v).plus(3) });
+        }
+        const op = rangeEndOp(end.inclusive, c.dir);
+        _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ r.idx_cur, r.addr_nxt, r.reg_base }, n_constraint);
+        if (addr_seek_scan) |a| aux.landHere(v, a);
+    }
+    if (!r.reg_bignull.isNone()) {
+        // During the NULL-scan, stop at the end of the NULLs.
+        std.debug.assert(r.start.at_null != end.at_null);
+        _ = aux.emit(v, .If, .{ r.reg_bignull, aux.here(v).plus(2) });
+        const op = rangeEndOp(r.start.at_null, c.dir);
+        _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ r.idx_cur, r.addr_nxt, r.reg_base }, n_constraint + @intFromBool(r.start.at_null));
+    }
+    return top;
+}
+
+/// Seek the table cursor to the row of the index entry, unless the index
+/// covers the loop. Returns whether the table is left out.
+fn codeIndexTableSeek(c: LoopCtx, ix: *Index, idx_cur: Cursor) Oom!bool {
+    const omit_table = c.loop.ws_flags.IDX_ONLY and
+        !c.w.wctrl_flags.intersects(.{ .OR_SUBCLAUSE = true, .RIGHT_JOIN = true });
+    if (omit_table) return true;
+    if (ix.table.hasRowid()) {
+        try codeDeferredSeek(c.w, ix, c.cur, idx_cur);
+    } else if (c.cur != idx_cur) {
+        // WITHOUT ROWID: look the primary key up in the table.
+        const p = c.p;
+        const v = c.v;
+        const pk = build.primaryKeyIndex(ix.table).?;
+        const n_pk: i32 = pk.n_key_col;
+        const rowid_reg = p.newRegs(n_pk);
+        for (0..pk.n_key_col) |jj| {
+            const k = build.tableColumnToIndex(ix, pk.ai_column[jj]);
+            _ = aux.emit(v, .Column, .{ idx_cur, k, rowid_reg.at(jj) });
+        }
+        _ = aux.emitInt(v, .NotFound, .{ c.cur, c.level.addr_cont, rowid_reg }, n_pk);
+    }
+    return false;
+}
+
 /// Case 4 of sqlite3WhereCodeOneLoopStart(): a search using an index,
 /// with zero or more ==/IN/IS terms on its left-most columns and maybe
 /// an inequality on the next one. Returns pIdx, or null if the loop uses
@@ -1278,60 +1490,52 @@ fn codeIndexLoop(c: LoopCtx) Oom!?*Index {
     const w = c.w;
     const level = c.level;
     const loop = c.loop;
-    const cur = c.cur;
     const dir = c.dir;
-    const addr_cont = level.addr_cont;
 
     const n_eq: u16 = loop.btree.n_eq;
-    var n_btm: u16 = loop.btree.n_btm;
-    var n_top: u16 = loop.btree.n_top;
-    var range_start: ?*WhereTerm = null;
-    var range_end: ?*WhereTerm = null;
-    var n_extra_reg: i32 = 0;
-    var z_end_aff: ?[:0]u8 = null;
-    var b_seek_past_null: i32 = 0;
-    var b_stop_at_null: i32 = 0;
-    var reg_bignull: Reg = .none;
-    var addr_seek_scan: ?Addr = null;
-
     const ix = loop.btree.index.?;
     const idx_cur = level.i_idx_cur;
     std.debug.assert(n_eq >= loop.n_skip);
 
-    // The inequality terms at the start and end of the range.
+    // The inequality terms on column nEq: lo is the lower bound in index
+    // order, hi the upper.
+    var lo: Bound = .{};
+    var hi: Bound = .{};
+    var n_extra_reg: i32 = 0;
     var j: usize = n_eq;
     if (loop.ws_flags.BTM_LIMIT) {
-        range_start = loop.a_lterm[j];
+        lo = .of(loop.a_lterm[j].?, loop.btree.n_btm);
         j += 1;
         n_extra_reg = @max(n_extra_reg, @as(i32, loop.btree.n_btm));
         // LIKE optimization range constraints always come in pairs.
-        std.debug.assert(!range_start.?.wt_flags.LIKEOPT or loop.ws_flags.TOP_LIMIT);
+        std.debug.assert(!lo.term.?.wt_flags.LIKEOPT or loop.ws_flags.TOP_LIMIT);
     }
     if (loop.ws_flags.TOP_LIMIT) {
-        range_end = loop.a_lterm[j];
-        j += 1;
+        hi = .of(loop.a_lterm[j].?, loop.btree.n_top);
         n_extra_reg = @max(n_extra_reg, @as(i32, loop.btree.n_top));
-        if (range_end.?.wt_flags.LIKEOPT) {
-            std.debug.assert(range_start != null and range_start.?.wt_flags.LIKEOPT);
+        if (hi.term.?.wt_flags.LIKEOPT) {
+            std.debug.assert(lo.term != null and lo.term.?.wt_flags.LIKEOPT);
             const cntr = p.newReg();
             _ = aux.emit(v, .Integer, .{ 1, cntr });
             level.like_rep = .{ .cntr = cntr, .dir = dir.overColumn(ix, n_eq), .top = aux.here(v) };
         }
-        if (range_start == null) {
+        if (lo.term == null) {
+            // Without a lower bound the range starts past the NULLs.
             const col = ix.ai_column[n_eq];
             if ((col >= 0 and ix.table.cols[@intCast(col)].not_null == .None) or col == int.XN_EXPR) {
-                b_seek_past_null = 1;
+                lo.at_null = true;
             }
         }
     }
-    std.debug.assert(range_end == null or !range_end.?.wt_flags.VNULL);
+    std.debug.assert(hi.term == null or !hi.term.?.wt_flags.VNULL);
 
     // A "big-null" sort on column nEq (ASC NULLS LAST or DESC NULLS
     // FIRST) scans the NULL and non-NULL entries separately.
+    var reg_bignull: Reg = .none;
     if (!loop.ws_flags.intersects(.{ .TOP_LIMIT = true, .BTM_LIMIT = true }) and loop.ws_flags.BIGNULL_SORT) {
-        std.debug.assert(b_seek_past_null == 0 and n_extra_reg == 0 and n_btm == 0 and n_top == 0);
+        std.debug.assert(!lo.at_null and n_extra_reg == 0 and lo.n_col == 0 and hi.n_col == 0);
         n_extra_reg = 1;
-        b_seek_past_null = 1;
+        lo.at_null = true;
         reg_bignull = p.newReg();
         if (!level.i_left_join.isNone()) _ = aux.emit(v, .Integer, .{ 0, reg_bignull });
         level.bignull = .{ .flag = reg_bignull, .next = aux.newLabel(p) };
@@ -1339,11 +1543,9 @@ fn codeIndexLoop(c: LoopCtx) Oom!?*Index {
 
     // A scan that meets the values of column nEq in descending order (a
     // reverse scan of an ascending column, or a forward scan of a
-    // descending one) swaps the start and end terms.
+    // descending one) starts at the upper bound.
     if (n_eq < ix.n_column and dir.overColumn(ix, n_eq) == .rev) {
-        std.mem.swap(?*WhereTerm, &range_end, &range_start);
-        std.mem.swap(i32, &b_seek_past_null, &b_stop_at_null);
-        std.mem.swap(u16, &n_btm, &n_top);
+        std.mem.swap(Bound, &lo, &hi);
     }
 
     if (c.i_level > 0 and loop.ws_flags.IN_SEEKSCAN) {
@@ -1354,153 +1556,32 @@ fn codeIndexLoop(c: LoopCtx) Oom!?*Index {
 
     // The ==/IN terms go to registers reg_base...
     const eq = try codeAllEqualityTerms(p, level, dir, n_extra_reg);
-    const reg_base = eq.base;
-    const z_start_aff = eq.aff;
-    std.debug.assert(z_start_aff == null or z_start_aff.?.len >= n_eq);
-    if (z_start_aff) |z| if (n_top != 0) {
+    std.debug.assert(eq.aff == null or eq.aff.?.len >= n_eq);
+    var z_end_aff: ?[:0]u8 = null;
+    if (eq.aff) |z| if (hi.n_col != 0) {
         z_end_aff = try p.arena.dupeSentinel(u8, std.mem.sliceTo(z[n_eq..], 0), 0);
     };
-    const addr_nxt = if (level.bignull) |b| b.next else level.addr_nxt;
+    var r: IndexRange = .{
+        .ix = ix,
+        .idx_cur = idx_cur,
+        .n_eq = n_eq,
+        .start = lo,
+        .end = hi,
+        .reg_base = eq.base,
+        .z_start_aff = eq.aff,
+        .z_end_aff = z_end_aff,
+        .addr_nxt = if (level.bignull) |b| b.next else level.addr_nxt,
+        .reg_bignull = reg_bignull,
+    };
 
-    var start_eq: i32 = @intFromBool(range_start == null or range_start.?.e_operator & (WO.LE | WO.GE) != 0);
-    var end_eq: i32 = @intFromBool(range_end == null or range_end.?.e_operator & (WO.LE | WO.GE) != 0);
-    var start_constraints: i32 = @intFromBool(range_start != null or n_eq > 0);
-
-    // Seek the index cursor to the start of the range.
-    var n_constraint: i32 = n_eq;
-    if (range_start) |rs| {
-        const right = rs.expr.right.?;
-        codeExprOrVector(p, right, reg_base.at(n_eq), n_btm);
-        whereLikeOptimizationStringFixup(v, level, rs);
-        if (!rs.wt_flags.VNULL and expr_mod.canBeNull(right)) {
-            _ = aux.emit(v, .IsNull, .{ reg_base.at(n_eq), addr_nxt });
-        }
-        if (z_start_aff) |z| updateRangeAffinityStr(right, n_btm, z[n_eq..]);
-        n_constraint += n_btm;
-        if (!expr_mod.isVector(right)) {
-            disableTerm(level, rs);
-        } else {
-            start_eq = 1;
-        }
-        b_seek_past_null = 0;
-    } else if (b_seek_past_null != 0) {
-        start_eq = 0;
-        _ = aux.emit(v, .Null, .{ 0, reg_base.at(n_eq) });
-        start_constraints = 1;
-        n_constraint += 1;
-    } else if (!reg_bignull.isNone()) {
-        _ = aux.emit(v, .Null, .{ 0, reg_base.at(n_eq) });
-        start_constraints = 1;
-        n_constraint += 1;
-    }
-    codeApplyAffinity(p, reg_base, n_constraint - b_seek_past_null, z_start_aff);
-    if (loop.n_skip > 0 and n_constraint == loop.n_skip) {
-        // The skip-scan code in codeAllEqualityTerms() already left the
-        // cursor on the right row.
-    } else {
-        if (!reg_bignull.isNone()) _ = aux.emit(v, .Integer, .{ 1, reg_bignull });
-        if (!level.reg_filter.isNone()) {
-            _ = aux.emitInt(v, .Filter, .{ level.reg_filter, addr_nxt, reg_base }, n_eq);
-            try filterPullDown(c, addr_nxt);
-        }
-
-        var op = rangeStartOp(start_constraints != 0, start_eq != 0, dir);
-        if (loop.ws_flags.IN_SEEKSCAN and op == OP.SeekGE) {
-            std.debug.assert(reg_bignull.isNone());
-            // TUNING: try about log(N) steps before giving up and seeking.
-            const scan = aux.emit(v, .SeekScan, .{@divTrunc(@as(i32, ix.ai_row_log_est[0]) + 9, 10)});
-            addr_seek_scan = scan;
-            if (range_start != null or range_end != null) {
-                aux.changeP5(v, 1);
-                aux.setJump(v, scan, aux.here(v).plus(1));
-                addr_seek_scan = null;
-            }
-        }
-        emitRangeStart(v, op, idx_cur, addr_nxt, reg_base, n_constraint);
-
-        std.debug.assert(b_seek_past_null == 0 or b_stop_at_null == 0);
-        if (!reg_bignull.isNone()) {
-            std.debug.assert(b_seek_past_null == 1 or b_stop_at_null == 1);
-            std.debug.assert(b_stop_at_null == start_eq);
-            _ = aux.emit(v, .Goto, .{ 0, aux.here(v).plus(2) });
-            op = rangeStartOp(n_constraint > 1, true, dir);
-            emitRangeStart(v, op, idx_cur, addr_nxt, reg_base, n_constraint - start_eq);
-        }
-    }
-
-    // Load the value of the inequality at the end of the range.
-    n_constraint = n_eq;
-    std.debug.assert(level.end == .none);
-    if (range_end) |re| {
-        const right = re.expr.right.?;
-        std.debug.assert(addr_seek_scan == null);
-        codeExprOrVector(p, right, reg_base.at(n_eq), n_top);
-        whereLikeOptimizationStringFixup(v, level, re);
-        if (!re.wt_flags.VNULL and expr_mod.canBeNull(right)) {
-            _ = aux.emit(v, .IsNull, .{ reg_base.at(n_eq), addr_nxt });
-        }
-        if (z_end_aff) |z| {
-            updateRangeAffinityStr(right, n_top, z);
-            codeApplyAffinity(p, reg_base.at(n_eq), n_top, z);
-        } else {
-            std.debug.assert(p.db.malloc_failed);
-        }
-        n_constraint += n_top;
-        if (!expr_mod.isVector(right)) {
-            disableTerm(level, re);
-        } else {
-            end_eq = 1;
-        }
-    } else if (b_stop_at_null != 0) {
-        if (reg_bignull.isNone()) {
-            _ = aux.emit(v, .Null, .{ 0, reg_base.at(n_eq) });
-            end_eq = 0;
-        }
-        n_constraint += 1;
-    }
-
-    // Top of the loop body.
-    const top = aux.here(v);
-
-    // Check whether the index cursor is past the end of the range.
-    if (n_constraint != 0) {
-        if (!reg_bignull.isNone()) {
-            // Skip the end-of-range check during the NULL-scan.
-            _ = aux.emit(v, .IfNot, .{ reg_bignull, aux.here(v).plus(3) });
-        }
-        const op = rangeEndOp(end_eq != 0, dir);
-        _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ idx_cur, addr_nxt, reg_base }, n_constraint);
-        if (addr_seek_scan) |a| aux.landHere(v, a);
-    }
-    if (!reg_bignull.isNone()) {
-        // During the NULL-scan, stop at the end of the NULLs.
-        std.debug.assert(b_seek_past_null + b_stop_at_null == 1);
-        _ = aux.emit(v, .If, .{ reg_bignull, aux.here(v).plus(2) });
-        const op = rangeEndOp(b_seek_past_null != 0, dir);
-        _ = aux.emitAnyInt(v, op, .{ .cursor, .jump, .reg }, .{ idx_cur, addr_nxt, reg_base }, n_constraint + b_seek_past_null);
-    }
+    const addr_seek_scan = try codeRangeStart(c, &r);
+    const top = codeRangeEnd(c, &r, addr_seek_scan);
 
     if (loop.ws_flags.IN_EARLYOUT) {
         _ = aux.emit(v, .SeekHit, .{ idx_cur, n_eq, n_eq });
     }
 
-    // Seek the table cursor, if needed.
-    const omit_table = loop.ws_flags.IDX_ONLY and
-        !w.wctrl_flags.intersects(.{ .OR_SUBCLAUSE = true, .RIGHT_JOIN = true });
-    if (omit_table) {
-        // A covering index: the table is not needed.
-    } else if (ix.table.hasRowid()) {
-        try codeDeferredSeek(w, ix, cur, idx_cur);
-    } else if (cur != idx_cur) {
-        const pk = build.primaryKeyIndex(ix.table).?;
-        const n_pk: i32 = pk.n_key_col;
-        const rowid_reg = p.newRegs(n_pk);
-        for (0..pk.n_key_col) |jj| {
-            const k = build.tableColumnToIndex(ix, pk.ai_column[jj]);
-            _ = aux.emit(v, .Column, .{ idx_cur, k, rowid_reg.at(jj) });
-        }
-        _ = aux.emitInt(v, .NotFound, .{ cur, addr_cont, rowid_reg }, n_pk);
-    }
+    const omit_table = try codeIndexTableSeek(c, ix, idx_cur);
 
     if (level.i_left_join.isNone()) {
         // A partial index driving the loop implies some WHERE terms; not

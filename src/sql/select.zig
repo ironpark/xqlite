@@ -3811,7 +3811,6 @@ pub fn select(p: *Parse, s: *Select, dest: *SelectDest) int.ParseError!void {
 }
 
 fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!void {
-    const db = p.db;
     const v = build.getVdbe(p) orelse return error.ParseFailed;
     if (p.n_err != 0) return error.ParseFailed;
     if (auth.check(p, auth.Code.SELECT, null, null, null) != auth.OK) return error.ParseFailed;
@@ -3826,8 +3825,9 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
 
     // UPDATE ... FROM: the target may not appear in the FROM clause.
     if (s.sel_flags.UFSrcCheck) {
-        const p0 = s.src.?.at(0);
-        if (sameSrcAlias(p0, s.src.?)) {
+        const src = s.src.?;
+        const p0 = src.at(0);
+        if (sameSrcAlias(p0, src)) {
             util.errorMsg(p, "target object/alias may not appear in FROM clause: {s}", .{p0.alias orelse p0.s_tab.?.name});
             return error.ParseFailed;
         }
@@ -3837,102 +3837,19 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     if (dest.e_dest == SRT.Output) generateColumnNames(p, s);
 
     try window.windowRewrite(p, s);
-    var tab_list = s.src.?;
-    var is_agg = s.sel_flags.Aggregate;
-    var sort: SortCtx = .{ .order_by = s.order_by };
+    var g: SelectGen = .{
+        .p = p,
+        .v = v,
+        .s = s,
+        .dest = dest,
+        .tab_list = s.src.?,
+        .is_agg = s.sel_flags.Aggregate,
+        .sort = .{ .order_by = s.order_by },
+    };
+    try g.optimizeFrom();
 
-    // Optimize the FROM clause: OUTER JOIN strength reduction, removal of
-    // pointless subquery ORDER BYs, and query flattening.
-    var i_from: usize = 0;
-    while (s.prior == null and i_from < tab_list.len()) {
-        const i = i_from;
-        i_from += 1;
-        const item = tab_list.at(i);
-        const sub: ?*Select = if (item.fg.is_subquery) item.u4.subq.?.select else null;
-        const t = item.s_tab.?;
-
-        // LEFT JOIN becomes JOIN, RIGHT JOIN becomes JOIN and FULL JOIN
-        // becomes RIGHT JOIN when the WHERE clause rules out the NULL row
-        // of the i-th table.
-        if (item.fg.jointype.intersects(.{ .LEFT = true, .LTORJ = true }) and
-            expr_mod.impliesNonNullRow(s.where, item.i_cursor, item.fg.jointype.LTORJ) and
-            !db.optDisabled(int.OPT.SimplifyJoin))
-        {
-            if (item.fg.jointype.LEFT) {
-                if (item.fg.jointype.RIGHT) {
-                    item.fg.jointype.LEFT = false;
-                } else {
-                    item.fg.jointype = item.fg.jointype.without(.{ .LEFT = true, .OUTER = true });
-                    unsetJoinExpr(s.where, item.i_cursor, false);
-                }
-            }
-            if (item.fg.jointype.LTORJ) {
-                for (tab_list.slice()[i + 1 ..]) |*item2| {
-                    if (item2.fg.jointype.RIGHT) {
-                        if (item2.fg.jointype.LEFT) {
-                            item2.fg.jointype.RIGHT = false;
-                        } else {
-                            item2.fg.jointype = item2.fg.jointype.without(.{ .RIGHT = true, .OUTER = true });
-                            unsetJoinExpr(s.where, item2.i_cursor, true);
-                        }
-                    }
-                }
-                var j = tab_list.len();
-                while (j > 0) {
-                    j -= 1;
-                    tab_list.at(j).fg.jointype.LTORJ = false;
-                    if (tab_list.at(j).fg.jointype.RIGHT) break;
-                }
-            }
-        }
-
-        const sq = sub orelse continue;
-        // The declared columns of a view must match its SELECT.
-        if (t.cols.len != sq.e_list.?.len()) {
-            util.errorMsg(p, "expected {d} columns for '{s}' but got {d}", .{ t.cols.len, t.name, sq.e_list.?.len() });
-            return error.ParseFailed;
-        }
-        // A MATERIALIZED CTE is an optimization fence.
-        if (item.fg.is_cte and item.u2.cte_use.?.e_m10d == .yes) continue;
-
-        // An aggregate subquery is not flattened: that is only possible if
-        // the outer query is not a join, and then the subquery is a
-        // co-routine anyway.
-        if (sq.sel_flags.Aggregate) continue;
-
-        // Omit an ORDER BY of a subquery that does nothing, so that it
-        // does not block flattening. It is kept with a LIMIT, for a window
-        // function or recursive CTE subquery, in UPDATE FROM, if the outer
-        // query uses an aggregate other than count(), min() or max(), and
-        // unless the outer query has its own ORDER BY or is a join.
-        if (sq.order_by != null and (s.order_by != null or tab_list.len() > 1) and sq.limit == null and
-            !sq.sel_flags.intersects(.{ .OrderByReqd = true, .Recursive = true }) and !s.sel_flags.OrderByReqd and
-            !db.optDisabled(int.OPT.OmitOrderBy))
-        {
-            sq.order_by = null;
-        }
-
-        // A subquery with ORDER BY that would be a co-routine is not
-        // flattened into a query with a complex result set, so that in
-        // "SELECT expensive_function(x) FROM (SELECT x FROM tab ORDER BY y
-        // LIMIT 10)" the function only runs for the 10 output rows.
-        if (sq.order_by != null and i == 0 and s.sel_flags.ComplexResult and
-            (tab_list.len() == 1 or tab_list.at(1).fg.jointype.intersects(.{ .OUTER = true, .CROSS = true })))
-        {
-            continue;
-        }
-
-        if (try flattenSubquery(p, s, i, is_agg)) {
-            if (p.n_err != 0) return error.ParseFailed;
-            // Start over with the new FROM clause.
-            i_from = 0;
-        }
-        tab_list = s.src.?;
-        if (db.malloc_failed) return error.ParseFailed;
-        if (!ignorableOrderby(dest)) sort.order_by = s.order_by;
-    }
-
-    // Compound SELECTs.
+    // Compound SELECTs. The last SELECT of the compound closes the EXPLAIN
+    // QUERY PLAN node.
     if (s.prior != null) {
         const r = multiSelect(p, s, dest);
         if (s.next == null) aux.explainPop(p);
@@ -3940,204 +3857,406 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
     }
     defer aux.explainPop(p);
 
-    // EXISTS (SELECT ...) terms of the WHERE clause may become joins.
-    if (p.bhas_exists and !db.optDisabled(int.OPT.ExistsToJoin)) {
-        try existsToJoin(p, s, s.where);
-        tab_list = s.src.?;
+    try g.rewriteWhere();
+    try g.codeFromSubqueries();
+    try g.setUpOutput();
+    if (!g.is_agg and g.group_by == null) {
+        try g.codePlain();
+    } else {
+        try g.codeAggregate();
     }
 
-    // WHERE-clause constant propagation, for joins only: for a single
-    // table the planner does the equivalent.
-    if (s.where != null and s.where.?.op == TK.AND and !db.optDisabled(int.OPT.PropagateConst)) {
-        _ = try propagateConstants(p, s);
+    if (g.distinct.e_tnct_type == int.WHERE_DISTINCT.UNORDERED) explainTempTable(p, "DISTINCT");
+
+    // Sort the results.
+    if (g.sort.order_by != null) generateSortTail(p, s, &g.sort, @intCast(g.e_list.len()), dest);
+
+    aux.place(v, g.end);
+    if (p.n_err > 0) return error.ParseFailed;
+}
+
+/// The state that the steps of select() share while coding one SELECT
+/// that is not a compound. A field that caches a part of `s` is read
+/// again from `s` after each transform that can replace that part.
+const SelectGen = struct {
+    p: *Parse,
+    v: *Vdbe,
+    s: *Select,
+    dest: *SelectDest,
+    /// s.src, read again after flattening, existsToJoin() and
+    /// countOfViewOptimization().
+    tab_list: *SrcList,
+    /// An aggregate query, or one whose DISTINCT is coded as a GROUP BY.
+    is_agg: bool,
+    sort: SortCtx,
+    distinct: DistinctCtx = .{},
+
+    // Set by setUpOutput(), once the FROM clause is final.
+
+    /// s.e_list.
+    e_list: *ExprList = undefined,
+    /// s.where, read again after havingToWhere().
+    where: ?*Expr = null,
+    /// s.group_by; both change when DISTINCT is coded as a GROUP BY.
+    group_by: ?*ExprList = null,
+    /// s.having (havingToWhere() rewrites it in place).
+    having: ?*Expr = null,
+    /// The end of the code; the LIMIT jumps here.
+    end: Label = undefined,
+
+    const Error = Oom || int.ParseError;
+
+    /// Optimize the FROM clause: OUTER JOIN strength reduction, removal
+    /// of pointless subquery ORDER BYs, and query flattening.
+    fn optimizeFrom(g: *SelectGen) Error!void {
+        const p = g.p;
+        const s = g.s;
+        const db = p.db;
+        var i_from: usize = 0;
+        while (s.prior == null and i_from < g.tab_list.len()) {
+            const i = i_from;
+            i_from += 1;
+            const item = g.tab_list.at(i);
+            const sub: ?*Select = if (item.fg.is_subquery) item.u4.subq.?.select else null;
+            const t = item.s_tab.?;
+
+            g.simplifyOuterJoin(item, i);
+
+            const sq = sub orelse continue;
+            // The declared columns of a view must match its SELECT.
+            if (t.cols.len != sq.e_list.?.len()) {
+                util.errorMsg(p, "expected {d} columns for '{s}' but got {d}", .{ t.cols.len, t.name, sq.e_list.?.len() });
+                return error.ParseFailed;
+            }
+            // A MATERIALIZED CTE is an optimization fence.
+            if (item.fg.is_cte and item.u2.cte_use.?.e_m10d == .yes) continue;
+
+            // An aggregate subquery is not flattened: that is only possible
+            // if the outer query is not a join, and then the subquery is a
+            // co-routine anyway.
+            if (sq.sel_flags.Aggregate) continue;
+
+            // Omit an ORDER BY of a subquery that does nothing, so that it
+            // does not block flattening. It is kept with a LIMIT, for a
+            // window function or recursive CTE subquery, in UPDATE FROM, if
+            // the outer query uses an aggregate other than count(), min()
+            // or max(), and unless the outer query has its own ORDER BY or
+            // is a join.
+            if (sq.order_by != null and (s.order_by != null or g.tab_list.len() > 1) and sq.limit == null and
+                !sq.sel_flags.intersects(.{ .OrderByReqd = true, .Recursive = true }) and !s.sel_flags.OrderByReqd and
+                !db.optDisabled(int.OPT.OmitOrderBy))
+            {
+                sq.order_by = null;
+            }
+
+            // A subquery with ORDER BY that would be a co-routine is not
+            // flattened into a query with a complex result set, so that in
+            // "SELECT expensive_function(x) FROM (SELECT x FROM tab ORDER BY
+            // y LIMIT 10)" the function only runs for the 10 output rows.
+            if (sq.order_by != null and i == 0 and s.sel_flags.ComplexResult and
+                (g.tab_list.len() == 1 or g.tab_list.at(1).fg.jointype.intersects(.{ .OUTER = true, .CROSS = true })))
+            {
+                continue;
+            }
+
+            if (try flattenSubquery(p, s, i, g.is_agg)) {
+                if (p.n_err != 0) return error.ParseFailed;
+                // Start over with the new FROM clause.
+                i_from = 0;
+            }
+            g.tab_list = s.src.?;
+            if (db.malloc_failed) return error.ParseFailed;
+            if (!ignorableOrderby(g.dest)) g.sort.order_by = s.order_by;
+        }
     }
 
-    if (!db.optDisabled(int.OPT.QueryFlattener | int.OPT.CountOfView) and try countOfViewOptimization(p, s)) {
-        if (db.malloc_failed) return error.ParseFailed;
-        tab_list = s.src.?;
+    /// LEFT JOIN becomes JOIN, RIGHT JOIN becomes JOIN and FULL JOIN
+    /// becomes RIGHT JOIN when the WHERE clause rules out the NULL row of
+    /// `item`, the i-th table. Only the syntax tree changes.
+    fn simplifyOuterJoin(g: *SelectGen, item: *SrcItem, i: usize) void {
+        const s = g.s;
+        const tab_list = g.tab_list;
+        if (!item.fg.jointype.intersects(.{ .LEFT = true, .LTORJ = true }) or
+            !expr_mod.impliesNonNullRow(s.where, item.i_cursor, item.fg.jointype.LTORJ) or
+            g.p.db.optDisabled(int.OPT.SimplifyJoin))
+        {
+            return;
+        }
+        if (item.fg.jointype.LEFT) {
+            if (item.fg.jointype.RIGHT) {
+                item.fg.jointype.LEFT = false;
+            } else {
+                item.fg.jointype = item.fg.jointype.without(.{ .LEFT = true, .OUTER = true });
+                unsetJoinExpr(s.where, item.i_cursor, false);
+            }
+        }
+        if (item.fg.jointype.LTORJ) {
+            for (tab_list.slice()[i + 1 ..]) |*item2| {
+                if (item2.fg.jointype.RIGHT) {
+                    if (item2.fg.jointype.LEFT) {
+                        item2.fg.jointype.RIGHT = false;
+                    } else {
+                        item2.fg.jointype = item2.fg.jointype.without(.{ .RIGHT = true, .OUTER = true });
+                        unsetJoinExpr(s.where, item2.i_cursor, true);
+                    }
+                }
+            }
+            var j = tab_list.len();
+            while (j > 0) {
+                j -= 1;
+                tab_list.at(j).fg.jointype.LTORJ = false;
+                if (tab_list.at(j).fg.jointype.RIGHT) break;
+            }
+        }
     }
 
-    // Code the FROM-clause subqueries.
-    for (tab_list.slice(), 0..) |*item, i| {
-        // Tables referenced but not read get an SQLITE_READ with an
-        // empty column name ("SELECT count(*) FROM t1").
-        if (db.auth != null and item.col_used == 0 and item.name != null) {
-            const zdb: ?[]const u8 = if (item.fg.fixed_schema)
-                db.dbs.items[@intCast(prepare.schemaToIndex(db, item.u4.schema))].name
-            else if (item.fg.is_subquery)
-                null
-            else
-                item.u4.database;
-            _ = auth.check(p, auth.Code.READ, item.name, "", zdb);
+    /// The rewrites of a simple SELECT that work on its WHERE clause:
+    /// EXISTS terms that become joins, constant propagation, and count(*)
+    /// of a compound view.
+    fn rewriteWhere(g: *SelectGen) Error!void {
+        const p = g.p;
+        const s = g.s;
+        const db = p.db;
+
+        // EXISTS (SELECT ...) terms of the WHERE clause may become joins.
+        if (p.bhas_exists and !db.optDisabled(int.OPT.ExistsToJoin)) {
+            try existsToJoin(p, s, s.where);
+            g.tab_list = s.src.?;
         }
 
-        if (!item.fg.is_subquery) continue;
+        // WHERE-clause constant propagation, for joins only: for a single
+        // table the planner does the equivalent.
+        if (s.where != null and s.where.?.op == TK.AND and !db.optDisabled(int.OPT.PropagateConst)) {
+            _ = try propagateConstants(p, s);
+        }
+
+        if (!db.optDisabled(int.OPT.QueryFlattener | int.OPT.CountOfView) and try countOfViewOptimization(p, s)) {
+            if (db.malloc_failed) return error.ParseFailed;
+            g.tab_list = s.src.?;
+        }
+    }
+
+    /// Code the FROM-clause subqueries: each one becomes a co-routine,
+    /// reuses a materialization made earlier, or is materialized.
+    fn codeFromSubqueries(g: *SelectGen) Error!void {
+        const p = g.p;
+        const v = g.v;
+        const s = g.s;
+        const db = p.db;
+        for (g.tab_list.slice(), 0..) |*item, i| {
+            // Tables referenced but not read get an SQLITE_READ with an
+            // empty column name ("SELECT count(*) FROM t1").
+            if (db.auth != null and item.col_used == 0 and item.name != null) {
+                const zdb: ?[]const u8 = if (item.fg.fixed_schema)
+                    db.dbs.items[@intCast(prepare.schemaToIndex(db, item.u4.schema))].name
+                else if (item.fg.is_subquery)
+                    null
+                else
+                    item.u4.database;
+                _ = auth.check(p, auth.Code.READ, item.name, "", zdb);
+            }
+
+            if (!item.fg.is_subquery) continue;
+            const subq = item.u4.subq.?;
+            const sub = subq.select;
+            // Only once.
+            if (subq.addr_fill_sub != null) continue;
+            p.n_height += expr_mod.selectExprHeight(s);
+
+            // Copy WHERE-clause terms of the outer query into the subquery
+            // (predicate push-down).
+            if (!db.optDisabled(int.OPT.PushDown) and
+                (!item.fg.is_cte or (item.u2.cte_use.?.e_m10d != .yes and item.u2.cte_use.?.n_use < 2)))
+            {
+                _ = try pushDownWhereTerms(p, sub, s.where, g.tab_list, i);
+            }
+
+            // Unused result columns of the subquery become NULLs.
+            if (!db.optDisabled(int.OPT.NullUnusedCols)) _ = disableUnusedSubqueryResultColumns(item);
+
+            const saved_auth_context = p.auth_context;
+            p.auth_context = if (item.name) |n| n.ptr else null;
+
+            if (fromClauseTermCanBeCoroutine(p, g.tab_list, i, s.sel_flags)) {
+                g.codeCoroutine(item);
+            } else if (if (item.fg.is_cte) item.u2.cte_use.?.m9e else null) |m9e| {
+                // A CTE already materialized: run its subroutine and use a
+                // copy of its table.
+                _ = aux.emit(v, .Gosub, .{ m9e.reg_rtn, m9e.addr });
+                if (item.i_cursor != m9e.cur.int()) _ = aux.emit(v, .OpenDup, .{ Cursor.from(item.i_cursor), m9e.cur });
+                sub.n_select_row = item.u2.cte_use.?.n_row_est;
+            } else if (isSelfJoinView(g.tab_list, item, 0, i)) |prior| {
+                // Materialized by an earlier term of this FROM clause.
+                const prior_subq = prior.u4.subq.?;
+                if (prior_subq.addr_fill_sub) |a| _ = aux.emit(v, .Gosub, .{ prior_subq.reg_return, a });
+                _ = aux.emit(v, .OpenDup, .{ Cursor.from(item.i_cursor), Cursor.from(prior.i_cursor) });
+                sub.n_select_row = prior_subq.select.n_select_row;
+            } else {
+                g.materialize(item);
+            }
+            if (db.malloc_failed) return error.ParseFailed;
+            p.n_height -= expr_mod.selectExprHeight(s);
+            p.auth_context = saved_auth_context;
+        }
+    }
+
+    /// Code the FROM-clause subquery `item` as a co-routine returning one
+    /// row per call.
+    fn codeCoroutine(g: *SelectGen, item: *SrcItem) void {
+        const p = g.p;
+        const v = g.v;
         const subq = item.u4.subq.?;
         const sub = subq.select;
-        // Only once.
-        if (subq.addr_fill_sub != null) continue;
-        p.n_height += expr_mod.selectExprHeight(s);
+        const addr_top = aux.here(v).plus(1);
+        const reg_return = p.newReg();
+        subq.reg_return = reg_return;
+        const addr_init = aux.emit(v, .InitCoroutine, .{ reg_return, 0, addr_top });
+        subq.addr_fill_sub = addr_top;
+        var d = selectDestInit(SRT.Coroutine, .{ .reg = reg_return });
+        _ = aux.explain(p, true, "CO-ROUTINE {f}", .{util.srcItemNameNoAlias(item)});
+        select(p, sub, &d) catch {};
+        item.s_tab.?.n_row_log_est = sub.n_select_row;
+        item.fg.via_coroutine = true;
+        subq.reg_result = d.i_sdst;
+        aux.endCoroutine(v, reg_return);
+        subq.xq_end = aux.here(v);
+        aux.landHere(v, addr_init);
+        p.forgetTemps();
+    }
 
-        // Copy WHERE-clause terms of the outer query into the subquery
-        // (predicate push-down).
-        if (!db.optDisabled(int.OPT.PushDown) and
-            (!item.fg.is_cte or (item.u2.cte_use.?.e_m10d != .yes and item.u2.cte_use.?.n_use < 2)))
+    /// Materialize the FROM-clause subquery `item` into its ephemeral
+    /// table, in a subroutine that later uses can call.
+    fn materialize(g: *SelectGen, item: *SrcItem) void {
+        const p = g.p;
+        const v = g.v;
+        const subq = item.u4.subq.?;
+        const sub = subq.select;
+        const reg_return = p.newReg();
+        subq.reg_return = reg_return;
+        const top_addr = aux.emit(v, .Goto, .{});
+        subq.addr_fill_sub = top_addr.plus(1);
+        item.fg.is_materialized = true;
+        // An uncorrelated subquery is computed once.
+        const once: ?Addr = if (!item.fg.is_correlated) aux.emit(v, .Once, .{}) else null;
+        var d = selectDestInit(SRT.EphemTab, .{ .cursor = .from(item.i_cursor) });
+        const addr_explain = aux.explain(p, true, "MATERIALIZE {f}", .{util.srcItemNameNoAlias(item)});
+        select(p, sub, &d) catch {};
+        item.s_tab.?.n_row_log_est = sub.n_select_row;
+        if (once) |a| aux.landHere(v, a);
+        // P2 of OP_Return is where the subroutine starts.
+        _ = aux.emit(v, .Return, .{ reg_return, top_addr.plus(1) });
+        if (addr_explain) |a| aux.scanStatusRange(v, a, .{ .span = .{ .start = a } });
+        aux.landHere(v, top_addr);
+        p.forgetTemps();
+        if (item.fg.is_cte and !item.fg.is_correlated) {
+            const use = item.u2.cte_use.?;
+            use.m9e = .{ .addr = top_addr.plus(1), .reg_rtn = reg_return, .cur = .from(item.i_cursor) };
+            use.n_row_est = sub.n_select_row;
+        }
+    }
+
+    /// Read the final result set, WHERE, GROUP BY and HAVING; open the
+    /// ORDER BY sorter, the output table and the DISTINCT table, and code
+    /// the LIMIT. A DISTINCT with the same ORDER BY becomes a GROUP BY.
+    fn setUpOutput(g: *SelectGen) Oom!void {
+        const p = g.p;
+        const v = g.v;
+        const s = g.s;
+        const db = p.db;
+        g.e_list = s.e_list.?;
+        g.where = s.where;
+        g.group_by = s.group_by;
+        g.having = s.having;
+        g.distinct = .{ .mode = if (s.sel_flags.Distinct) .distinct else .none };
+        const e_list = g.e_list;
+
+        // "SELECT DISTINCT xyz ... ORDER BY xyz" is coded as "... GROUP BY
+        // xyz ORDER BY xyz".
+        if (s.sel_flags.only(.{ .Distinct = true, .Aggregate = true }) == SF{ .Distinct = true } and copySortOrder(e_list, g.sort.order_by) and
+            expr_mod.listCompare(e_list, g.sort.order_by, -1) == 0 and !db.optDisabled(int.OPT.GroupByOrder) and s.win == null)
         {
-            _ = try pushDownWhereTerms(p, sub, s.where, tab_list, i);
+            s.sel_flags.Distinct = false;
+            g.group_by = try expr_mod.listDup(p.arena, e_list);
+            s.group_by = g.group_by;
+            if (g.group_by) |gb| for (gb.slice(), 0..) |*item, i| {
+                item.u = .{ .x = .{ .order_by_col = @intCast(i + 1) } };
+            };
+            s.sel_flags.Aggregate = true;
+            g.is_agg = true;
+            g.distinct.mode = .as_group_by;
         }
 
-        // Unused result columns of the subquery become NULLs.
-        if (!db.optDisabled(int.OPT.NullUnusedCols)) _ = disableUnusedSubqueryResultColumns(item);
+        // The sorter of the ORDER BY (made a no-op if rows come out sorted).
+        if (g.sort.order_by) |ob| {
+            const ki = keyInfoFromExprList(p, ob, 0, e_list.len());
+            const cursor = p.newCursor();
+            g.sort.sorter = .{
+                .cursor = cursor,
+                .open = aux.emit4(v, .OpenEphemeral, .{ cursor, ob.len() + 1 + e_list.len() }, if (ki) |k| .{ .keyinfo = k } else .notused),
+            };
+        }
 
-        const saved_auth_context = p.auth_context;
-        p.auth_context = if (item.name) |n| n.ptr else null;
+        // The output table.
+        if (g.dest.e_dest == SRT.EphemTab) {
+            _ = aux.emit(v, .OpenEphemeral, .{ g.dest.parm.cursor, e_list.len() });
+            if (s.sel_flags.NestedFrom) {
+                // Unused result columns are dropped or NULL.
+                var ii = e_list.len() - 1;
+                while (ii > 0 and !e_list.at(ii).fg.used) : (ii -= 1) {
+                    e_list.items.items.len -= 1;
+                }
+                for (e_list.slice()) |item| {
+                    if (!item.fg.used) item.expr.?.op = TK.NULL;
+                }
+            }
+        }
 
-        if (fromClauseTermCanBeCoroutine(p, tab_list, i, s.sel_flags)) {
-            // A co-routine returning one row per call.
-            const addr_top = aux.here(v).plus(1);
-            const reg_return = p.newReg();
-            subq.reg_return = reg_return;
-            const addr_init = aux.emit(v, .InitCoroutine, .{ reg_return, 0, addr_top });
-            subq.addr_fill_sub = addr_top;
-            var d = selectDestInit(SRT.Coroutine, .{ .reg = reg_return });
-            _ = aux.explain(p, true, "CO-ROUTINE {f}", .{util.srcItemNameNoAlias(item)});
-            select(p, sub, &d) catch {};
-            item.s_tab.?.n_row_log_est = sub.n_select_row;
-            item.fg.via_coroutine = true;
-            subq.reg_result = d.i_sdst;
-            aux.endCoroutine(v, reg_return);
-            subq.xq_end = aux.here(v);
-            aux.landHere(v, addr_init);
-            p.forgetTemps();
-        } else if (if (item.fg.is_cte) item.u2.cte_use.?.m9e else null) |m9e| {
-            // A CTE already materialized: run its subroutine and use a
-            // copy of its table.
-            _ = aux.emit(v, .Gosub, .{ m9e.reg_rtn, m9e.addr });
-            if (item.i_cursor != m9e.cur.int()) _ = aux.emit(v, .OpenDup, .{ Cursor.from(item.i_cursor), m9e.cur });
-            sub.n_select_row = item.u2.cte_use.?.n_row_est;
-        } else if (isSelfJoinView(tab_list, item, 0, i)) |prior| {
-            // Materialized by an earlier term of this FROM clause.
-            const prior_subq = prior.u4.subq.?;
-            if (prior_subq.addr_fill_sub) |a| _ = aux.emit(v, .Gosub, .{ prior_subq.reg_return, a });
-            _ = aux.emit(v, .OpenDup, .{ Cursor.from(item.i_cursor), Cursor.from(prior.i_cursor) });
-            sub.n_select_row = prior_subq.select.n_select_row;
+        // LIMIT.
+        g.end = aux.newLabel(p);
+        if (!s.sel_flags.FixedLimit) s.n_select_row = 320;
+        if (s.limit != null) computeLimitRegisters(p, s, g.end);
+        if (s.i_limit.isNone()) if (g.sort.sorter) |sorter| {
+            aux.changeOpcode(v, sorter.open, OP.SorterOpen);
+            g.sort.use_sorter = true;
+        };
+
+        // The table of DISTINCT.
+        if (s.sel_flags.Distinct) {
+            const tab = p.newCursor();
+            const ki = keyInfoFromExprList(p, e_list, 0, 0);
+            const open = aux.emit45(v, .OpenEphemeral, .{tab}, if (ki) |k| .{ .keyinfo = k } else .notused, BTREE_UNORDERED);
+            g.distinct.table = .{ .cursor = tab, .open = open };
+            g.distinct.e_tnct_type = int.WHERE_DISTINCT.UNORDERED;
         } else {
-            // Materialize, in a subroutine that later uses can call.
-            const reg_return = p.newReg();
-            subq.reg_return = reg_return;
-            const top_addr = aux.emit(v, .Goto, .{});
-            subq.addr_fill_sub = top_addr.plus(1);
-            item.fg.is_materialized = true;
-            // An uncorrelated subquery is computed once.
-            const once: ?Addr = if (!item.fg.is_correlated) aux.emit(v, .Once, .{}) else null;
-            var d = selectDestInit(SRT.EphemTab, .{ .cursor = .from(item.i_cursor) });
-            const addr_explain = aux.explain(p, true, "MATERIALIZE {f}", .{util.srcItemNameNoAlias(item)});
-            select(p, sub, &d) catch {};
-            item.s_tab.?.n_row_log_est = sub.n_select_row;
-            if (once) |a| aux.landHere(v, a);
-            // P2 of OP_Return is where the subroutine starts.
-            _ = aux.emit(v, .Return, .{ reg_return, top_addr.plus(1) });
-            if (addr_explain) |a| aux.scanStatusRange(v, a, .{ .span = .{ .start = a } });
-            aux.landHere(v, top_addr);
-            p.forgetTemps();
-            if (item.fg.is_cte and !item.fg.is_correlated) {
-                const use = item.u2.cte_use.?;
-                use.m9e = .{ .addr = top_addr.plus(1), .reg_rtn = reg_return, .cur = .from(item.i_cursor) };
-                use.n_row_est = sub.n_select_row;
-            }
-        }
-        if (db.malloc_failed) return error.ParseFailed;
-        p.n_height -= expr_mod.selectExprHeight(s);
-        p.auth_context = saved_auth_context;
-    }
-
-    var e_list = s.e_list.?;
-    var where = s.where;
-    var group_by = s.group_by;
-    const having = s.having;
-    var distinct: DistinctCtx = .{ .mode = if (s.sel_flags.Distinct) .distinct else .none };
-
-    // "SELECT DISTINCT xyz ... ORDER BY xyz" is coded as "... GROUP BY xyz
-    // ORDER BY xyz".
-    if (s.sel_flags.only(.{ .Distinct = true, .Aggregate = true }) == SF{ .Distinct = true } and copySortOrder(e_list, sort.order_by) and
-        expr_mod.listCompare(e_list, sort.order_by, -1) == 0 and !db.optDisabled(int.OPT.GroupByOrder) and s.win == null)
-    {
-        s.sel_flags.Distinct = false;
-        group_by = try expr_mod.listDup(p.arena, e_list);
-        s.group_by = group_by;
-        if (group_by) |gb| for (gb.slice(), 0..) |*item, i| {
-            item.u = .{ .x = .{ .order_by_col = @intCast(i + 1) } };
-        };
-        s.sel_flags.Aggregate = true;
-        is_agg = true;
-        distinct.mode = .as_group_by;
-    }
-
-    // The sorter of the ORDER BY (made a no-op if rows come out sorted).
-    if (sort.order_by) |ob| {
-        const ki = keyInfoFromExprList(p, ob, 0, e_list.len());
-        const cursor = p.newCursor();
-        sort.sorter = .{
-            .cursor = cursor,
-            .open = aux.emit4(v, .OpenEphemeral, .{ cursor, ob.len() + 1 + e_list.len() }, if (ki) |k| .{ .keyinfo = k } else .notused),
-        };
-    }
-
-    // The output table.
-    if (dest.e_dest == SRT.EphemTab) {
-        _ = aux.emit(v, .OpenEphemeral, .{ dest.parm.cursor, e_list.len() });
-        if (s.sel_flags.NestedFrom) {
-            // Unused result columns are dropped or NULL.
-            var ii = e_list.len() - 1;
-            while (ii > 0 and !e_list.at(ii).fg.used) : (ii -= 1) {
-                e_list.items.items.len -= 1;
-            }
-            for (e_list.slice()) |item| {
-                if (!item.fg.used) item.expr.?.op = TK.NULL;
-            }
+            g.distinct.e_tnct_type = int.WHERE_DISTINCT.NOOP;
         }
     }
 
-    // LIMIT.
-    const end = aux.newLabel(p);
-    if (!s.sel_flags.FixedLimit) s.n_select_row = 320;
-    if (s.limit != null) computeLimitRegisters(p, s, end);
-    if (s.i_limit.isNone()) if (sort.sorter) |sorter| {
-        aux.changeOpcode(v, sorter.open, OP.SorterOpen);
-        sort.use_sorter = true;
-    };
-
-    // The table of DISTINCT.
-    if (s.sel_flags.Distinct) {
-        const tab = p.newCursor();
-        const ki = keyInfoFromExprList(p, s.e_list.?, 0, 0);
-        const open = aux.emit45(v, .OpenEphemeral, .{tab}, if (ki) |k| .{ .keyinfo = k } else .notused, BTREE_UNORDERED);
-        distinct.table = .{ .cursor = tab, .open = open };
-        distinct.e_tnct_type = int.WHERE_DISTINCT.UNORDERED;
-    } else {
-        distinct.e_tnct_type = int.WHERE_DISTINCT.NOOP;
-    }
-
-    if (!is_agg and group_by == null) {
-        // No aggregates and no GROUP BY.
+    /// A query without aggregates or GROUP BY: one loop over the FROM
+    /// clause (through the window functions, if any).
+    fn codePlain(g: *SelectGen) Error!void {
+        const p = g.p;
+        const v = g.v;
+        const s = g.s;
+        const dest = g.dest;
         // C: selFlags & SF_FixedLimit, the bit of WHERE_USE_LIMIT.
-        const wctrl_flags: WHERE = .{ .WANT_DISTINCT = distinct.mode != .none, .USE_LIMIT = s.sel_flags.FixedLimit };
+        const wctrl_flags: WHERE = .{ .WANT_DISTINCT = g.distinct.mode != .none, .USE_LIMIT = s.sel_flags.FixedLimit };
         const win = s.win; // The main window object, or null.
         if (win != null) window.windowCodeInit(p, s);
-        const w = where_mod.whereBegin(p, tab_list, where, sort.order_by, s.e_list, s, wctrl_flags, if (wctrl_flags.USE_LIMIT) .{ .limit = s.n_select_row } else .none) orelse return error.ParseFailed;
+        const w = where_mod.whereBegin(p, g.tab_list, g.where, g.sort.order_by, g.e_list, s, wctrl_flags, if (wctrl_flags.USE_LIMIT) .{ .limit = s.n_select_row } else .none) orelse return error.ParseFailed;
         if (where_mod.outputRowCount(w) < s.n_select_row) {
             s.n_select_row = where_mod.outputRowCount(w);
             // A UNION CTE implies DISTINCT.
             if (dest.e_dest.int() <= SRT.DistQueue.int() and dest.e_dest.int() >= SRT.DistFifo.int()) s.n_select_row -= 30;
         }
-        if (distinct.mode != .none and where_mod.isDistinct(w) != .NOOP) distinct.e_tnct_type = where_mod.isDistinct(w);
-        if (sort.order_by) |ob| {
-            sort.n_ob_sat = where_mod.isOrdered(w);
-            sort.label_ob_lopt = where_mod.orderByLimitOptLabel(w);
-            if (sort.n_ob_sat == ob.len()) sort.order_by = null;
+        if (g.distinct.mode != .none and where_mod.isDistinct(w) != .NOOP) g.distinct.e_tnct_type = where_mod.isDistinct(w);
+        if (g.sort.order_by) |ob| {
+            g.sort.n_ob_sat = where_mod.isOrdered(w);
+            g.sort.label_ob_lopt = where_mod.orderByLimitOptLabel(w);
+            if (g.sort.n_ob_sat == ob.len()) g.sort.order_by = null;
         }
         // An unneeded sorter.
-        if (sort.sorter) |sorter| if (sort.order_by == null) {
+        if (g.sort.sorter) |sorter| if (g.sort.order_by == null) {
             _ = aux.changeToNoop(v, sorter.open);
         };
 
@@ -4152,26 +4271,32 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
             _ = aux.emit(v, .Goto, .{ 0, brk });
             aux.place(v, addr_gosub);
             // The inner-loop subroutine.
-            sort.label_ob_lopt = null;
-            selectInnerLoop(p, s, null, &sort, &distinct, dest, cont, brk);
+            g.sort.label_ob_lopt = null;
+            selectInnerLoop(p, s, null, &g.sort, &g.distinct, dest, cont, brk);
             aux.place(v, cont);
             _ = aux.emit(v, .Return, .{reg_gosub});
             aux.place(v, brk);
         } else {
             // The standard inner loop.
-            selectInnerLoop(p, s, null, &sort, &distinct, dest, where_mod.continueLabel(w), where_mod.breakLabel(w));
+            selectInnerLoop(p, s, null, &g.sort, &g.distinct, dest, where_mod.continueLabel(w), where_mod.breakLabel(w));
             where_mod.whereEnd(w);
         }
-    } else {
-        // Aggregates and/or GROUP BY.
+    }
+
+    /// A query with aggregates and/or GROUP BY: collect the aggregates
+    /// into an AggInfo, then code the GROUP BY loop or the single group.
+    fn codeAggregate(g: *SelectGen) Error!void {
+        const p = g.p;
+        const s = g.s;
+        const db = p.db;
         var order_by_grp = false;
-        if (group_by) |gb| {
+        if (g.group_by) |gb| {
             // No aliases between the result set and GROUP BY.
-            for (s.e_list.?.slice()) |*item| item.u.x.alias = 0;
+            for (g.e_list.slice()) |*item| item.u.x.alias = 0;
             for (gb.slice()) |*item| item.u.x.alias = 0;
             if (s.n_select_row > 66) s.n_select_row = 66;
             // Identical GROUP BY and ORDER BY.
-            if (copySortOrder(gb, sort.order_by) and expr_mod.listCompare(gb, sort.order_by, -1) == 0) order_by_grp = true;
+            if (copySortOrder(gb, g.sort.order_by) and expr_mod.listCompare(gb, g.sort.order_by, -1) == 0) order_by_grp = true;
         } else {
             s.n_select_row = 0;
         }
@@ -4182,293 +4307,331 @@ fn selectImpl(p: *Parse, s: *Select, dest: *SelectDest) (Oom || int.ParseError)!
         // the AggInfo.
         const agg = try p.arena.create(AggInfo);
         agg.* = .{ .sel_id = s.sel_id };
-        var nc: NameContext = .{ .parse = p, .src_list = tab_list, .u_nc = .{ .agg_info = agg }, .nc_flags = .{ .UAggInfo = true } };
-        agg.n_sorting_column = if (group_by) |gb| @intCast(gb.len()) else 0;
-        agg.group_by = group_by;
-        expr_mod.analyzeAggList(&nc, e_list);
-        expr_mod.analyzeAggList(&nc, sort.order_by);
-        if (having) |h| {
-            if (group_by != null) {
+        var nc: NameContext = .{ .parse = p, .src_list = g.tab_list, .u_nc = .{ .agg_info = agg }, .nc_flags = .{ .UAggInfo = true } };
+        agg.n_sorting_column = if (g.group_by) |gb| @intCast(gb.len()) else 0;
+        agg.group_by = g.group_by;
+        expr_mod.analyzeAggList(&nc, g.e_list);
+        expr_mod.analyzeAggList(&nc, g.sort.order_by);
+        if (g.having) |h| {
+            if (g.group_by != null) {
                 havingToWhere(p, s);
-                where = s.where;
+                g.where = s.where;
             }
             expr_mod.analyzeAggregates(&nc, h);
         }
         agg.n_accumulator = @intCast(agg.cols.items.len);
-        const min_max: ?MinMax = if (s.group_by == null and s.having == null and agg.funcs.items.len == 1)
+        const min_max: ?MinMax = if (g.group_by == null and g.having == null and agg.funcs.items.len == 1)
             try minMaxQuery(p, agg.funcs.items[0].f_expr)
         else
             null;
-        const min_max_flag: WHERE = if (min_max) |m| m.flag else WHERE.ORDERBY_NORMAL;
-        const min_max_order_by: ?*ExprList = if (min_max) |m| m.order_by else null;
         analyzeAggFuncArgs(agg, &nc);
         if (db.malloc_failed) return error.ParseFailed;
 
-        if (group_by) |gb| {
+        if (g.group_by) |gb| {
+            try g.codeGroupBy(gb, agg, &nc, order_by_grp, addr_end);
+        } else {
+            try g.codeSingleGroup(agg, min_max, addr_end);
+        }
+        aux.place(g.v, addr_end);
+    }
+
+    /// Aggregates with GROUP BY: a loop over the rows in GROUP BY order
+    /// that outputs each group when the next one starts.
+    fn codeGroupBy(g: *SelectGen, gb: *ExprList, agg: *AggInfo, nc: *NameContext, order_by_grp: bool, addr_end: Label) Error!void {
+        const p = g.p;
+        const v = g.v;
+        const s = g.s;
+        const db = p.db;
+        var distinct_list: ?*ExprList = null;
+        var dist_flag: WHERE = .{};
+        if (agg.funcs.items.len == 1 and agg.funcs.items[0].distinct != .none and agg.funcs.items[0].f_expr.x.list != null) {
+            const e = try expr_mod.exprDup(p.arena, agg.funcs.items[0].f_expr.x.list.?.at(0).expr);
+            distinct_list = try expr_mod.listDup(p.arena, gb);
+            distinct_list = try expr_mod.listAppend(p, distinct_list, e);
+            dist_flag = .{ .WANT_DISTINCT = true, .AGG_DISTINCT = true };
+        }
+
+        // The sorter of the GROUP BY (made a no-op if not needed).
+        const sorting_idx = p.newCursor();
+        agg.sorting_idx = sorting_idx;
+        const key_info = keyInfoFromExprList(p, gb, 0, agg.cols.items.len);
+        const addr_sorting_idx = aux.emit4(v, .SorterOpen, .{ sorting_idx, agg.n_sorting_column }, if (key_info) |k| .{ .keyinfo = k } else .notused);
+
+        // Flags: a row of the group was seen; the LIMIT was reached.
+        const use_flag = p.newReg();
+        const abort_flag = p.newReg();
+        // The subroutines outputting a group and resetting the
+        // accumulators, with their return addresses.
+        const reg_output_row = p.newReg();
+        const output_row = aux.newLabel(p);
+        const reg_reset = p.newReg();
+        const reset = aux.newLabel(p);
+        // The GROUP BY terms of the previous row and of this one.
+        const n_gb: i32 = @intCast(gb.len());
+        const a_mem = p.newRegs(n_gb);
+        const b_mem = p.newRegs(n_gb);
+        _ = aux.emit(v, .Integer, .{ 0, abort_flag });
+        _ = aux.emit(v, .Null, .{ 0, a_mem, a_mem.at(n_gb - 1) });
+        ec.nullRegisterRange(p, a_mem, n_gb);
+
+        // The rows in GROUP BY order: sorted by the sorter unless the loop
+        // delivers them so.
+        _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
+        const w = where_mod.whereBegin(p, g.tab_list, g.where, gb, distinct_list, s, dist_flag.with(.{
+            .DISTINCTBY = g.distinct.mode == .as_group_by,
+            .GROUPBY = g.distinct.mode != .as_group_by,
+            .SORTBYGROUP = order_by_grp,
+        }), .none) orelse return error.ParseFailed;
+        if (p.idx_epr != null) optimizeAggregateUseOfIndexedExpr(s, agg, nc);
+        assignAggregateRegisters(p, agg);
+        const e_dist = where_mod.isDistinct(w);
+        const sorted: ?SortedGroups = if (where_mod.isOrdered(w) == n_gb)
+            null
+        else
+            g.sortGroupByRows(w, gb, agg, addr_end);
+
+        // The indexed subexpressions tagged by
+        // optimizeAggregateUseOfIndexedExpr() are read from the index.
+        if (p.idx_epr != null) aggregateConvertIndexedExprRefToColumn(agg);
+
+        // Rows already in ORDER BY order need no sorter.
+        if (order_by_grp and !db.optDisabled(int.OPT.GroupByOrder) and (sorted != null or where_mod.isSorted(w))) {
+            g.sort.order_by = null;
+            _ = aux.changeToNoop(v, g.sort.sorter.?.open);
+        }
+
+        // The current GROUP BY terms go to b0, b1, ...; compare with the
+        // previous row's in a0, a1, ...
+        const addr_top_of_loop = aux.here(v);
+        g.loadGroupByTerms(gb, agg, sorted, a_mem, b_mem);
+        _ = aux.emit4(v, .Compare, .{ a_mem, b_mem, n_gb }, if (key_info) |k| .{ .keyinfo = k } else .notused);
+        const addr1 = aux.here(v);
+        // P1 and P3 of OP_Jump are addresses too.
+        _ = aux.emit(v, .Jump, .{ addr1.plus(1), 0, addr1.plus(1) });
+
+        // A new group: output the previous one and reset.
+        _ = aux.emit(v, .Gosub, .{ reg_output_row, output_row });
+        ec.codeMove(p, b_mem, a_mem, n_gb);
+        _ = aux.emit(v, .IfPos, .{ abort_flag, addr_end });
+        _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
+
+        // Update the accumulators with the current row.
+        aux.landHere(v, addr1);
+        updateAccumulator(p, use_flag, agg, e_dist);
+        _ = aux.emit(v, .Integer, .{ 1, use_flag });
+
+        // The end of the loop.
+        if (sorted != null) {
+            _ = aux.emit(v, .SorterNext, .{ sorting_idx, addr_top_of_loop });
+        } else {
+            where_mod.whereEnd(w);
+            _ = aux.changeToNoop(v, addr_sorting_idx);
+        }
+
+        // Output the last group.
+        _ = aux.emit(v, .Gosub, .{ reg_output_row, output_row });
+        _ = aux.emit(v, .Goto, .{ 0, addr_end });
+
+        // The subroutine outputting a group (a no-op if empty; it sets the
+        // abort flag at the LIMIT).
+        const addr_set_abort = aux.here(v);
+        _ = aux.emit(v, .Integer, .{ 1, abort_flag });
+        _ = aux.emit(v, .Return, .{reg_output_row});
+        aux.place(v, output_row);
+        const addr_output_row = aux.here(v);
+        _ = aux.emit(v, .IfPos, .{ use_flag, addr_output_row.plus(2) });
+        _ = aux.emit(v, .Return, .{reg_output_row});
+        finalizeAggFunctions(p, agg);
+        ec.exprIfFalse(p, g.having, addr_output_row.plus(1), true);
+        selectInnerLoop(p, s, null, &g.sort, &g.distinct, g.dest, addr_output_row.plus(1), addr_set_abort);
+        _ = aux.emit(v, .Return, .{reg_output_row});
+
+        // The subroutine resetting the accumulators.
+        aux.place(v, reset);
+        resetAccumulator(p, agg);
+        _ = aux.emit(v, .Integer, .{ 0, use_flag });
+        _ = aux.emit(v, .Return, .{reg_reset});
+
+        if (!dist_flag.isEmpty() and e_dist != int.WHERE_DISTINCT.NOOP) {
+            const f = &agg.funcs.items[0];
+            fixDistinctOpenEph(p, f.distinct, f.i_dist_addr);
+        }
+    }
+
+    /// The GROUP BY rows read back from the sorter: the pseudo-table
+    /// cursor reading a sorted row, and the register of that row.
+    const SortedGroups = struct {
+        ptab: Cursor,
+        out: Reg,
+    };
+
+    /// The loop `w` does not deliver the rows in GROUP BY order: put each
+    /// row's GROUP BY terms and the columns the aggregates read into the
+    /// GROUP BY sorter, end the loop, and sort.
+    fn sortGroupByRows(g: *SelectGen, w: *where_mod.WhereInfo, gb: *ExprList, agg: *AggInfo, addr_end: Label) SortedGroups {
+        const p = g.p;
+        const v = g.v;
+        const sorting_idx = agg.sorting_idx;
+        const n_gb: i32 = @intCast(gb.len());
+        const addr_exp = aux.explain(p, false, "USE TEMP B-TREE FOR {s}", .{if (g.distinct.mode != .none and !g.s.sel_flags.Distinct) "DISTINCT" else "GROUP BY"});
+        var n_col: i32 = n_gb;
+        var j: i32 = n_gb;
+        for (agg.cols.items) |c| {
+            if (c.i_sorter_column >= j) {
+                n_col += 1;
+                j += 1;
+            }
+        }
+        {
+            const temps = p.tempScope();
+            defer temps.end(p);
+            const key = p.tempRange(n_col);
+            _ = ec.codeExprList(p, gb, key, .none, 0);
+            j = n_gb;
+            agg.direct_mode = true;
+            for (agg.cols.items) |c| {
+                if (c.i_sorter_column >= j) {
+                    ec.exprCode(p, c.c_expr, key.at(j));
+                    j += 1;
+                }
+            }
+            agg.direct_mode = false;
+            const record = p.temp();
+            aux.scanStatusCounters(v, addr_exp, null, aux.here(v));
+            _ = aux.emit(v, .MakeRecord, .{ key, n_col, record });
+            _ = aux.emit(v, .SorterInsert, .{ sorting_idx, record });
+            aux.scanStatusRange(v, addr_exp, .{ .span = .{ .start = aux.here(v).plus(-2) } });
+        }
+        where_mod.whereEnd(w);
+        const sort_ptab = p.newCursor();
+        agg.sorting_idx_ptab = sort_ptab;
+        const sort_out = p.newReg();
+        aux.scanStatusCounters(v, addr_exp, aux.here(v), null);
+        _ = aux.emit(v, .OpenPseudo, .{ sort_ptab, sort_out, n_col });
+        _ = aux.emit(v, .SorterSort, .{ sorting_idx, addr_end });
+        agg.use_sorting_idx = true;
+        aux.scanStatusRange(v, addr_exp, .{ .cursor = sort_ptab });
+        aux.scanStatusRange(v, addr_exp, .{ .cursor = sorting_idx });
+        return .{ .ptab = sort_ptab, .out = sort_out };
+    }
+
+    /// Load the current row's GROUP BY terms into `b_mem`, from the sorter
+    /// or by evaluating them. A result column that is a GROUP BY term
+    /// becomes a read of `a_mem`, the terms of the current group.
+    fn loadGroupByTerms(g: *SelectGen, gb: *ExprList, agg: *AggInfo, sorted: ?SortedGroups, a_mem: Reg, b_mem: Reg) void {
+        const p = g.p;
+        const v = g.v;
+        if (sorted) |so| _ = aux.emit(v, .SorterData, .{ agg.sorting_idx, so.out, so.ptab });
+        for (gb.slice(), 0..) |item, jj| {
+            const j: i32 = @intCast(jj);
+            const order_by_col = item.u.x.order_by_col;
+            if (sorted) |so| {
+                _ = aux.emit(v, .Column, .{ so.ptab, j, b_mem.at(j) });
+            } else {
+                agg.direct_mode = true;
+                ec.exprCode(p, item.expr, b_mem.at(j));
+            }
+            if (order_by_col != 0) {
+                var x = g.e_list.at(order_by_col - 1).expr.?;
+                var base = expr_mod.skipCollateAndLikely(x);
+                while (base != null and base.?.op == TK.IF_NULL_ROW) {
+                    x = base.?.left.?;
+                    base = expr_mod.skipCollateAndLikely(x);
+                }
+                if (base) |b| if (b.op != TK.AGG_COLUMN and b.op != TK.REGISTER) {
+                    expr_mod.toRegister(x, a_mem.at(j));
+                };
+            }
+        }
+    }
+
+    /// Aggregates without GROUP BY: one group, whose row is output once
+    /// the loop (or OP_Count) has computed the aggregates.
+    fn codeSingleGroup(g: *SelectGen, agg: *AggInfo, min_max: ?MinMax, addr_end: Label) Error!void {
+        const p = g.p;
+        const v = g.v;
+        const s = g.s;
+        if (isSimpleCount(s, agg)) |t| {
+            g.codeSimpleCount(t, agg);
+        } else {
+            // The general case.
+            const min_max_flag: WHERE = if (min_max) |m| m.flag else WHERE.ORDERBY_NORMAL;
+            const min_max_order_by: ?*ExprList = if (min_max) |m| m.order_by else null;
+            var reg_acc: Reg = .none;
             var distinct_list: ?*ExprList = null;
             var dist_flag: WHERE = .{};
-            if (agg.funcs.items.len == 1 and agg.funcs.items[0].distinct != .none and agg.funcs.items[0].f_expr.x.list != null) {
-                const e = try expr_mod.exprDup(p.arena, agg.funcs.items[0].f_expr.x.list.?.at(0).expr);
-                distinct_list = try expr_mod.listDup(p.arena, gb);
-                distinct_list = try expr_mod.listAppend(p, distinct_list, e);
-                dist_flag = .{ .WANT_DISTINCT = true, .AGG_DISTINCT = true };
+            // regAcc is 0 for the first row and 1 after, so that the
+            // accumulators are set once (unless min() or max() set them).
+            if (agg.n_accumulator != 0) {
+                const has_minmax = for (agg.funcs.items) |f| {
+                    if (f.f_expr.flags.WinFunc) continue;
+                    if (f.func.?.func_flags.NEEDCOLL) break true;
+                } else false;
+                if (!has_minmax) {
+                    reg_acc = p.newReg();
+                    _ = aux.emit(v, .Integer, .{ 0, reg_acc });
+                }
+            } else if (agg.funcs.items.len == 1 and agg.funcs.items[0].distinct != .none) {
+                distinct_list = agg.funcs.items[0].f_expr.x.list;
+                if (distinct_list != null) dist_flag = .{ .WANT_DISTINCT = true, .AGG_DISTINCT = true };
             }
-
-            // The sorter of the GROUP BY (made a no-op if not needed).
-            const sorting_idx = p.newCursor();
-            agg.sorting_idx = sorting_idx;
-            const key_info = keyInfoFromExprList(p, gb, 0, agg.cols.items.len);
-            const addr_sorting_idx = aux.emit4(v, .SorterOpen, .{ sorting_idx, agg.n_sorting_column }, if (key_info) |k| .{ .keyinfo = k } else .notused);
-
-            // Flags: a row of the group was seen; the LIMIT was reached.
-            const use_flag = p.newReg();
-            const abort_flag = p.newReg();
-            // The subroutines outputting a group and resetting the
-            // accumulators, with their return addresses.
-            const reg_output_row = p.newReg();
-            const output_row = aux.newLabel(p);
-            const reg_reset = p.newReg();
-            const reset = aux.newLabel(p);
-            // The GROUP BY terms of the previous row and of this one.
-            const n_gb: i32 = @intCast(gb.len());
-            const a_mem = p.newRegs(n_gb);
-            const b_mem = p.newRegs(n_gb);
-            _ = aux.emit(v, .Integer, .{ 0, abort_flag });
-            _ = aux.emit(v, .Null, .{ 0, a_mem, a_mem.at(n_gb - 1) });
-            ec.nullRegisterRange(p, a_mem, n_gb);
-
-            // The rows in GROUP BY order: sorted by the sorter unless the
-            // loop delivers them so.
-            _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
-            const w = where_mod.whereBegin(p, tab_list, where, gb, distinct_list, s, dist_flag.with(.{
-                .DISTINCTBY = distinct.mode == .as_group_by,
-                .GROUPBY = distinct.mode != .as_group_by,
-                .SORTBYGROUP = order_by_grp,
-            }), .none) orelse return error.ParseFailed;
-            if (p.idx_epr != null) optimizeAggregateUseOfIndexedExpr(s, agg, &nc);
             assignAggregateRegisters(p, agg);
-            const e_dist = where_mod.isDistinct(w);
-            var group_by_sort = false;
-            // With the sorter: the pseudo-table cursor reading a sorted
-            // row, and the register of that row.
-            var sort_ptab: Cursor = undefined;
-            var sort_out: Reg = undefined;
-            if (where_mod.isOrdered(w) == n_gb) {
-                group_by_sort = false;
-            } else {
-                const addr_exp = aux.explain(p, false, "USE TEMP B-TREE FOR {s}", .{if (distinct.mode != .none and !s.sel_flags.Distinct) "DISTINCT" else "GROUP BY"});
-                group_by_sort = true;
-                var n_col: i32 = n_gb;
-                var j: i32 = n_gb;
-                for (agg.cols.items) |c| {
-                    if (c.i_sorter_column >= j) {
-                        n_col += 1;
-                        j += 1;
-                    }
-                }
-                {
-                    const temps = p.tempScope();
-                    defer temps.end(p);
-                    const key = p.tempRange(n_col);
-                    _ = ec.codeExprList(p, gb, key, .none, 0);
-                    j = n_gb;
-                    agg.direct_mode = true;
-                    for (agg.cols.items) |c| {
-                        if (c.i_sorter_column >= j) {
-                            ec.exprCode(p, c.c_expr, key.at(j));
-                            j += 1;
-                        }
-                    }
-                    agg.direct_mode = false;
-                    const record = p.temp();
-                    aux.scanStatusCounters(v, addr_exp, null, aux.here(v));
-                    _ = aux.emit(v, .MakeRecord, .{ key, n_col, record });
-                    _ = aux.emit(v, .SorterInsert, .{ sorting_idx, record });
-                    aux.scanStatusRange(v, addr_exp, .{ .span = .{ .start = aux.here(v).plus(-2) } });
-                }
-                where_mod.whereEnd(w);
-                sort_ptab = p.newCursor();
-                agg.sorting_idx_ptab = sort_ptab;
-                sort_out = p.newReg();
-                aux.scanStatusCounters(v, addr_exp, aux.here(v), null);
-                _ = aux.emit(v, .OpenPseudo, .{ sort_ptab, sort_out, n_col });
-                _ = aux.emit(v, .SorterSort, .{ sorting_idx, addr_end });
-                agg.use_sorting_idx = true;
-                aux.scanStatusRange(v, addr_exp, .{ .cursor = sort_ptab });
-                aux.scanStatusRange(v, addr_exp, .{ .cursor = sorting_idx });
-            }
-
-            // The indexed subexpressions tagged by
-            // optimizeAggregateUseOfIndexedExpr() are read from the index.
-            if (p.idx_epr != null) aggregateConvertIndexedExprRefToColumn(agg);
-
-            // Rows already in ORDER BY order need no sorter.
-            if (order_by_grp and !db.optDisabled(int.OPT.GroupByOrder) and (group_by_sort or where_mod.isSorted(w))) {
-                sort.order_by = null;
-                _ = aux.changeToNoop(v, sort.sorter.?.open);
-            }
-
-            // The current GROUP BY terms go to b0, b1, ...; compare with the
-            // previous row's in a0, a1, ...
-            const addr_top_of_loop = aux.here(v);
-            if (group_by_sort) _ = aux.emit(v, .SorterData, .{ sorting_idx, sort_out, sort_ptab });
-            for (gb.slice(), 0..) |item, jj| {
-                const j: i32 = @intCast(jj);
-                const order_by_col = item.u.x.order_by_col;
-                if (group_by_sort) {
-                    _ = aux.emit(v, .Column, .{ sort_ptab, j, b_mem.at(j) });
-                } else {
-                    agg.direct_mode = true;
-                    ec.exprCode(p, item.expr, b_mem.at(j));
-                }
-                if (order_by_col != 0) {
-                    var x = s.e_list.?.at(order_by_col - 1).expr.?;
-                    var base = expr_mod.skipCollateAndLikely(x);
-                    while (base != null and base.?.op == TK.IF_NULL_ROW) {
-                        x = base.?.left.?;
-                        base = expr_mod.skipCollateAndLikely(x);
-                    }
-                    if (base) |b| if (b.op != TK.AGG_COLUMN and b.op != TK.REGISTER) {
-                        expr_mod.toRegister(x, a_mem.at(j));
-                    };
-                }
-            }
-            _ = aux.emit4(v, .Compare, .{ a_mem, b_mem, n_gb }, if (key_info) |k| .{ .keyinfo = k } else .notused);
-            const addr1 = aux.here(v);
-            // P1 and P3 of OP_Jump are addresses too.
-            _ = aux.emit(v, .Jump, .{ addr1.plus(1), 0, addr1.plus(1) });
-
-            // A new group: output the previous one and reset.
-            _ = aux.emit(v, .Gosub, .{ reg_output_row, output_row });
-            ec.codeMove(p, b_mem, a_mem, n_gb);
-            _ = aux.emit(v, .IfPos, .{ abort_flag, addr_end });
-            _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
-
-            // Update the accumulators with the current row.
-            aux.landHere(v, addr1);
-            updateAccumulator(p, use_flag, agg, e_dist);
-            _ = aux.emit(v, .Integer, .{ 1, use_flag });
-
-            // The end of the loop.
-            if (group_by_sort) {
-                _ = aux.emit(v, .SorterNext, .{ sorting_idx, addr_top_of_loop });
-            } else {
-                where_mod.whereEnd(w);
-                _ = aux.changeToNoop(v, addr_sorting_idx);
-            }
-
-            // Output the last group.
-            _ = aux.emit(v, .Gosub, .{ reg_output_row, output_row });
-            _ = aux.emit(v, .Goto, .{ 0, addr_end });
-
-            // The subroutine outputting a group (a no-op if empty; it sets
-            // the abort flag at the LIMIT).
-            const addr_set_abort = aux.here(v);
-            _ = aux.emit(v, .Integer, .{ 1, abort_flag });
-            _ = aux.emit(v, .Return, .{reg_output_row});
-            aux.place(v, output_row);
-            const addr_output_row = aux.here(v);
-            _ = aux.emit(v, .IfPos, .{ use_flag, addr_output_row.plus(2) });
-            _ = aux.emit(v, .Return, .{reg_output_row});
-            finalizeAggFunctions(p, agg);
-            ec.exprIfFalse(p, having, addr_output_row.plus(1), true);
-            selectInnerLoop(p, s, null, &sort, &distinct, dest, addr_output_row.plus(1), addr_set_abort);
-            _ = aux.emit(v, .Return, .{reg_output_row});
-
-            // The subroutine resetting the accumulators.
-            aux.place(v, reset);
             resetAccumulator(p, agg);
-            _ = aux.emit(v, .Integer, .{ 0, use_flag });
-            _ = aux.emit(v, .Return, .{reg_reset});
 
-            if (!dist_flag.isEmpty() and e_dist != int.WHERE_DISTINCT.NOOP) {
+            const w = where_mod.whereBegin(p, g.tab_list, g.where, min_max_order_by, distinct_list, s, min_max_flag.with(dist_flag), .none) orelse return error.ParseFailed;
+            const e_dist = where_mod.isDistinct(w);
+            updateAccumulator(p, reg_acc, agg, e_dist);
+            if (e_dist != int.WHERE_DISTINCT.NOOP and agg.funcs.items.len > 0) {
                 const f = &agg.funcs.items[0];
                 fixDistinctOpenEph(p, f.distinct, f.i_dist_addr);
             }
-        } else {
-            // Aggregates without GROUP BY.
-            if (isSimpleCount(s, agg)) |t| {
-                // "SELECT count(*) FROM <tbl>": OP_Count on the table or
-                // its smallest index.
-                const i_db: usize = @intCast(prepare.schemaToIndex(db, t.schema));
-                const csr = p.newCursor();
-                var key_info: ?*KeyInfo = null;
-                var best: ?*Index = null;
-                var i_root = t.tnum;
-                build.codeVerifySchema(p, i_db);
-                build.tableLock(p, i_db, t.tnum, false, t.name);
-                if (!t.hasRowid()) best = build.primaryKeyIndex(t);
-                if (!s.src.?.at(0).fg.not_indexed) {
-                    var idx = t.index;
-                    while (idx) |ix| : (idx = ix.next) {
-                        if (!ix.unordered and ix.sz_idx_row < t.sz_tab_row and ix.part_idx_where == null and
-                            (best == null or ix.sz_idx_row < best.?.sz_idx_row))
-                        {
-                            best = ix;
-                        }
-                    }
-                }
-                if (best) |b| {
-                    i_root = b.tnum;
-                    key_info = build.keyInfoOfIndex(p, b);
-                }
-                _ = aux.emitInt(v, .OpenRead, .{ csr, i_root, i_db }, 1);
-                if (key_info) |k| aux.changeP4(v, null, .{ .keyinfo = k });
-                assignAggregateRegisters(p, agg);
-                _ = aux.emit(v, .Count, .{ csr, agg.funcReg(0) });
-                _ = aux.emit(v, .Close, .{csr});
-                explainSimpleCount(p, t, best);
-            } else {
-                // The general case.
-                var reg_acc: Reg = .none;
-                var distinct_list: ?*ExprList = null;
-                var dist_flag: WHERE = .{};
-                // regAcc is 0 for the first row and 1 after, so that the
-                // accumulators are set once (unless min() or max() set them).
-                if (agg.n_accumulator != 0) {
-                    const has_minmax = for (agg.funcs.items) |f| {
-                        if (f.f_expr.flags.WinFunc) continue;
-                        if (f.func.?.func_flags.NEEDCOLL) break true;
-                    } else false;
-                    if (!has_minmax) {
-                        reg_acc = p.newReg();
-                        _ = aux.emit(v, .Integer, .{ 0, reg_acc });
-                    }
-                } else if (agg.funcs.items.len == 1 and agg.funcs.items[0].distinct != .none) {
-                    distinct_list = agg.funcs.items[0].f_expr.x.list;
-                    if (distinct_list != null) dist_flag = .{ .WANT_DISTINCT = true, .AGG_DISTINCT = true };
-                }
-                assignAggregateRegisters(p, agg);
-                resetAccumulator(p, agg);
-
-                const w = where_mod.whereBegin(p, tab_list, where, min_max_order_by, distinct_list, s, min_max_flag.with(dist_flag), .none) orelse return error.ParseFailed;
-                const e_dist = where_mod.isDistinct(w);
-                updateAccumulator(p, reg_acc, agg, e_dist);
-                if (e_dist != int.WHERE_DISTINCT.NOOP and agg.funcs.items.len > 0) {
-                    const f = &agg.funcs.items[0];
-                    fixDistinctOpenEph(p, f.distinct, f.i_dist_addr);
-                }
-                if (!reg_acc.isNone()) _ = aux.emit(v, .Integer, .{ 1, reg_acc });
-                if (!min_max_flag.isEmpty()) where_mod.minMaxOptEarlyOut(v, w);
-                where_mod.whereEnd(w);
-                finalizeAggFunctions(p, agg);
-            }
-
-            sort.order_by = null;
-            ec.exprIfFalse(p, having, addr_end, true);
-            selectInnerLoop(p, s, null, null, null, dest, addr_end, addr_end);
+            if (!reg_acc.isNone()) _ = aux.emit(v, .Integer, .{ 1, reg_acc });
+            if (!min_max_flag.isEmpty()) where_mod.minMaxOptEarlyOut(v, w);
+            where_mod.whereEnd(w);
+            finalizeAggFunctions(p, agg);
         }
-        aux.place(v, addr_end);
+
+        g.sort.order_by = null;
+        ec.exprIfFalse(p, g.having, addr_end, true);
+        selectInnerLoop(p, s, null, null, null, g.dest, addr_end, addr_end);
     }
 
-    if (distinct.e_tnct_type == int.WHERE_DISTINCT.UNORDERED) explainTempTable(p, "DISTINCT");
-
-    // Sort the results.
-    if (sort.order_by != null) generateSortTail(p, s, &sort, @intCast(e_list.len()), dest);
-
-    aux.place(v, end);
-    if (p.n_err > 0) return error.ParseFailed;
-}
+    /// "SELECT count(*) FROM <tbl>": OP_Count on the table or its smallest
+    /// index.
+    fn codeSimpleCount(g: *SelectGen, t: *Table, agg: *AggInfo) void {
+        const p = g.p;
+        const v = g.v;
+        const db = p.db;
+        const i_db: usize = @intCast(prepare.schemaToIndex(db, t.schema));
+        const csr = p.newCursor();
+        var key_info: ?*KeyInfo = null;
+        var best: ?*Index = null;
+        var i_root = t.tnum;
+        build.codeVerifySchema(p, i_db);
+        build.tableLock(p, i_db, t.tnum, false, t.name);
+        if (!t.hasRowid()) best = build.primaryKeyIndex(t);
+        if (!g.tab_list.at(0).fg.not_indexed) {
+            var idx = t.index;
+            while (idx) |ix| : (idx = ix.next) {
+                if (!ix.unordered and ix.sz_idx_row < t.sz_tab_row and ix.part_idx_where == null and
+                    (best == null or ix.sz_idx_row < best.?.sz_idx_row))
+                {
+                    best = ix;
+                }
+            }
+        }
+        if (best) |b| {
+            i_root = b.tnum;
+            key_info = build.keyInfoOfIndex(p, b);
+        }
+        _ = aux.emitInt(v, .OpenRead, .{ csr, i_root, i_db }, 1);
+        if (key_info) |k| aux.changeP4(v, null, .{ .keyinfo = k });
+        assignAggregateRegisters(p, agg);
+        _ = aux.emit(v, .Count, .{ csr, agg.funcReg(0) });
+        _ = aux.emit(v, .Close, .{csr});
+        explainSimpleCount(p, t, best);
+    }
+};
 
 /// A min() or max() aggregate that the loop finds with an ORDER BY.
 const MinMax = struct {

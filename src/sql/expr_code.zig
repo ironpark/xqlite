@@ -51,23 +51,44 @@ pub const ECEL_FACTOR: u8 = 0x02;
 pub const ECEL_REF: u8 = 0x04;
 pub const ECEL_OMITREF: u8 = 0x08;
 
-/// sqlite3FindInIndex() results (IN_INDEX_*), numbered as in C.
-pub const IN_INDEX = enum(u8) {
-    /// Search the rowid of the table.
-    ROWID = 1,
-    /// Search an ephemeral b-tree.
-    EPH = 2,
-    /// An existing index, ascending or descending.
-    INDEX_ASC = 3,
-    INDEX_DESC = 4,
-    /// No table: compare with each value of the list.
-    NOOP = 5,
+/// The b-tree findInIndex() found or built for the right side of IN.
+pub const InIndex = union(enum) {
+    /// The table itself, searched by rowid: "x IN (SELECT rowid FROM t)".
+    rowid: Cursor,
+    /// An existing index whose columns hold the right side.
+    index: struct {
+        cur: Cursor,
+        /// The first column of the index is descending.
+        desc: bool,
+        /// With `rhs_null` asked for and the right side able to hold a
+        /// NULL: NULL if the first column has one, else non-NULL (set
+        /// only for a single column). Otherwise none.
+        rhs_null: Reg,
+    },
+    /// An ephemeral table filled with the right side (codeRhsOfIN()).
+    eph: struct {
+        cur: Cursor,
+        /// As for `index`; none with `loop`.
+        rhs_null: Reg,
+    },
+    /// No b-tree: compare with each value of the list. Only with
+    /// `noop_ok`.
+    noop,
 };
 
-/// sqlite3FindInIndex() flags (IN_INDEX_*).
-pub const IN_INDEX_NOOP_OK: u32 = 0x0001;
-pub const IN_INDEX_MEMBERSHIP: u32 = 0x0002;
-pub const IN_INDEX_LOOP: u32 = 0x0004;
+/// What the caller of findInIndex() does with the b-tree.
+pub const InIndexFlags = struct {
+    /// A list may be compared value by value instead (InIndex.noop).
+    noop_ok: bool = false,
+    /// Only membership is tested, so the ephemeral table may get a Bloom
+    /// filter.
+    membership: bool = false,
+    /// The caller loops over the values: an index must give each once, and
+    /// the subquery of an ephemeral table is planned with no outer loop.
+    loop: bool = false,
+    /// Return a register telling whether the right side holds a NULL.
+    rhs_null: bool = false,
+};
 
 /// ConstFactorOk(): constants may be moved to the initialization code.
 fn constFactorOk(p: *const Parse) bool {
@@ -277,134 +298,131 @@ fn inRhsIsConstant(p: *Parse, in: *Expr) bool {
 }
 
 /// Port of sqlite3FindInIndex(): find or build a b-tree for the right side
-/// of IN: the table itself (IN_INDEX.ROWID), an index, or an ephemeral
-/// table (IN_INDEX.EPH); IN_INDEX.NOOP means compare against each value.
-/// The cursor goes to `tab` (null for IN_INDEX.NOOP), and with
-/// `rhs_has_null` a register that is set if the right side may hold a
-/// NULL.
-pub fn findInIndex(p: *Parse, x: *Expr, in_flags: u32, rhs_has_null_arg: ?*Reg, ai_map: ?[]i32, tab: *?Cursor) IN_INDEX {
-    var rhs_has_null = rhs_has_null_arg;
-    // Null until chosen (0 in C).
-    var e_type: ?IN_INDEX = null;
-    const must_be_unique = in_flags & IN_INDEX_LOOP != 0;
-    // The cursor of the b-tree; none if there is no b-tree (IN_INDEX.NOOP).
-    var tab_cur: ?Cursor = p.newCursor();
+/// of IN, in that order: the table or an index of it, no b-tree (with
+/// `flags.noop_ok`), or an ephemeral table. `ai_map`, if given, gets for
+/// each column of the left side the column of the b-tree holding it.
+pub fn findInIndex(p: *Parse, x: *Expr, flags: InIndexFlags, ai_map: ?[]i32) InIndex {
+    // Allocated even for InIndex.noop, which gives it back.
+    const cur = p.newCursor();
     const v = build.getVdbe(p).?;
 
     // NULLs are impossible if no result column can be NULL.
-    if (rhs_has_null != null and x.useXSelect()) {
+    const rhs_null = flags.rhs_null and if (x.useXSelect()) blk: {
         for (x.x.select.?.e_list.?.slice()) |item| {
-            if (expr_mod.canBeNull(item.expr.?)) break;
-        } else rhs_has_null = null;
-    }
-
-    // An existing table or index may serve.
-    if (p.n_err == 0) if (isCandidateForInOpt(x)) |s| {
-        const db = p.db;
-        const e_list = s.e_list.?;
-        const n_expr = e_list.len();
-        const t = s.src.?.at(0).s_tab.?;
-        const i_db: usize = @intCast(@import("prepare.zig").schemaToIndex(db, t.schema));
-        build.codeVerifySchema(p, i_db);
-        build.tableLock(p, i_db, t.tnum, false, t.name);
-        if (n_expr == 1 and e_list.at(0).expr.?.i_column < 0) {
-            // "x IN (SELECT rowid FROM table)".
-            const addr = aux.emit(v, .Once, .{});
-            @import("insert.zig").openTable(p, tab_cur.?, i_db, t, OP.OpenRead);
-            e_type = .ROWID;
-            _ = aux.explain(p, false, "USING ROWID SEARCH ON TABLE {s} FOR IN-OPERATOR", .{t.name});
-            aux.landHere(v, addr);
-        } else {
-            // The comparison affinity must match each column's.
-            var affinity_ok = true;
-            for (0..n_expr) |i| {
-                if (!affinity_ok) break;
-                const lhs = expr_mod.vectorFieldSubexpr(x.left.?, i);
-                const i_col = e_list.at(i).expr.?.i_column;
-                const idxaff = expr_mod.tableColumnAffinity(t, i_col);
-                const cmpaff = expr_mod.compareAffinity(lhs, idxaff);
-                switch (cmpaff) {
-                    Aff.blob, Aff.text => {},
-                    else => affinity_ok = expr_mod.isNumericAffinity(idxaff),
-                }
-            }
-            if (affinity_ok) {
-                var idx_opt = t.index;
-                while (idx_opt) |idx| : (idx_opt = idx.next) {
-                    if (e_type != null) break;
-                    if (idx.n_column < n_expr) continue;
-                    if (idx.part_idx_where != null) continue;
-                    if (idx.n_column >= int.bms - 1) continue;
-                    if (must_be_unique) {
-                        if (idx.n_key_col > n_expr or (idx.n_column > n_expr and !idx.isUnique())) continue;
-                    }
-                    var col_used: int.Bitmask = 0;
-                    var i: usize = 0;
-                    while (i < n_expr) : (i += 1) {
-                        const lhs = expr_mod.vectorFieldSubexpr(x.left.?, i);
-                        const rhs = e_list.at(i).expr.?;
-                        const req = expr_mod.binaryCompareCollSeq(p, lhs, rhs);
-                        var j: usize = 0;
-                        while (j < n_expr) : (j += 1) {
-                            if (idx.ai_column[j] != rhs.i_column) continue;
-                            if (req) |r| if (!ctype.eqlNoCase(r.name, idx.coll[j])) continue;
-                            break;
-                        }
-                        if (j == n_expr) break;
-                        const m_col = @as(int.Bitmask, 1) << @intCast(j);
-                        if (m_col & col_used != 0) break;
-                        col_used |= m_col;
-                        if (ai_map) |m| m[i] = @intCast(j);
-                    }
-                    if (col_used == (@as(int.Bitmask, 1) << @intCast(n_expr)) - 1) {
-                        const addr = aux.emit(v, .Once, .{});
-                        _ = aux.explain(p, false, "USING INDEX {s} FOR IN-OPERATOR", .{idx.name});
-                        _ = aux.emit(v, .OpenRead, .{ tab_cur.?, idx.tnum, i_db });
-                        aux.setP4KeyInfo(p, idx);
-                        e_type = if (idx.sort_order[0] == int.SortOrder.desc) .INDEX_DESC else .INDEX_ASC;
-                        if (rhs_has_null) |r| {
-                            r.* = p.newReg();
-                            if (n_expr == 1) setHasNullFlag(v, tab_cur.?, r.*, idx.sort_order[0] != int.SortOrder.asc);
-                        }
-                        aux.landHere(v, addr);
-                    }
-                }
-            }
+            if (expr_mod.canBeNull(item.expr.?)) break :blk true;
         }
+        break :blk false;
+    } else true;
+
+    if (p.n_err == 0) if (isCandidateForInOpt(x)) |s| {
+        if (existingInIndex(p, x, s, cur, flags.loop, rhs_null, ai_map)) |found| return found;
     };
 
     // A short or non-constant list is not worth a b-tree.
-    if (e_type == null and in_flags & IN_INDEX_NOOP_OK != 0 and x.useXList() and
+    if (flags.noop_ok and x.useXList() and
         (!inRhsIsConstant(p, x) or x.x.list.?.len() <= 2))
     {
         p.n_tab -= 1;
-        tab_cur = null;
-        e_type = .NOOP;
+        identityInMap(x, ai_map);
+        return .noop;
     }
 
-    if (e_type == null) {
-        // Build an ephemeral table.
-        const saved_n_query_loop = p.n_query_loop;
-        var r_may_have_null: Reg = .none;
-        var bloom_ok = in_flags & IN_INDEX_MEMBERSHIP != 0;
-        e_type = .EPH;
-        if (in_flags & IN_INDEX_LOOP != 0) {
-            p.n_query_loop = 0;
-        } else if (rhs_has_null) |r| {
-            r_may_have_null = p.newReg();
-            r.* = r_may_have_null;
+    // Build an ephemeral table.
+    const saved_n_query_loop = p.n_query_loop;
+    var r_may_have_null: Reg = .none;
+    if (flags.loop) {
+        p.n_query_loop = 0;
+    } else if (rhs_null) {
+        r_may_have_null = p.newReg();
+    }
+    const bloom_ok = flags.membership or (x.useXSelect() and x.x.select.?.sel_flags.ClonedRhsIn);
+    codeRhsOfIN(p, x, cur, bloom_ok);
+    if (!r_may_have_null.isNone()) setHasNullFlag(v, cur, r_may_have_null, false);
+    p.n_query_loop = saved_n_query_loop;
+    identityInMap(x, ai_map);
+    return .{ .eph = .{ .cur = cur, .rhs_null = r_may_have_null } };
+}
+
+/// The table of subquery `s` (isCandidateForInOpt()) or one of its indexes
+/// opened on `cur` for the right side of IN `x`, or null if none serves.
+/// With `unique`, an index must hold each value once.
+fn existingInIndex(p: *Parse, x: *Expr, s: *Select, cur: Cursor, unique: bool, rhs_null: bool, ai_map: ?[]i32) ?InIndex {
+    const v = build.getVdbe(p).?;
+    const e_list = s.e_list.?;
+    const n_expr = e_list.len();
+    const t = s.src.?.at(0).s_tab.?;
+    const i_db: usize = @intCast(@import("prepare.zig").schemaToIndex(p.db, t.schema));
+    build.codeVerifySchema(p, i_db);
+    build.tableLock(p, i_db, t.tnum, false, t.name);
+
+    if (n_expr == 1 and e_list.at(0).expr.?.i_column < 0) {
+        // "x IN (SELECT rowid FROM table)".
+        const addr = aux.emit(v, .Once, .{});
+        @import("insert.zig").openTable(p, cur, i_db, t, OP.OpenRead);
+        _ = aux.explain(p, false, "USING ROWID SEARCH ON TABLE {s} FOR IN-OPERATOR", .{t.name});
+        aux.landHere(v, addr);
+        identityInMap(x, ai_map);
+        return .{ .rowid = cur };
+    }
+
+    // The comparison affinity must match each column's.
+    for (0..n_expr) |i| {
+        const lhs = expr_mod.vectorFieldSubexpr(x.left.?, i);
+        const idxaff = expr_mod.tableColumnAffinity(t, e_list.at(i).expr.?.i_column);
+        switch (expr_mod.compareAffinity(lhs, idxaff)) {
+            Aff.blob, Aff.text => {},
+            else => if (!expr_mod.isNumericAffinity(idxaff)) return null,
         }
-        if (!bloom_ok and x.useXSelect() and x.x.select.?.sel_flags.ClonedRhsIn) bloom_ok = true;
-        codeRhsOfIN(p, x, tab_cur.?, bloom_ok);
-        if (!r_may_have_null.isNone()) setHasNullFlag(v, tab_cur.?, r_may_have_null, false);
-        p.n_query_loop = saved_n_query_loop;
     }
 
-    if (ai_map) |m| if (e_type.? != .INDEX_ASC and e_type.? != .INDEX_DESC) {
-        for (m[0..expr_mod.vectorSize(x.left.?)], 0..) |*a, i| a.* = @intCast(i);
-    };
-    tab.* = tab_cur;
-    return e_type.?;
+    var idx_opt = t.index;
+    while (idx_opt) |idx| : (idx_opt = idx.next) {
+        if (idx.n_column < n_expr) continue;
+        if (idx.part_idx_where != null) continue;
+        if (idx.n_column >= int.bms - 1) continue;
+        if (unique) {
+            if (idx.n_key_col > n_expr or (idx.n_column > n_expr and !idx.isUnique())) continue;
+        }
+        // Each column of the right side must be one of the first n_expr
+        // columns of the index, with the collation of the comparison.
+        var col_used: int.Bitmask = 0;
+        for (0..n_expr) |i| {
+            const lhs = expr_mod.vectorFieldSubexpr(x.left.?, i);
+            const rhs = e_list.at(i).expr.?;
+            const req = expr_mod.binaryCompareCollSeq(p, lhs, rhs);
+            const j = for (0..n_expr) |j| {
+                if (idx.ai_column[j] != rhs.i_column) continue;
+                if (req) |r| if (!ctype.eqlNoCase(r.name, idx.coll[j])) continue;
+                break j;
+            } else break;
+            const m_col = @as(int.Bitmask, 1) << @intCast(j);
+            if (m_col & col_used != 0) break;
+            col_used |= m_col;
+            if (ai_map) |m| m[i] = @intCast(j);
+        }
+        if (col_used != (@as(int.Bitmask, 1) << @intCast(n_expr)) - 1) continue;
+
+        const addr = aux.emit(v, .Once, .{});
+        _ = aux.explain(p, false, "USING INDEX {s} FOR IN-OPERATOR", .{idx.name});
+        _ = aux.emit(v, .OpenRead, .{ cur, idx.tnum, i_db });
+        aux.setP4KeyInfo(p, idx);
+        const desc = idx.sort_order[0] == int.SortOrder.desc;
+        var r_rhs_null: Reg = .none;
+        if (rhs_null) {
+            r_rhs_null = p.newReg();
+            if (n_expr == 1) setHasNullFlag(v, cur, r_rhs_null, idx.sort_order[0] != int.SortOrder.asc);
+        }
+        aux.landHere(v, addr);
+        return .{ .index = .{ .cur = cur, .desc = desc, .rhs_null = r_rhs_null } };
+    }
+    return null;
+}
+
+/// Map each column of the left side of IN `x` to the same column of the
+/// b-tree in `ai_map`, if given.
+fn identityInMap(x: *const Expr, ai_map: ?[]i32) void {
+    const m = ai_map orelse return;
+    for (m[0..expr_mod.vectorSize(x.left.?)], 0..) |*a, i| a.* = @intCast(i);
 }
 
 /// Port of exprINAffinity(): the comparison affinity of each column of an
@@ -669,7 +687,6 @@ inline fn codeIN(p: *Parse, e: *Expr, dest_if_false: anytype, dest_if_null: anyt
 fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void {
     // A NULL result goes where FALSE does: NULLs need not be told apart.
     const null_is_false = dest_if_false == dest_if_null;
-    var r_rhs_has_null: Reg = .none;
     const ok_const_factor = p.ok_const_factor;
     const left = e.left.?;
     if (expr_mod.checkIN(p, e)) return;
@@ -678,15 +695,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
     const ai_map = p.arena.alloc(i32, n_vector) catch return oom(p);
     @memset(ai_map, 0);
     const v = vdbe(p);
-    var tab_opt: ?Cursor = null;
-    const e_type = findInIndex(
-        p,
-        e,
-        IN_INDEX_MEMBERSHIP | IN_INDEX_NOOP_OK,
-        if (null_is_false) null else &r_rhs_has_null,
-        ai_map,
-        &tab_opt,
-    );
+    const in_index = findInIndex(p, e, .{ .membership = true, .noop_ok = true, .rhs_null = !null_is_false }, ai_map);
 
     // The left side, in registers. It is not factored out, as
     // OP_Affinity may be applied to it below. A register coded for it is
@@ -695,12 +704,15 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
     var r_lhs = exprCodeVectorKept(p, left);
     p.ok_const_factor = ok_const_factor;
 
-    // Without a b-tree, compare with each value in turn.
-    if (e_type == .NOOP) return codeINList(p, e, r_lhs, zaff[0], dest_if_false, dest_if_null);
-    // findInIndex() gives a cursor for every IN_INDEX but NOOP.
-    const tab_cur = tab_opt.?;
+    const tab_cur: Cursor, const r_rhs_has_null: Reg = switch (in_index) {
+        // Without a b-tree, compare with each value in turn.
+        .noop => return codeINList(p, e, r_lhs, zaff[0], dest_if_false, dest_if_null),
+        .rowid => |cur| .{ cur, .none },
+        .index => |ix| .{ ix.cur, ix.rhs_null },
+        .eph => |eph| .{ eph.cur, eph.rhs_null },
+    };
 
-    if (e_type != .ROWID) {
+    if (in_index != .rowid) {
         // Apply affinity, then reorder the left side to the index's
         // column order.
         if (n_vector == 1) {
@@ -743,7 +755,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
 
     // Step 3: search the right side.
     var addr_truth_op: Addr = undefined;
-    if (e_type == .ROWID) {
+    if (in_index == .rowid) {
         // Steps 3 and 4 together: a rowid is never NULL.
         _ = aux.emit(v, .SeekRowid, .{ tab_cur, dest_if_false, r_lhs });
         addr_truth_op = aux.emit(v, .Goto, .{});
@@ -772,7 +784,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
 
     // Step 6: compare with each row; any NULL comparison means NULL.
     if (dest_step6) |step6| aux.place(v, step6);
-    const addr_top = if (e_type == .INDEX_DESC)
+    const addr_top = if (in_index == .index and in_index.index.desc)
         aux.emit(v, .Last, .{ tab_cur, dest_if_false })
     else
         aux.emit(v, .Rewind, .{ tab_cur, dest_if_false });
@@ -801,7 +813,7 @@ fn codeINJump(p: *Parse, e: *Expr, dest_if_false: Jump, dest_if_null: Jump) void
     aux.landHere(v, addr_truth_op);
 }
 
-/// The IN_INDEX.NOOP part of codeIN(): compare the left side, in `r_lhs`,
+/// The InIndex.noop part of codeIN(): compare the left side, in `r_lhs`,
 /// with each value of the list in turn, with affinity `aff`.
 fn codeINList(p: *Parse, e: *Expr, r_lhs: Reg, aff: u8, dest_if_false: Jump, dest_if_null: Jump) void {
     const v = vdbe(p);

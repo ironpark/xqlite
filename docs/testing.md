@@ -313,7 +313,7 @@ zig-out/bin/xqt planner --vs-sqlite -k code,eqp          # 예전처럼 sqlite3�
 zig-out/bin/xqt planner --record                         # 기록 갱신
 ```
 
-`-k res,eqp,code`로 비교할 것을 고르고, `--known`은 [알려진 차이](#known-failureslist)를 받습니다. 케이스 파일 형식, 케이스 모음(`vtab.txt`, `json.txt`, `window.txt`, `wal.txt`, `pager.txt`, `utf16.txt`, `math.txt`, `attach.txt`, `vacuum.txt` ...), 무작위 케이스 생성기, `SQOPT`·`XQ_WHERETRACE` 같은 옵션은 [tools/planner/README.md](../tools/planner/README.md)에 있습니다.
+`-k res,eqp,code`로 비교할 것을 고르고, `--known`은 [알려진 차이](#known-failureslist)를 받습니다. 케이스 파일 형식, 케이스 모음(`vtab.txt`, `json.txt`, `window.txt`, `wal.txt`, `pager.txt`, `utf16.txt`, `math.txt`, `attach.txt`, `vacuum.txt`, `range.txt` ...), 무작위 케이스 생성기, `SQOPT`·`XQ_WHERETRACE` 같은 옵션은 [tools/planner/README.md](../tools/planner/README.md)에 있습니다.
 
 ## sqllogictest
 

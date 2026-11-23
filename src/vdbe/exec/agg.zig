@@ -66,26 +66,19 @@ fn resultToEnc(e: *Exec, out: *Mem) error{OutOfMemory}!void {
     try mem.changeEncoding(out, e.encoding);
 }
 
-/// The first run of an OP_AggStep or OP_AggInverse: make the context of
-/// the calls and become OP_AggStep1.
+/// The first run of an OP_AggStep or OP_AggInverse: complete the context
+/// of the calls, which the code generator made (aux.addAggStep(); C makes
+/// it here from a P4_FUNCDEF), and become OP_AggStep1.
 fn aggStepInit(e: *Exec, op: *Op) error{OutOfMemory}!void {
     const v = e.v;
-    const n: usize = op.p5;
-    const a = v.alloc();
-    const ctx = try a.create(vi.Context);
-    const out = try a.create(Mem);
-    const argv = try a.alloc(*Mem, n);
+    const ctx = op.p4As(.funcctx);
+    const out = try v.alloc().create(Mem);
     out.* = .{ .db = e.db, .flags = .{ .Null = true } };
-    ctx.* = .{
-        .out = out,
-        .func = op.p4As(.funcdef),
-        .mem = null,
-        .vdbe = v,
-        .i_op = @intCast(e.pc),
-        .enc = e.encoding,
-        .argv = argv,
-    };
-    op.setP4(.{ .funcctx = ctx });
+    ctx.out = out;
+    ctx.mem = null;
+    ctx.vdbe = v;
+    ctx.i_op = @intCast(e.pc);
+    ctx.enc = e.encoding;
     op.opcode = OP.AggStep1;
 }
 
@@ -115,9 +108,14 @@ pub fn opAggStep(e: *Exec, op: *OpFor(.AggInverse), comptime opc: OP) Error!Flow
         }
         ctx.err_state = null;
         if (ctx.skip_flag) {
-            // The register of the OP_CollSeq before.
-            const i = e.opAt(.CollSeq, e.pc - 1).p1;
-            if (i != .none) mem.setInt64(e.reg(i), 1);
+            // The register of the OP_CollSeq before, which only a step
+            // that may skip the accumulator load has (min() and max()
+            // with bare columns; C has one before every step of a
+            // function that needs a collation).
+            if (e.pc > 0 and e.ops[e.pc - 1].opcode == OP.CollSeq) {
+                const i = e.opAt(.CollSeq, e.pc - 1).p1;
+                if (i != .none) mem.setInt64(e.reg(i), 1);
+            }
             ctx.skip_flag = false;
         }
         mem.release(ctx.out);

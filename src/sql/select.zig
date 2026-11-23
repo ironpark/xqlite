@@ -494,12 +494,12 @@ const SortCtx = struct {
 /// sorter later.
 const RowLoadInfo = struct {
     result: Reg,
-    ecel_flags: u8,
+    opts: ec.ExprListOpts,
 };
 
 /// Port of innerLoopLoadRow().
 fn innerLoopLoadRow(p: *Parse, s: *Select, info: RowLoadInfo) void {
-    _ = ec.codeExprList(p, s.e_list.?, info.result, .none, info.ecel_flags);
+    ec.codeExprList(p, s.e_list.?, info.result, info.opts);
 }
 
 /// Port of makeSorterRecord(): the OP_MakeRecord of a sorter entry;
@@ -538,7 +538,10 @@ fn pushOntoSorter(p: *Parse, sort: *SortCtx, s: *Select, data: Reg, orig_data: R
     const limit: Reg = if (!s.i_offset.isNone()) s.i_offset.at(1) else s.i_limit;
     const done = aux.newLabel(p);
     sort.label_done = done;
-    _ = ec.codeExprList(p, sort.order_by.?, base, orig_data, ec.ECEL_DUP | (if (!orig_data.isNone()) ec.ECEL_REF else 0));
+    ec.codeExprList(p, sort.order_by.?, base, .{
+        .deep_copy = true,
+        .order_by_col = if (orig_data.isNone()) .ignore else .{ .copy_from = orig_data },
+    });
     if (b_seq != 0) _ = aux.emit(v, .Sequence, .{ sorter.cursor, base.at(n_expr) });
     if (n_prefix_reg == 0 and n_data > 0) ec.codeMove(p, data, base.at(n_expr + b_seq), n_data);
     if (n_ob_sat > 0) {
@@ -810,12 +813,12 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
             _ = aux.emit(v, .Column, .{ tab, i, result.at(i) });
         }
     } else if (e_dest != SRT.Exists) {
-        var ecel_flags: u8 = if (e_dest == SRT.Mem or e_dest == SRT.Output or e_dest == SRT.Coroutine) ec.ECEL_DUP else 0;
+        var opts: ec.ExprListOpts = .{ .deep_copy = e_dest == SRT.Mem or e_dest == SRT.Output or e_dest == SRT.Coroutine };
         if (sort != null and has_distinct == .NOOP and e_dest != SRT.EphemTab and e_dest != SRT.Table) {
             // Result columns that are also ORDER BY terms are not stored
             // twice in the sorter record.
             const so = sort.?;
-            ecel_flags |= ec.ECEL_OMITREF | ec.ECEL_REF;
+            opts.order_by_col = .omit;
             var i: usize = @intCast(so.n_ob_sat);
             while (i < so.order_by.?.len()) : (i += 1) {
                 const j = so.order_by.?.at(i).u.x.order_by_col;
@@ -828,8 +831,8 @@ fn innerLoop(p: *Parse, s: *Select, src_tab: ?Cursor, sort_arg: ?*SortCtx, disti
                 }
             }
         }
-        const row_load: RowLoadInfo = .{ .result = result, .ecel_flags = ecel_flags };
-        if (!s.i_limit.isNone() and ecel_flags & ec.ECEL_OMITREF != 0 and n_prefix_reg > 0) {
+        const row_load: RowLoadInfo = .{ .result = result, .opts = opts };
+        if (!s.i_limit.isNone() and opts.order_by_col == .omit and n_prefix_reg > 0) {
             sort.?.deferred_row_load = row_load;
             orig = .none;
         } else {
@@ -3377,8 +3380,7 @@ fn finalizeAggFunctions(p: *Parse, agg: *AggInfo) void {
                     _ = aux.emit(v, .SetSubtype, .{ subtype, args.at(j) });
                 }
             }
-            _ = aux.emit5(v, .AggStep, .{ 0, args, agg.funcReg(i) }, @intCast(n_arg));
-            aux.appendP4(v, .{ .funcdef = f.func.? });
+            aux.addAggStep(p, false, args, agg.funcReg(i), n_arg, f.func.?, null);
             _ = aux.emit(v, .Next, .{ ob_tab, top.plus(1) });
             aux.landHere(v, top);
         }
@@ -3387,11 +3389,22 @@ fn finalizeAggFunctions(p: *Parse, agg: *AggInfo) void {
     }
 }
 
+/// Where updateAccumulator() loads the accumulator columns.
+const AccLoad = enum {
+    /// After the steps of every row (or of the rows min() or max() take),
+    /// behind the test of `reg_acc` if that is set.
+    here,
+    /// Not at all: codeGroupBy() loads them on the path of a new group.
+    new_group,
+};
+
 /// Port of updateAccumulator(): code the step of every aggregate for the
 /// current row, and the accumulator columns (only for the first row if
-/// `reg_acc` is set and there is no min() or max()).
-fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: int.WHERE_DISTINCT) void {
+/// `reg_acc` is set and there is no min() or max(); not at all with
+/// `load` .new_group).
+fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: int.WHERE_DISTINCT, load: AccLoad) void {
     const v = p.vdbe.?;
+    std.debug.assert(load == .here or reg_acc.isNone());
     var reg_hit: Reg = .none;
     var addr_hit_test: ?Addr = null;
     if (p.n_err != 0) return;
@@ -3429,10 +3442,10 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
             // The row, and the register of its record.
             reg_agg_sz = layout.width + 1;
             args = p.tempRange(reg_agg_sz);
-            _ = ec.codeExprList(p, ob_list, args, .none, ec.ECEL_DUP);
+            ec.codeExprList(p, ob_list, args, .{ .deep_copy = true });
             if (layout.seq) |seq| _ = aux.emit(v, .Sequence, .{ ob_tab, args.at(seq) });
             reg_distinct = args.at(layout.args);
-            if (f.b_ob_payload) _ = ec.codeExprList(p, list.?, reg_distinct, .none, ec.ECEL_DUP);
+            if (f.b_ob_payload) ec.codeExprList(p, list.?, reg_distinct, .{ .deep_copy = true });
             if (layout.subtypes) |subtypes| {
                 var kk: i32 = 0;
                 while (kk < n_arg) : (kk += 1) {
@@ -3443,7 +3456,7 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
             n_arg = @intCast(l.len());
             args = p.tempRange(n_arg);
             reg_distinct = args;
-            _ = ec.codeExprList(p, l, args, .none, ec.ECEL_DUP);
+            ec.codeExprList(p, l, args, .{ .deep_copy = true });
         }
         if (list) |l| switch (f.distinct) {
             .table => |cur| {
@@ -3458,31 +3471,79 @@ fn updateAccumulator(p: *Parse, reg_acc: Reg, agg: *AggInfo, e_distinct_type: in
             _ = aux.emit(v, .MakeRecord, .{ args, reg_agg_sz - 1, record });
             _ = aux.emitInt(v, .IdxInsert, .{ ob_tab, record, args }, reg_agg_sz - 1);
         } else {
+            var coll: ?*const CollSeq = null;
             if (f.func.?.func_flags.NEEDCOLL) {
                 var c: ?*const CollSeq = null;
                 for (list.?.slice()) |item| {
                     if (c != null) break;
                     c = expr_mod.collSeq(p, item.expr);
                 }
+                coll = c orelse coll_mod.dfltColl(p.db);
                 if (reg_hit.isNone() and agg.n_accumulator != 0) {
                     reg_hit = p.newReg();
                 }
-                _ = aux.emit4(v, .CollSeq, .{reg_hit}, .{ .collseq = c orelse coll_mod.dfltColl(p.db) });
+                // The collation goes with the step (aux.addAggStep()).
+                // OP_CollSeq remains for its P1: it clears the flag that
+                // min() or max() sets to skip the accumulator load.
+                if (!reg_hit.isNone()) _ = aux.emit4(v, .CollSeq, .{reg_hit}, .{ .collseq = coll.? });
             }
-            _ = aux.emit5(v, .AggStep, .{ 0, args, agg.funcReg(i) }, @intCast(n_arg));
-            aux.appendP4(v, .{ .funcdef = f.func.? });
+            aux.addAggStep(p, false, args, agg.funcReg(i), n_arg, f.func.?, coll);
         }
         if (next) |l| aux.place(v, l);
         if (p.n_err != 0) return;
     }
+    if (load == .new_group) {
+        std.debug.assert(reg_hit.isNone() or agg.n_accumulator == 0);
+        agg.direct_mode = false;
+        return;
+    }
     if (reg_hit.isNone() and agg.n_accumulator != 0) reg_hit = reg_acc;
     if (!reg_hit.isNone()) addr_hit_test = aux.emit(v, .If, .{reg_hit});
+    loadAccumulatorColumns(p, agg);
+    agg.direct_mode = false;
+    if (addr_hit_test) |a| aux.jumpHereOrPopInst(v, a);
+}
+
+/// The accumulator columns (the columns that show through to the output)
+/// from the current row, in direct mode.
+fn loadAccumulatorColumns(p: *Parse, agg: *AggInfo) void {
+    std.debug.assert(agg.direct_mode);
     for (agg.cols.items[0..@intCast(agg.n_accumulator)], 0..) |c, i| {
         ec.exprCode(p, c.c_expr, agg.columnReg(i));
         if (p.n_err != 0) return;
     }
-    agg.direct_mode = false;
-    if (addr_hit_test) |a| aux.jumpHereOrPopInst(v, a);
+}
+
+/// xqlite: whether codeGroupBy() can load the accumulator columns of a
+/// group once, on the path that starts the group, instead of testing the
+/// "use" flag after the steps of every row (C's updateAccumulator() with
+/// regAcc). The first row of the group supplies them either way. It can
+///
+///   - unless min() or max() picks the row (C's regHit: the flag that
+///     their step sets through the OP_CollSeq before it, and the FILTER
+///     "magnet" that copies the use flag); with no accumulator column
+///     there is nothing to load, and only setting the use flag moves.
+///   - if reading a column before the steps of the row instead of after
+///     them can change nothing: each is a column of a table or an index
+///     (a read from the GROUP BY sorter is one too), not a VIRTUAL
+///     generated column (an expression, which may fail, as a step may),
+///     not a column of a virtual table (its xColumn would be called
+///     before xStep), not a column fixed to a WHERE constant, not an
+///     IF_NULL_ROW of a flattened subquery's expression.
+fn groupLoadsOnNewGroup(agg: *const AggInfo) bool {
+    if (agg.n_accumulator == 0) return true;
+    for (agg.funcs.items) |f| {
+        if (f.func.?.func_flags.NEEDCOLL) return false;
+    }
+    for (agg.cols.items[0..@intCast(agg.n_accumulator)]) |c| {
+        const e = c.c_expr;
+        if (e.op != TK.AGG_COLUMN or e.flags.FixedCol) return false;
+        if (e.y.tab) |t| {
+            if (t.isVirtual()) return false;
+            if (e.i_column >= 0 and t.cols[@intCast(e.i_column)].col_flags.VIRTUAL) return false;
+        }
+    }
+    return true;
 }
 
 /// Walker callback of havingToWhere(): descend through AND nodes; move any
@@ -4357,8 +4418,19 @@ const SelectGen = struct {
         const key_info = keyInfoFromExprList(p, gb, 0, agg.cols.items.len);
         const addr_sorting_idx = aux.emit4(v, .SorterOpen, .{ sorting_idx, agg.n_sorting_column }, if (key_info) |k| .{ .keyinfo = k } else .notused);
 
+        // xqlite: the accumulator columns and the use flag are set on the
+        // path of a new group, not tested after the steps of every row
+        // (see groupLoadsOnNewGroup()). The first row then must take that
+        // path even if its GROUP BY terms are all NULL, which compare
+        // equal to the NULLs a0, a1, ... start as: the use flag follows
+        // them as one more term (a_n), compared with a 1 (b_n), so that
+        // only a row of a group already started (flag 1) is "the same".
+        const once = groupLoadsOnNewGroup(agg);
+        const n_gb: i32 = @intCast(gb.len());
+        // The terms compared: the GROUP BY terms, and the use flag.
+        const n_cmp: i32 = if (once) n_gb + 1 else n_gb;
         // Flags: a row of the group was seen; the LIMIT was reached.
-        const use_flag = p.newReg();
+        const use_flag_own: Reg = if (once) .none else p.newReg();
         const abort_flag = p.newReg();
         // The subroutines outputting a group and resetting the
         // accumulators, with their return addresses.
@@ -4367,12 +4439,13 @@ const SelectGen = struct {
         const reg_reset = p.newReg();
         const reset = aux.newLabel(p);
         // The GROUP BY terms of the previous row and of this one.
-        const n_gb: i32 = @intCast(gb.len());
-        const a_mem = p.newRegs(n_gb);
-        const b_mem = p.newRegs(n_gb);
+        const a_mem = p.newRegs(n_cmp);
+        const b_mem = p.newRegs(n_cmp);
+        const use_flag = if (once) a_mem.at(n_gb) else use_flag_own;
         _ = aux.emit(v, .Integer, .{ 0, abort_flag });
         _ = aux.emit(v, .Null, .{ 0, a_mem, a_mem.at(n_gb - 1) });
         ec.nullRegisterRange(p, a_mem, n_gb);
+        if (once) _ = aux.emit(v, .Integer, .{ 1, b_mem.at(n_gb) });
 
         // The rows in GROUP BY order: sorted by the sorter unless the loop
         // delivers them so.
@@ -4404,7 +4477,7 @@ const SelectGen = struct {
         // previous row's in a0, a1, ...
         const addr_top_of_loop = aux.here(v);
         g.loadGroupByTerms(gb, agg, sorted, a_mem, b_mem);
-        _ = aux.emit4(v, .Compare, .{ a_mem, b_mem, n_gb }, if (key_info) |k| .{ .keyinfo = k } else .notused);
+        _ = aux.emit4(v, .Compare, .{ a_mem, b_mem, n_cmp }, if (key_info) |k| .{ .keyinfo = k } else .notused);
         const addr1 = aux.here(v);
         // P1 and P3 of OP_Jump are addresses too.
         _ = aux.emit(v, .Jump, .{ addr1.plus(1), 0, addr1.plus(1) });
@@ -4414,11 +4487,22 @@ const SelectGen = struct {
         ec.codeMove(p, b_mem, a_mem, n_gb);
         _ = aux.emit(v, .IfPos, .{ abort_flag, addr_end });
         _ = aux.emit(v, .Gosub, .{ reg_reset, reset });
+        if (once) {
+            // The first row of the group: its accumulator columns.
+            agg.direct_mode = true;
+            loadAccumulatorColumns(p, agg);
+            agg.direct_mode = false;
+            _ = aux.emit(v, .Integer, .{ 1, use_flag });
+        }
 
         // Update the accumulators with the current row.
         aux.landHere(v, addr1);
-        updateAccumulator(p, use_flag, agg, e_dist);
-        _ = aux.emit(v, .Integer, .{ 1, use_flag });
+        if (once) {
+            updateAccumulator(p, .none, agg, e_dist, .new_group);
+        } else {
+            updateAccumulator(p, use_flag, agg, e_dist, .here);
+            _ = aux.emit(v, .Integer, .{ 1, use_flag });
+        }
 
         // The end of the loop.
         if (sorted != null) {
@@ -4486,7 +4570,7 @@ const SelectGen = struct {
             const temps = p.tempScope();
             defer temps.end(p);
             const key = p.tempRange(n_col);
-            _ = ec.codeExprList(p, gb, key, .none, 0);
+            ec.codeExprList(p, gb, key, .{});
             j = n_gb;
             agg.direct_mode = true;
             for (agg.cols.items) |c| {
@@ -4580,7 +4664,7 @@ const SelectGen = struct {
 
             const w = where_mod.whereBegin(p, g.tab_list, g.where, min_max_order_by, distinct_list, s, min_max_flag.with(dist_flag), .none) orelse return error.ParseFailed;
             const e_dist = where_mod.isDistinct(w);
-            updateAccumulator(p, reg_acc, agg, e_dist);
+            updateAccumulator(p, reg_acc, agg, e_dist, .here);
             if (e_dist != int.WHERE_DISTINCT.NOOP and agg.funcs.items.len > 0) {
                 const f = &agg.funcs.items[0];
                 fixDistinctOpenEph(p, f.distinct, f.i_dist_addr);

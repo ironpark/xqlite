@@ -24,7 +24,7 @@ a2b5d8b718103342 865ca6bd9d71bcbd SELECT ceil()
 af900e1f7fcc4237 e1397d076088bd63 SELECT x, ceil(2.5) + floor(x), pi() * x, sqrt(16) FROM n WHERE id < 5
 eaea359546d57767 00d31e4e032db1e0 SELECT x FROM n WHERE sqrt(x) > 1 AND typeof(x) = 'integer'
 7ef9efea05f9a74b 3cb4f893575e4e19 SELECT x FROM n WHERE x > exp(2) ORDER BY ln(x)
-0c3bcf0d19904631 00d31e4e032db1e0 SELECT max(sin(x)), min(cos(x)), sum(ceil(x)), avg(floor(x)) FROM n WHERE typeof(x) IN ('integer', 'real')
+c6a3f023b51172a8 00d31e4e032db1e0 SELECT max(sin(x)), min(cos(x)), sum(ceil(x)), avg(floor(x)) FROM n WHERE typeof(x) IN ('integer', 'real')
 f16311a9af4a9a62 5819a3bc2d52c300 SELECT x, l, s FROM g
 41604bc5febd1f00 efe5f15df74d74af SELECT x FROM g WHERE trunc(x * 10) = 20
 c160384fec321279 30b4c9d2401b098e SELECT x FROM g WHERE ln(x) > 1 AND x > 0

@@ -129,13 +129,11 @@ fn ptrDiff(hi: [*]const u8, lo: [*]const u8) usize {
     return @intFromPtr(hi) - @intFromPtr(lo);
 }
 
-/// Port of sqlite3GetFuncCollSeq(): the collation of the OP_CollSeq that
-/// precedes the call. Null (BINARY) when called outside a statement.
+/// Port of sqlite3GetFuncCollSeq(): the collation of the call, which the
+/// code generator puts in the context (C reads the P4 of the OP_CollSeq
+/// before the call). Null (BINARY) outside a statement.
 fn getFuncCollSeq(ctx: *Context) ?*const int.CollSeq {
-    const v = ctx.vdbe orelse return null;
-    const op = &v.prog[@intCast(ctx.i_op - 1)];
-    std.debug.assert(op.opcode == vi.OP.CollSeq);
-    return if (op.p4type == .collseq) op.p4As(.collseq) else null;
+    return ctx.coll;
 }
 
 /// Port of sqlite3SkipAccumulatorLoad(): skip the accumulator load on this

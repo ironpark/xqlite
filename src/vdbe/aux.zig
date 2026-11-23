@@ -270,6 +270,13 @@ pub fn multiLoad(v: *Vdbe, dest: Reg, values: []const LoadValue, no_result_row: 
 /// `call_ctx` (the NC_SelfRef flags of the expression) is not empty, with
 /// a context for `func`.
 pub fn addFunctionCall(p: *Parse, p1: i32, p2: Reg, p3: Reg, n_arg: i32, func: *const int.FuncDef, call_ctx: vi.FuncP5) Addr {
+    return addFunctionCallColl(p, p1, p2, p3, n_arg, func, call_ctx, null);
+}
+
+/// addFunctionCall() of a function that needs a collation
+/// (SQLITE_FUNC_NEEDCOLL): `coll` goes in the context of the call, where
+/// C puts an OP_CollSeq before it.
+pub fn addFunctionCallColl(p: *Parse, p1: i32, p2: Reg, p3: Reg, n_arg: i32, func: *const int.FuncDef, call_ctx: vi.FuncP5, coll: ?*const int.CollSeq) Addr {
     const v = p.vdbe.?;
     const a = v.alloc();
     const ctx = a.create(vi.Context) catch {
@@ -285,11 +292,27 @@ pub fn addFunctionCall(p: *Parse, p1: i32, p2: Reg, p3: Reg, n_arg: i32, func: *
     // Do not compare `out` before that: in ReleaseFast it holds whatever
     // the allocation held, such as the `out` of a freed context whose
     // registers were at the same address (argv then stays unset).
-    ctx.* = .{ .out = undefined, .func = func, .argv = argv, .i_op = v.nOp(), .vdbe = null };
+    ctx.* = .{ .out = undefined, .func = func, .argv = argv, .i_op = v.nOp(), .vdbe = null, .coll = coll };
     const addr = emitAny4(v, if (!call_ctx.isEmpty()) OP.PureFunc else OP.Function, .{ .int, .reg, .reg }, .{ p1, p2, p3 }, .{ .funcctx = ctx });
     changeP5(v, call_ctx);
     main_mod.mayAbort(p);
     return addr;
+}
+
+/// An OP_AggStep (OP_AggInverse if `inverse`) of `func` on the `n_arg`
+/// registers from `args` into the accumulator `accum`. A function that
+/// needs a collation (SQLITE_FUNC_NEEDCOLL) gets `coll` in the context of
+/// its calls, made here (C: P4_FUNCDEF, the context made by the first
+/// run, the collation in the P4 of an OP_CollSeq before the step). The
+/// first run completes the context and makes the opcode OP_AggStep1.
+pub fn addAggStep(p: *Parse, inverse: bool, args: Reg, accum: Reg, n_arg: i32, func: *const int.FuncDef, coll: ?*const int.CollSeq) void {
+    const v = p.vdbe.?;
+    const a = v.alloc();
+    const ctx = a.create(vi.Context) catch return p.db.oomFault();
+    const argv = a.alloc(*vi.Mem, @intCast(n_arg)) catch return p.db.oomFault();
+    ctx.* = .{ .out = undefined, .func = func, .argv = argv, .i_op = v.nOp(), .vdbe = null, .coll = coll };
+    _ = emitAny4(v, if (inverse) OP.AggInverse else OP.AggStep, .{ .int, .reg, .reg }, .{ @intFromBool(inverse), args, accum }, .{ .funcctx = ctx });
+    changeP5(v, @as(u16, @intCast(n_arg)));
 }
 
 /// Port of sqlite3VdbeExplainParent(): the current EXPLAIN QUERY PLAN
@@ -438,7 +461,10 @@ pub fn reusable(v: *Vdbe) void {
 }
 
 /// Port of resolveP2Values(): replace labels in jump operands by
-/// addresses, and work out whether the program reads or writes.
+/// addresses, and work out whether the program reads or writes. Then,
+/// not in C, thread the jumps: a jump (P2 of a jump opcode, P1 and P3 of
+/// OP_Jump) to an OP_Goto goes where the Goto goes (`jumpTarget`). The
+/// Gotos stay, so no address moves.
 fn resolveP2Values(v: *Vdbe, max_vtab_args: *i32) void {
     const p = v.parse.?;
     v.read_only = true;
@@ -470,6 +496,30 @@ fn resolveP2Values(v: *Vdbe, max_vtab_args: *i32) void {
     }
     p.labels.clearRetainingCapacity();
     p.n_label = 0;
+    for (v.ops.items) |*op| {
+        if (op.opcode.props().jump) op.p2 = jumpTarget(v, op.p2);
+        if (op.opcode == OP.Jump) {
+            op.p1 = jumpTarget(v, op.p1);
+            op.p3 = jumpTarget(v, op.p3);
+        }
+    }
+}
+
+/// Where a jump to `to` ends up, past the OP_Gotos it lands on. Only a
+/// Goto that jumps forward is passed: a backward one closes a loop and
+/// checks for an interrupt, and following forward ones always ends. P2 0
+/// (OP_Init, or "no jump" with OPFLG_JUMP0) and the address after the
+/// last instruction stay, and so does a Goto that counts the loops or the
+/// rows of sqlite3_stmt_scanstatus().
+fn jumpTarget(v: *const Vdbe, addr: i32) i32 {
+    var to = addr;
+    while (to > 0 and to < v.ops.items.len) {
+        const op = v.ops.items[@intCast(to)];
+        if (op.opcode != OP.Goto or op.p2 <= to) break;
+        for (v.scans.items) |s| if (s.addr_loop == to or s.addr_visit == to) return to;
+        to = op.p2;
+    }
+    return to;
 }
 
 /// Port of sqlite3VdbeReprepareOnBind(): the plan depends on the value

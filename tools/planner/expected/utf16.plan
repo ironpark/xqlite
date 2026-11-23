@@ -14,7 +14,7 @@ b38f13ab50c40f4f 11f7e283509b854e SELECT a FROM t WHERE d = 'x' ORDER BY a
 53cbb2d904350450 763f144053882bd4 SELECT a FROM t WHERE lower(b) = 'abc'
 250af37869b4e984 f6852ad21275945b SELECT k, v FROM w ORDER BY k
 149f223009e17913 037c47b461db57e1 SELECT k FROM w WHERE k < 'a' ORDER BY k DESC
-9a8ffa682522c47f 8f97783108ee4caa SELECT min(b), max(b), min(c), max(c), min(d), max(d) FROM t
+6bd1eb8de69a6e2e 8f97783108ee4caa SELECT min(b), max(b), min(c), max(c), min(d), max(d) FROM t
 f6389d39d1a32b5b 8f97783108ee4caa SELECT b, length(b), octet_length(b), hex(b), upper(b), lower(b), unicode(b) FROM t ORDER BY a
 96ba3216ac9153d8 8f97783108ee4caa SELECT substr(b, 2), substr(b, -2, 1), instr(b, 'l'), instr(b, x'6c00'), quote(b), replace(b, 'l', 'L') FROM t ORDER BY a
 d3788fbf3e684d7d 8f97783108ee4caa SELECT b LIKE 'h%', b LIKE '%É%', b GLOB '*l*', b || '-' || a, a || b, trim(d), rtrim(d) FROM t ORDER BY a
@@ -28,8 +28,8 @@ d3788fbf3e684d7d 8f97783108ee4caa SELECT b LIKE 'h%', b LIKE '%É%', b GLOB '*l*
 4db822275c61188e ac2b79f9fe6d7702 SELECT key, value, type, fullkey FROM json_each('{"é":"ü","n":[1,"😀"]}')
 bb919990c170e258 d38ffeae3ab9531c SELECT group_concat(b, '·'), string_agg(c, ',') FROM (SELECT * FROM t ORDER BY a)
 b83501cf06aca7af 6607f0a84872a689 SELECT a, b, row_number() OVER (ORDER BY b), first_value(b) OVER (ORDER BY a), lag(c) OVER (ORDER BY a), max(c) OVER (ORDER BY a ROWS 2 PRECEDING) FROM t ORDER BY a
-ea626433b45bd5d8 2d3076492c32fed7 SELECT DISTINCT c FROM t ORDER BY c
-22496e8e751e0eb6 f23ed58f96afef15 SELECT c, count(*) FROM t GROUP BY c ORDER BY 2 DESC, 1
+48f441592b7a8e90 2d3076492c32fed7 SELECT DISTINCT c FROM t ORDER BY c
+95c78983d67d88d2 f23ed58f96afef15 SELECT c, count(*) FROM t GROUP BY c ORDER BY 2 DESC, 1
 58bf7f34de5e3944 7ee9c411d3d6a50a SELECT b FROM t UNION SELECT c FROM t ORDER BY 1
 506c4da1cf36e9b6 d1a221163cb238b1 SELECT b FROM t INTERSECT SELECT 'abc'
 b1fb44ea10d5ff21 9c9ed28a1fc63ad6 SELECT b FROM t EXCEPT SELECT 'abc' ORDER BY 1
@@ -63,7 +63,7 @@ c1255426d88d4007 be2c674adbac4d93 SELECT a, b, hex(b) FROM t ORDER BY b
 c3ccbd20121bbf4f 2d3076492c32fed7 SELECT a, c FROM t ORDER BY c, a
 afbb25d48b54b21e f6852ad21275945b SELECT k, v FROM w ORDER BY k DESC
 2784bdd99fead163 8f97783108ee4caa SELECT b, length(b), octet_length(b), hex(b), upper(b), substr(b, 2), instr(b, 'l') FROM t ORDER BY a
-c352bf4302412248 be2c674adbac4d93 SELECT min(b), max(b), group_concat(b) FROM t
+2ec1403d735b7d9f be2c674adbac4d93 SELECT min(b), max(b), group_concat(b) FROM t
 afeef5e45f5ffc28 be2c674adbac4d93 SELECT a FROM t WHERE b LIKE 'h%'
 ebfb20ccc920ac93 e1a8d6c43abd0bf4 SELECT CAST(x'00610062' AS TEXT), hex(CAST('é' AS BLOB)), '12' + 1
 d6faa26d0592534e 7ee9c411d3d6a50a SELECT b FROM t UNION SELECT c FROM t ORDER BY 1
@@ -82,8 +82,8 @@ b1a38646ad2518e7 8b1df81035e454d6 SELECT 1; PRAGMA encoding = 'UTF16be'; PRAGMA 
 e2a176f5a12a0aa8 8f97783108ee4caa SELECT a FROM t WHERE f = 'défaut'
 912a922c65599427 e3449e74df189bf7 SELECT k, v FROM s WHERE k = 'ab' COLLATE NOCASE ORDER BY v
 f977b55721a083cd 0ec21bbde2a16f35 SELECT k FROM s ORDER BY k COLLATE NOCASE, v
-439262e26c3c5c88 2f6753d5c940ff54 SELECT k, count(*) FROM s GROUP BY k COLLATE NOCASE ORDER BY 1
-798602e3d05510d3 686c397f139c6dab SELECT max(k COLLATE NOCASE), min(k) FROM s
+6e67967efcd2aab5 2f6753d5c940ff54 SELECT k, count(*) FROM s GROUP BY k COLLATE NOCASE ORDER BY 1
+a75a24172b344c12 686c397f139c6dab SELECT max(k COLLATE NOCASE), min(k) FROM s
 efbdca3af0e07a22 50a530d0d9868448 SELECT k FROM s WHERE k LIKE 'a%' ORDER BY v
 f6322a80dfb8a143 e971d14dec84c601 SELECT k FROM s WHERE k LIKE 'é%' ORDER BY v
 b2ae21920ae96bc8 e971d14dec84c601 SELECT k FROM s WHERE k GLOB '[a-c]*' ORDER BY v

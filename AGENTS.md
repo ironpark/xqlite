@@ -1,6 +1,6 @@
 # AGENTS.md
 
-이 저장소에서 작업하는 에이전트(사람 포함)를 위한 지시사항과 테스트 방식입니다. 자세한 도구 설명은 [docs/testing.md](docs/testing.md), 구조는 [docs/architecture.md](docs/architecture.md)에 있습니다.
+이 저장소에서 작업하는 에이전트(사람 포함)를 위한 지시사항과 테스트 방식입니다. 자세한 도구 설명은 [docs/testing.md](docs/testing.md), 구조는 [docs/architecture.md](docs/architecture.md), 코드 생성 계층과 VDBE에서 다음에 할 일은 [docs/roadmap.md](docs/roadmap.md)에 있습니다.
 
 ## 프로젝트
 

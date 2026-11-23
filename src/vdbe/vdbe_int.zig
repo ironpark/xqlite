@@ -673,6 +673,11 @@ pub const Context = struct {
     enc: u8 = ENC.UTF8,
     skip_flag: bool = false,
     argv: []*Mem,
+    /// xqlite: the collation of a function that needs one
+    /// (SQLITE_FUNC_NEEDCOLL: min(), max(), nullif(), ...), set at code
+    /// generation. C puts it in the P4 of an OP_CollSeq just before the
+    /// call, which sqlite3GetFuncCollSeq() reads.
+    coll: ?*const CollSeq = null,
 };
 
 // ==================================================================== vm

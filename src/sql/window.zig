@@ -1121,19 +1121,18 @@ fn windowAggStep(cx: *WindowCodeArg, m_win: *Window, csr: Cursor, b_inverse: boo
                 const start = aux.here(v);
                 n_arg = @intCast(list.?.len());
                 reg_arg = p.tempRange(n_arg);
-                _ = ec.codeExprList(p, list.?, reg_arg, .none, 0);
+                ec.codeExprList(p, list.?, reg_arg, .{});
                 for (aux.opsBetween(v, start, aux.here(v))) |*op| {
                     if (op.opcode == OP.Column and op.p1 == m_win.i_eph_csr.int()) op.p1 = csr.int();
                 }
             }
+            // The collation goes with the step (C: an OP_CollSeq before it).
+            var coll: ?*const int.CollSeq = null;
             if (func.func_flags.NEEDCOLL) {
                 std.debug.assert(n_arg > 0);
-                const coll = expr_mod.nnCollSeq(p, list.?.at(0).expr);
-                _ = aux.emit4(v, .CollSeq, .{}, .{ .collseq = coll });
+                coll = expr_mod.nnCollSeq(p, list.?.at(0).expr);
             }
-            _ = aux.emitAny(v, if (b_inverse) OP.AggInverse else OP.AggStep, .{ .int, .reg, .reg }, .{ b_inverse, reg_arg, win.reg_accum });
-            aux.appendP4(v, .{ .funcdef = func });
-            aux.changeP5(v, n_arg);
+            aux.addAggStep(p, b_inverse, reg_arg, win.reg_accum, n_arg, func, coll);
         }
 
         if (addr_if) |a| aux.landHere(v, a);

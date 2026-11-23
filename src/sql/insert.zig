@@ -472,7 +472,7 @@ pub fn multiValues(p: *Parse, left_arg: *Select, row_arg: ?*ExprList) Oom!*Selec
         if (subq.select.e_list.?.len() != row.len()) {
             select_mod.selectWrongNumTermsError(p, subq.select);
         } else {
-            _ = ec.codeExprList(p, row, subq.reg_result, .none, 0);
+            ec.codeExprList(p, row, subq.reg_result, .{});
             _ = aux.emit(p.vdbe.?, .Yield, .{subq.reg_return});
         }
     }

@@ -45,11 +45,31 @@ const Walker = walker.Walker;
 const WRC = walker.WRC;
 const SRT = select_mod.SRT;
 
-/// sqlite3ExprCodeExprList() flags (SQLITE_ECEL_*).
-pub const ECEL_DUP: u8 = 0x01;
-pub const ECEL_FACTOR: u8 = 0x02;
-pub const ECEL_REF: u8 = 0x04;
-pub const ECEL_OMITREF: u8 = 0x08;
+/// How codeExprList() codes a list (the SQLITE_ECEL_* flags of
+/// sqlite3ExprCodeExprList()).
+pub const ExprListOpts = struct {
+    /// A value already in another register is moved with OP_Copy, which
+    /// stays valid when that register changes, rather than OP_SCopy
+    /// (ECEL_DUP).
+    deep_copy: bool = false,
+    /// A constant expression is computed once during initialization, when
+    /// constant factoring is allowed at all (ECEL_FACTOR).
+    factor_constants: bool = false,
+    /// What to do with an item whose `u.x.order_by_col` is set.
+    order_by_col: OrderByCol = .ignore,
+
+    pub const OrderByCol = union(enum) {
+        /// Code it like the others.
+        ignore,
+        /// An ORDER BY term that is result column j: copy it from the
+        /// result row, register `row + j - 1` (ECEL_REF).
+        copy_from: Reg,
+        /// A result column that is also an ORDER BY term, and is stored in
+        /// the sorter record as that term: leave it out; the items after
+        /// it move down (ECEL_REF | ECEL_OMITREF).
+        omit,
+    };
+};
 
 /// The b-tree findInIndex() found or built for the right side of IN.
 pub const InIndex = union(enum) {
@@ -1689,7 +1709,7 @@ noinline fn codeFunction(p: *Parse, e: *Expr, out: Reg) Reg {
                 a0.op2 = @intCast(def.func_flags.only(FUNC.BYTELEN).int());
             }
         }
-        _ = codeExprList(p, f, args, .none, ECEL_FACTOR);
+        codeExprList(p, f, args, .{ .factor_constants = true });
     }
     // A virtual table may overload the function when its first argument
     // (the second for infix LIKE, GLOB, REGEXP and MATCH, whose left
@@ -1702,10 +1722,10 @@ noinline fn codeFunction(p: *Parse, e: *Expr, out: Reg) Reg {
             def = vtab.overloadFunction(db, v.alloc(), def, @intCast(n_farg), f.at(0).expr);
         }
     }
-    if (def.func_flags.NEEDCOLL) {
-        _ = aux.emit4(v, .CollSeq, .{}, .{ .collseq = coll orelse coll_mod.dfltColl(p.db) });
-    }
-    _ = aux.addFunctionCall(p, @bitCast(const_mask), args, out, @intCast(n_farg), def, .fromNC(.fromInt(e.op2)));
+    // The collation goes in the context of the call (C: an OP_CollSeq
+    // before it).
+    const call_coll: ?*const CollSeq = if (def.func_flags.NEEDCOLL) coll orelse coll_mod.dfltColl(p.db) else null;
+    _ = aux.addFunctionCallColl(p, @bitCast(const_mask), args, out, @intCast(n_farg), def, .fromNC(.fromInt(e.op2)), call_coll);
     return out;
 }
 
@@ -1838,43 +1858,38 @@ pub fn codeFactorable(p: *Parse, e: ?*Expr, target: Reg) void {
 }
 
 /// Port of sqlite3ExprCodeExprList(): code the expressions of `list` into
-/// consecutive registers from `target`. Returns the number coded.
-pub fn codeExprList(p: *Parse, list: *ExprList, target: Reg, src_reg: Reg, flags_arg: u8) i32 {
-    var flags = flags_arg;
-    const copy_op: OP = if (flags & ECEL_DUP != 0) OP.Copy else OP.SCopy;
+/// consecutive registers from `target`, as `opts` says.
+pub fn codeExprList(p: *Parse, list: *ExprList, target: Reg, opts: ExprListOpts) void {
+    const copy_op: OP = if (opts.deep_copy) OP.Copy else OP.SCopy;
     const v = vdbe(p);
-    var n: i32 = @intCast(list.len());
-    if (!constFactorOk(p)) flags &= ~ECEL_FACTOR;
+    const factor = opts.factor_constants and constFactorOk(p);
     var i: i32 = 0;
     for (list.slice()) |item| {
         const e = item.expr;
         const j = item.u.x.order_by_col;
         const dst = target.at(i);
-        if (flags & ECEL_REF != 0 and j > 0) {
-            if (flags & ECEL_OMITREF != 0) {
-                n -= 1;
-                continue;
-            }
-            _ = aux.emitAny(v, copy_op, .{ .reg, .reg, .int }, .{ src_reg.at(@as(i32, j) - 1), dst });
-        } else if (flags & ECEL_FACTOR != 0 and expr_mod.isConstantNotJoin(p, e)) {
-            _ = codeRunJustOnce(p, e.?, dst);
-        } else {
-            const in_reg = codeTarget(p, e, dst);
-            if (in_reg != dst) {
-                const op = aux.getLastOp(v);
-                // Widen the OP_Copy just before if this one continues it.
-                if (copy_op == OP.Copy and op.opcode == OP.Copy and
-                    op.p1 + op.p3 + 1 == in_reg.int() and op.p2 + op.p3 + 1 == dst.int() and op.p5 == 0)
-                {
-                    op.p3 += 1;
-                } else {
-                    _ = aux.emitAny(v, copy_op, .{ .reg, .reg, .int }, .{ in_reg, dst });
+        switch (if (j > 0) opts.order_by_col else .ignore) {
+            .omit => continue,
+            .copy_from => |row| _ = aux.emitAny(v, copy_op, .{ .reg, .reg, .int }, .{ row.at(@as(i32, j) - 1), dst }),
+            .ignore => if (factor and expr_mod.isConstantNotJoin(p, e)) {
+                _ = codeRunJustOnce(p, e.?, dst);
+            } else {
+                const in_reg = codeTarget(p, e, dst);
+                if (in_reg != dst) {
+                    const op = aux.getLastOp(v);
+                    // Widen the OP_Copy just before if this one continues it.
+                    if (copy_op == OP.Copy and op.opcode == OP.Copy and
+                        op.p1 + op.p3 + 1 == in_reg.int() and op.p2 + op.p3 + 1 == dst.int() and op.p5 == 0)
+                    {
+                        op.p3 += 1;
+                    } else {
+                        _ = aux.emitAny(v, copy_op, .{ .reg, .reg, .int }, .{ in_reg, dst });
+                    }
                 }
-            }
+            },
         }
         i += 1;
     }
-    return n;
 }
 
 /// Where exprCodeBetween() puts its result: in a register, or a jump to

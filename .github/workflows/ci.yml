@@ -1,5 +1,6 @@
 # The standard checks (AGENTS.md, tier 2) on Linux and macOS, and the
-# builds with one dialect or none (check-matrix) on Linux.
+# builds with one dialect or none (check-matrix) and the tests on
+# wasm32-wasi (test-wasi) on Linux.
 name: CI
 
 on:
@@ -49,6 +50,23 @@ jobs:
         run: zig-out/bin/xqt --xq zig-out/bin/xqlite --sq zig-out/bin/sqlite3-planner planner -v --known tools/planner/known-failures.list 2>&1 | grep -v '^ok' | head -400
       - name: Packages, examples, wasm
         run: zig build test-pkg examples wasm
+
+  # The engine on a 32-bit target: its unit tests and the packages' under
+  # wasmtime, and `xqt wasi`.
+  wasi:
+    name: test-wasi
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+      - uses: bytecodealliance/actions/wasmtime/setup@v1
+        with:
+          version: "51.0.1"
+      - name: zig build test-wasi
+        run: zig build test-wasi
 
   matrix:
     name: check-matrix

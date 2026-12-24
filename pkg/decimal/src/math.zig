@@ -457,8 +457,9 @@ fn toBig(a: Allocator, v: Var, extra: i64) Error!Big {
             l.* = @truncate(t);
             carry = t >> @bitSizeOf(Limb);
         }
-        if (carry != 0) {
-            limbs[len] = @intCast(carry);
+        // The carry is less than `mult`: up to two limbs of 32 bits.
+        while (carry != 0) : (carry >>= @bitSizeOf(Limb)) {
+            limbs[len] = @truncate(carry);
             len += 1;
         }
     }
@@ -1153,6 +1154,23 @@ fn expectFn(want: []const u8, got: Error!Dec) !void {
 
 fn numOf(a: Allocator, z: []const u8) Dec {
     return dec.parse(a, z) catch unreachable;
+}
+
+// `zig build test-wasi` runs this with limbs of 32 bits.
+test "toBig and fromBig: a group's carry takes as many limbs as it needs" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const text = "9999000000019999123456789012345600000000000000019999999999999999";
+    for (1..text.len + 1) |n| {
+        const want = try std.fmt.parseInt(u256, text[0..n], 10);
+        const v = try fromDec(a, numOf(a, text[0..n]));
+        const b = try toBig(a, v, lowWeight(v));
+        try std.testing.expectEqual(want, try b.toConst().toInt(u256));
+        const back = try fromBig(a, &b, 0, false);
+        try std.testing.expectEqualSlices(i32, strip(v).digits, back.digits);
+        try std.testing.expectEqual(strip(v).weight, back.weight);
+    }
 }
 
 test "decimal_math: PostgreSQL's digits and scales" {

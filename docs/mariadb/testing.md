@@ -11,7 +11,7 @@ MariaDB 방언은 단위 테스트와 실제 서버와의 실시간 차등 비�
 ```mermaid
 flowchart LR
     Unit["단위 테스트 (Zig)"] --> Interop["SQLite 상호운용 검증 (interop)"]
-    Interop --> Live["실서버 차등 검증 (dialect-diff mariadb --live)"]
+    Interop --> Live["실서버 차등 검증 (dialect-diff mariadb)"]
 ```
 
 1. **Zig 단위 테스트**: 렉서, 파서, 타입 강제 변환, `sql_mode` 동작을 독립적으로 검증합니다.
@@ -38,6 +38,8 @@ zig-out/bin/xqt interop mariadb
 
 ## 3. 실서버 교차 검증 (`dialect-diff`)
 
+서버의 출력은 `tools/dialect/maria-expected/maria-cases.out`에 기록되어 있습니다. `zig-out/bin/xqt dialect-diff mariadb`는 이 기록과 비교하므로 서버가 필요 없고, `zig build check`에도 들어 있습니다.
+
 MariaDB 서버와의 실시간 차등 검증을 수행하려면 컨테이너가 필요합니다.
 
 ```sh
@@ -52,6 +54,9 @@ zig-out/bin/xqt dialect-diff mariadb --live
 
 # 4. 특정 케이스 파일만 실행
 zig-out/bin/xqt dialect-diff mariadb --live tools/dialect/maria-cases.txt
+
+# 케이스를 고치거나 더한 뒤 기록 갱신
+zig-out/bin/xqt dialect-diff mariadb --record
 ```
 
 - 서버 접속 명령은 `$MARIA_CLIENT` 환경변수로 커스텀할 수 있습니다 (기본값: `podman exec -i xq-maria mariadb -uroot`).

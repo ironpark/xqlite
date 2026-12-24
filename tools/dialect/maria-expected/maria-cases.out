@@ -1,0 +1,1059 @@
+# xqt dialect-diff mariadb --record: what MariaDB's client printed for each case of maria-cases.txt
+# server: 11.8.10-MariaDB-ubu2404
+==== case 71f104847c2f3ffa arithmetic and operators
+1 + 1	ab	7 / 2	7 DIV 2	-7 DIV 2	7 % 3	7 MOD 3
+2	ab	3.5000	3	-3	1	1
+1 || 0	0 || 0	1 && 0	!0	NOT 1	1 XOR 1	1 XOR 0	NULL XOR 1
+1	0	0	1	0	0	1	NULL
+NULL <=> NULL	1 <=> NULL	1 = NULL	5 ^ 3	1 << 3	6 & 3	6 | 1
+1	0	NULL	6	8	2	7
+NOT 1 = 2	!1 = 2	2 + 3 * 4	(2 + 3) * 4	10 - 2 - 3	2 * 3 DIV 4
+1	0	14	20	5	1
+10/4	1/0	5 DIV 0	'7' / 2	7 / '2'
+2.5000	NULL	NULL	3.5	3.5
+==== case dbc3f541dfd62cea comparisons and predicates
+'abc' = 'ABC'	'abc' LIKE 'A%'	BINARY 'abc' = 'ABC'	'a' = 'A' COLLATE utf8mb4_bin
+1	1	0	0
+2 BETWEEN 1 AND 3	5 NOT BETWEEN 1 AND 3	2 IN (1,2)	2 NOT IN (1,3)	NULL IS NULL	1 IS TRUE	0 IS NOT FALSE
+1	1	1	1	1	1	0
+'a%' LIKE 'a\%'	'ab' LIKE 'a\%'	'a_b' LIKE 'a\_b'	'axb' LIKE 'a\_b'	'a%' LIKE 'a|%' ESCAPE '|'
+1	0	1	0	1
+CASE WHEN 1 THEN 'y' ELSE 'n' END	CASE 2 WHEN 1 THEN 'a' WHEN 2 THEN 'b' END	'a' IN ('A', 'b')
+y	b	1
+==== case fe730f0b05fb4110 literals
+TRUE	FALSE	X'41'	0x41 = X'41'	b'101' + 0	0b11 + 0	1e3	.5
+1	0	A	1	5	3	1000	0.5
+x	3--1
+12	4
+9223372036854775807 + 0	-9223372036854775807 - 1
+9223372036854775807	-9223372036854775808
+==== case 86348f349787f55c string functions
+IFNULL(NULL, 2)	IF(1 > 2, 'y', 'n')	CONCAT('a', 1, 'b')	CONCAT('a', NULL)	CONCAT_WS('-', 'a', NULL, 'b')
+2	n	a1b	NULL	a-b
+LENGTH('abc')	CHAR_LENGTH('abc')	UCASE('a')	LCASE('B')	SUBSTRING('hello', 2, 3)	SUBSTRING('hello' FROM 2)	MID('hello', 2, 1)
+3	3	A	b	ell	ello	e
+TRIM('  x  ')	TRIM(LEADING 'x' FROM 'xxaxx')	TRIM(TRAILING FROM 'a  ')	LOCATE('l', 'hello')	LOCATE('l', 'hello', 4)	POSITION('l' IN 'hello')
+x	axx	a	3	4	3
+LPAD('5', 3, '0')	RPAD('ab', 4, '.')	LEFT('hello', 2)	RIGHT('hello', 3)	REPEAT('ab', 2)	REVERSE('abc')	HEX(255)	HEX('A')
+005	ab..	he	llo	abab	cba	FF	41
+FORMAT(1234567.891, 2)	FIND_IN_SET('b', 'a,b,c')	FIELD('b', 'a', 'b')	ELT(2, 'a', 'b')
+1,234,567.89	2	2	b
+REPLACE('aXbX', 'X', '-')	INSTR('hello', 'l')	ASCII('A')	CHAR(65, 66)	SPACE(2) = '  '	INSERT('abcd', 2, 1, 'X')
+a-b-	3	65	AB	1	aXcd
+==== case d7073d6bea7923b8 numeric functions
+FLOOR(1.5)	CEIL(1.2)	ROUND(2.5)	ROUND(-2.5)	ROUND(2.567, 2)	TRUNCATE(1.29, 1)	ABS(-3)
+1	2	3	-3	2.57	1.2	3
+GREATEST(1, 5, 3)	LEAST(4, 2)	MOD(10, 3)	SIGN(-4)	SQRT(16)	POW(2, 3)
+5	2	1	-1	4	8
+CAST('12abc' AS SIGNED)	CAST(1.5 AS CHAR)	CAST('3.456' AS DECIMAL(5,2))	CAST('2024-01-02 10:00:00' AS DATE)	CONVERT('abc', CHAR(2))
+12	1.5	3.46	2024-01-02	ab
+CAST(3.7 AS DECIMAL)	CAST(-3.7 AS DECIMAL(5,0))	CAST(2.5 AS DECIMAL(4,1))	CAST(7 AS DOUBLE) / 2
+4	-4	2.5	3.5
+==== case 538abab279c990cb date functions
+DATE_ADD('2024-01-31', INTERVAL 1 MONTH)	'2024-01-01' + INTERVAL 1 DAY	DATE_SUB('2024-03-01 00:00:00', INTERVAL 1 SECOND)
+2024-02-29	2024-01-02	2024-02-29 23:59:59
+YEAR('2024-05-06')	MONTH('2024-05-06')	DAY('2024-05-06')	DAYOFWEEK('2024-05-06')	DATEDIFF('2024-03-01', '2024-02-01')	LAST_DAY('2023-02-10')
+2024	5	6	2	29	2023-02-28
+DATE_FORMAT('2024-05-06 13:04:05', '%Y/%m/%d %H:%i:%s %W %M %D')	EXTRACT(YEAR FROM '2024-05-06')
+2024/05/06 13:04:05 Monday May 6th	2024
+TIMESTAMPDIFF(MONTH, '2024-01-15', '2024-03-14')	TIMESTAMPDIFF(DAY, '2024-01-01', '2024-01-31')	TIMESTAMPADD(DAY, 2, '2024-02-28')
+1	30	2024-03-01
+HOUR('10:20:30')	MINUTE('2024-01-01 10:20:30')	SECOND('10:20:30')	DAYNAME('2024-05-06')	MONTHNAME('2024-05-06')
+10	20	30	Monday	May
+TIME('2024-01-01 10:20:30')	DATE('2024-01-01 10:20:30')	STR_TO_DATE('01/02/2024', '%m/%d/%Y')
+10:20:30	2024-01-01	2024-01-02
+ISNULL(NULL)	COALESCE(NULL, 1)	NULLIF(1, 1)	CAST('2024-02-30' AS DATE)
+1	1	NULL	NULL
+==== case 9da70e3cd4413d9b strict conversions
+--------------
+INSERT INTO t (i) VALUES (200)
+--------------
+
+ERROR 1264 (22003) at line 6: Out of range value for column 'i' at row 1
+--------------
+INSERT INTO t (u) VALUES (-1)
+--------------
+
+ERROR 1264 (22003) at line 7: Out of range value for column 'u' at row 1
+--------------
+INSERT INTO t (s) VALUES ('toolong')
+--------------
+
+ERROR 1406 (22001) at line 8: Data too long for column 's' at row 1
+--------------
+INSERT INTO t (i) VALUES (1), ('x')
+--------------
+
+ERROR 1366 (22007) at line 9: Incorrect integer value: 'x' for column `main`.`t`.`i` at row 2
+--------------
+INSERT INTO t (e) VALUES ('c')
+--------------
+
+ERROR 1265 (01000) at line 10: Data truncated for column 'e' at row 1
+--------------
+INSERT INTO t (dt) VALUES ('2024-02-30')
+--------------
+
+ERROR 1292 (22007) at line 11: Incorrect date value: '2024-02-30' for column `main`.`t`.`dt` at row 1
+--------------
+INSERT INTO t (d) VALUES (1000)
+--------------
+
+ERROR 1264 (22003) at line 12: Out of range value for column 'd' at row 1
+count(*)
+0
+i	u	s	d	e	dt
+12	7	ab   	1.24	b	2024-01-05
+--------------
+UPDATE t SET i = 1000
+--------------
+
+ERROR 1264 (22003) at line 16: Out of range value for column 'i' at row 1
+==== case ac8e90ae1373eb47 lenient conversions and warnings
+Level	Code	Message
+Warning	1264	Out of range value for column 'i' at row 1
+Warning	1264	Out of range value for column 'u' at row 1
+Warning	1265	Data truncated for column 's' at row 1
+Warning	1264	Out of range value for column 'd' at row 1
+Warning	1265	Data truncated for column 'e' at row 1
+Warning	1265	Data truncated for column 'dt' at row 1
+@@warning_count
+6
+i	u	s	d	e	dt
+127	0	toolo	999.99		0000-00-00
+Level	Code	Message
+Warning	1264	Out of range value for column 'i' at row 1
+Warning	1265	Data truncated for column 's' at row 1
+i	s
+-128	abcde
+127	toolo
+i
+127
+127
+==== case ae508a158e047041 NOT NULL columns
+--------------
+INSERT INTO nn (a) VALUES (NULL)
+--------------
+
+ERROR 1048 (23000) at line 6: Column 'a' cannot be null
+--------------
+INSERT INTO nn (c) VALUES ('x')
+--------------
+
+ERROR 1364 (HY000) at line 7: Field 'a' doesn't have a default value
+Level	Code	Message
+Warning	1048	Column 'a' cannot be null
+Level	Code	Message
+Warning	1364	Field 'a' doesn't have a default value
+a	b	c
+0	5	NULL
+0	5	NULL
+0	5	y
+1	5	NULL
+==== case 6b223a08f84c0264 AUTO_INCREMENT
+id	v
+1	a
+2	b
+3	c
+4	d
+10	e
+11	f
+LAST_INSERT_ID()
+11
+max(id)
+12
+v
+zero
+==== case 10e8304e742c323f AUTO_INCREMENT=n and TRUNCATE
+id
+100
+id
+1
+id	v
+1	1
+2	2
+==== case 0c9b7497d937a7d1 ON DUPLICATE KEY UPDATE, REPLACE, INSERT IGNORE
+id	email	n
+1	a@x	100
+id	email	n
+1	c@x	7
+3	e@x	9
+id	n
+5	0
+6	0
+--------------
+INSERT INTO u VALUES (7)
+--------------
+
+ERROR 1136 (21S01) at line 16: Column count doesn't match value count at row 1
+n
+0
+==== case 579a8640a329ffe0 RETURNING
+id	n	twice
+1	1	2
+2	3	6
+id	n
+2	3
+id	n
+1	1
+==== case c389eb6c8ded9f80 INSERT ... SELECT converts
+b
+1
+2
+==== case 92a42f3474f5bb7c UPDATE and DELETE with ORDER BY and LIMIT
+a
+1
+2
+3
+a
+2
+3
+10
+count(*)
+3
+==== case 0bf59135fe988094 SELECT forms
+a
+1
+2
+a
+2
+3
+a
+3
+4
+a
+3
+b	n
+x	2
+b
+x
+y
+z
+a
+4
+1
+b
+x
+x
+a
+1
+4
+1
+1
+a
+2
+a
+3
+a
+1
+==== case 8ac0b7ec80ac2225 joins
+a	a
+1	2
+a	a
+2	3
+a	a
+3	4
+a	a
+1	NULL
+count(*)
+16
+count(*)
+16
+a
+1
+2
+3
+4
+a
+1
+3
+a	a
+NULL	1
+NULL	2
+NULL	3
+1	4
+==== case e469a0c64868994e subqueries and CTEs
+a
+1
+3
+(SELECT max(a) FROM t)	EXISTS(SELECT 1 FROM t WHERE a = 9)
+4	0
+GROUP_CONCAT(n ORDER BY n DESC SEPARATOR '-')
+3-2-1
+a
+2
+3
+4
+a
+1
+==== case 7a94134a98aee6b8 aggregates and GROUP_CONCAT
+GROUP_CONCAT(DISTINCT b ORDER BY b)	GROUP_CONCAT(a, b ORDER BY a)	GROUP_CONCAT(b SEPARATOR '')
+x,y,z	1x,2y,3x,4z	xyxz
+count(*)	count(DISTINCT b)	sum(a)	min(b)	max(b)	avg(a)
+4	3	10	x	z	2.5000
+b	sum(a)
+x	4
+y	2
+z	4
+ROUND(STDDEV_POP(a), 3)	VAR_POP(a)	ROUND(STDDEV_SAMP(a), 3)	BIT_LENGTH('ab')
+1.118	1.2500	1.291	16
+==== case 09b85bce2f7cc59e window functions
+a	row_number() OVER (PARTITION BY b ORDER BY a)
+1	1
+2	1
+3	2
+4	1
+a	sum(a) OVER w
+1	1
+2	3
+3	5
+4	7
+a	rank() OVER (ORDER BY b)	lag(a) OVER (ORDER BY a)	first_value(a) OVER (PARTITION BY b ORDER BY a DESC)
+1	1	NULL	3
+2	3	1	2
+3	1	2	3
+4	4	3	4
+==== case d82c4395a8f16a5c column names
+a	b	a + 1	7 / 2	count(*)	UPPER(b)	x y	q
+1	x	2	3.5000	1	X	1	x
+@x := 1	lit	CONCAT(b, b)
+1	lit	xx
+==== case 49320135f93506e0 collations and case-insensitive keys
+name
+bob
+count(*)
+1
+name
+Alice
+bob
+name
+Alice
+name COLLATE utf8mb4_bin
+Alice
+bob
+==== case b14a92e18b21b8c4 CHECK, DEFAULT and generated columns
+price	label	span	half	q	x	y	end
+1.50	it's	3	2.5	2	0	7	5
+price	label
+9.00	it's
+id	span	half	q	x	y
+1	3	2.5	2	0	7
+2	8	4.5	4	0	8
+==== case 152d3ce87eac1379 DEFAULT expressions
+id	a	b	c	e	f	g	h
+1	3	3.5	xy	6	2024-02-29	0	AB
+2	3	3.5	xy	6	2024-02-29	0	AB
+==== case cad7083c272a0dce views
+a	h	q	x	y	isx	ub	lb
+1	0.5000	0	0	0	1	X	x
+2	1.0000	1	0	3	0	Y	y
+3	1.5000	1	0	2	1	X	x
+4	2.0000	2	0	5	0	Z	z
+a
+3
+4
+n	total
+x	4
+y	2
+z	4
+==== case 3486b3a62cf445be ALTER TABLE and RENAME TABLE
+nick
+abc
+--------------
+UPDATE t SET nick = 'abcd'
+--------------
+
+ERROR 1406 (22001) at line 9: Data too long for column 'nick' at row 1
+Table	Create Table
+u	CREATE TABLE `u` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` varchar(5) DEFAULT NULL,
+  `nick` varchar(3) DEFAULT 'abc',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ua` (`a`),
+  KEY `ib` (`b`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+Table	Create Table
+w	CREATE TABLE `w` (
+  `id` int(11) NOT NULL,
+  `a` int(11) DEFAULT NULL,
+  `b` varchar(5) DEFAULT NULL,
+  `nick` varchar(3) DEFAULT 'abc',
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+id	a	nk
+1	10	abc
+==== case 6bda68591c647c0e CREATE INDEX and DROP
+Table	Create Table
+t	CREATE TABLE `t` (
+  `id` int(11) NOT NULL,
+  `score` int(11) DEFAULT NULL,
+  `name` varchar(10) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_name` (`name`),
+  KEY `idx_score` (`score`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+--------------
+DROP INDEX nope ON t
+--------------
+
+ERROR 1091 (42000) at line 10: Can't DROP INDEX `nope`; check that it exists
+--------------
+DROP TABLE t
+--------------
+
+ERROR 1051 (42S02) at line 12: Unknown table 'main.t'
+==== case 7b2d865f7eb75957 SHOW and DESCRIBE
+Tables_in_main
+users
+Field	Type	Null	Key	Default	Extra
+id	int(11) unsigned	NO	PRI	NULL	auto_increment
+email	varchar(255)	NO	UNI	NULL	
+status	enum('active','banned')	NO	MUL	active	
+score	decimal(10,2)	YES		NULL	
+qty	smallint(6)	NO		0	
+flag	tinyint(1)	YES		1	
+note	text	YES		NULL	
+b	varbinary(16)	YES		NULL	
+Field	Type	Null	Key	Default	Extra
+status	enum('active','banned')	NO	MUL	active	
+score	decimal(10,2)	YES		NULL	
+Level	Code	Message
+Note	1050	Table 'users' already exists
+==== case 6f144af7812623dc information_schema
+TABLE_SCHEMA	TABLE_NAME	TABLE_TYPE
+main	t	BASE TABLE
+main	v	VIEW
+COLUMN_NAME	DATA_TYPE	COLUMN_TYPE	IS_NULLABLE	COLUMN_KEY	EXTRA
+id	int	int(11)	NO	PRI	auto_increment
+name	varchar	varchar(20)	NO		
+==== case 1c0ca2267e7636e7 sql_mode switches
+a
+a
+a
+5
+'a' || 'b'	'a' || NULL	'a' || 'b' || 'c'
+ab	NULL	abc
+LENGTH('a\nb')	LENGTH('\\')
+4	2
+'a_c' LIKE 'a\_c'	'abc' LIKE 'a\_c'
+1	0
+'' IS NULL
+1
+@@sql_mode
+STRICT_TRANS_TABLES,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,TRADITIONAL,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION
+@@sql_mode
+STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION
+==== case 6f4c4d8ec9afbdb9 user variables
+@a * 2	@b	@c	@d := 5	@d + 1
+20	x	NULL	5	6
+@@session.autocommit	@@sql_mode = @@SESSION.sql_mode
+1	1
+==== case 472c81e4030b826c transactions
+a
+1
+count(*)
+1
+==== case cf2d37785a5f1189 sequences
+NEXT VALUE FOR s	NEXTVAL(s)	LASTVAL(s)
+10	15	15
+PREVIOUS VALUE FOR s
+15
+id	v
+20	1
+==== case aad2a74250c8deec mysqldump output
+id	name	price
+1	pen	1.50
+2	book	12.00
+3	cup	NULL
+max(id)
+4
+==== case 9550b6172d69cc38 foreign keys
+count(*)
+0
+==== case 38d8a74b24ca48c8 ANALYZE TABLE
+Table	Op	Msg_type	Msg_text
+main.t	analyze	status	OK
+Table	Op	Msg_type	Msg_text
+main.t	analyze	status	OK
+Table	Op	Msg_type	Msg_text
+main.t	analyze	status	OK
+main.nosuch	analyze	Error	Table 'main.nosuch' doesn't exist
+main.nosuch	analyze	status	Operation failed
+Table	Op	Msg_type	Msg_text
+main.t	analyze	status	Engine-independent statistics collected
+main.t	analyze	status	OK
+Table	Op	Msg_type	Msg_text
+main.v	analyze	Error	'main.v' is not of type 'BASE TABLE'
+main.v	analyze	status	Operation failed
+b	count(*)
+1	2
+==== case 65ddd1e5002a2ddd errors
+--------------
+SELECT @@nope
+--------------
+
+ERROR 1193 (HY000) at line 5: Unknown system variable 'nope'
+--------------
+DROP TABLE nope
+--------------
+
+ERROR 1051 (42S02) at line 6: Unknown table 'main.nope'
+--------------
+CREATE TABLE t (a INT, a INT)
+--------------
+
+ERROR 1060 (42S21) at line 7: Duplicate column name 'a'
+--------------
+CREATE TABLE t (a INT, KEY (b))
+--------------
+
+ERROR 1072 (42000) at line 8: Key column 'b' doesn't exist in table
+--------------
+CREATE TABLE t (d DECIMAL(70,2))
+--------------
+
+ERROR 1426 (42000) at line 9: Too big precision specified for 'd'. Maximum is 65
+--------------
+CREATE TABLE t (d DECIMAL(10,40))
+--------------
+
+ERROR 1425 (42000) at line 10: Too big scale specified for 'd'. Maximum is 38
+--------------
+CREATE TABLE t (d DECIMAL(5,6))
+--------------
+
+ERROR 1427 (42000) at line 11: For float(M,D), double(M,D) or decimal(M,D), M must be >= D (column 'd')
+--------------
+SELECT * FROM information_schema.nope
+--------------
+
+ERROR 1109 (42S02) at line 12: Unknown table 'nope' in information_schema
+==== case 2d789c5deb35b3fa JSON_EXTRACT and paths
+a	b	c
+{"c": [1, 2, {"d": "x"}]}	"x"	[1, 2]
+a	b	c	d
+[1, 1]	[[1, 2], 2]	[1]	[{"b": 1}, {"b": 1}]
+a	b	c	d	e	f
+3	[1, 2]	2	3	[2, 3]	NULL
+a	b	c	d	e
+[{"a": 1}, 1]	[1, 2, 3]	[1, 2]	[1, 2]	[1, 3]
+a	b	c	d	e	f
+1	{"a": 1}	1	1	2	2
+a	b	c	d	e	f
+NULL	NULL	1	NULL	NULL	NULL
+a	b	c	d	e
+"x\ny"	[true, null, 1.50, -0, 1e2]	"\u00e9"	[1]	1
+a	b	c
+NULL	NULL	NULL
+a	b	c	d
+1	0	3	1
+==== case 3486bf843cbaa035 JSON_VALUE, JSON_QUERY, JSON_UNQUOTE, JSON_QUOTE
+a	b	c	d	e	f
+1	x	NULL	NULL	1	1.50
+a	b	c	d	e	f
+é	1	1	0	1	1
+a	b	c	d	e	f
+{"b":1}	NULL	[1, 2]	{"b" : 1}	[1]	NULL
+a	b	c	d	e	f
+aAb	abc	é	[1]	NULL	"abc
+a	b	c	d	e
+	"	a	a	x"y
+a	b	c	d	e	f	g
+"a\"b"	"x\ny"	NULL	""	"é/\\"	NULL	"\u0001"
+==== case 4137ba45a4e303ba JSON_OBJECT and JSON_ARRAY
+a
+{"a": 1, "b": "x", "c": null, "d": true, "e": 1.5, "f": [1, 2]}
+a	b	c	d	e
+{}	[]	[1, "a", null, "q\"t"]	{"a": "{\"x\":1}"}	{"a": {"x": 1}}
+a	b	c	d	e
+{"a": 1, "a": 2}	{"": 1}	{"": ""}	[null]	[""]
+a	b	c	d	e
+{"k": [1]}	["1"]	["s"]	["a"]	["[\"a\"]"]
+a	b	c
+[1.5, 1, 1e20, 0.0000001, 0.5, -12500000000]	[{"a": 1}, []]	[1e15, 1e16, 123456789012345678]
+a	b
+[true, false, false, false, true, false, true, true, true]	{"a": true}
+a	b	c	d
+{"a": "x\"y\\z/é\t"}	["\u0001"]	["a\nb"]	["é"]
+a	b	c	d	e
+{"a": [1, 2]}	[{"a" : 1}]	[[1,2]]	[[1,2]]	[[1]]
+a	b	c	d	e	f
+["$[0]"]	["INTEGER"]	[[1.0E0]]	[[2]]	["\"x\""]	["[1]"]
+a	b	c	d	e
+[[2]]	[[0, 1]]	[[1]]	[{"a": 1}]	[[1, 2]]
+--------------
+SELECT JSON_OBJECT('a')
+--------------
+
+ERROR 1582 (42000) at line 15: Incorrect parameter count in the call to native function 'JSON_OBJECT'
+==== case 489cae88cef7d44b JSON predicates and properties
+a	b	c	d
+1	1	1	0
+a	b	c	d	e	f
+1	1	0	1	1	1
+a	b	c	d	e	f
+0	NULL	1	1	NULL	NULL
+a	b	c	d	e	f	g
+1	1	1	0	1	0	0
+a	b	c	d	e
+1	0	1	1	NULL
+a	b	c	d	e	f
+1	0	1	NULL	1	NULL
+a	b	c	d	e	f	g
+["a", "b"]	["c"]	NULL	[]	["a"]	NULL	NULL
+a	b	c	d	e	f	g	h
+3	2	1	2	NULL	0	NULL	NULL
+a	b	c	d	e	f	g	h
+1	1	2	4	1	2	NULL	1
+a	b	c	d	e	f	g	h	i	j	k
+OBJECT	ARRAY	STRING	INTEGER	DOUBLE	BOOLEAN	NULL	INTEGER	DOUBLE	DOUBLE	NULL
+a	b	c	d	e	f	g	h	i
+1	0	0	NULL	1	1	0	1	1
+a	b	c	d	e	f	g
+1	0	1	NULL	NULL	1	0
+a	b	c	d	e	f	g	h
+1	0	1	1	0	1	0	1
+--------------
+SELECT JSON_CONTAINS_PATH('{"a":1}', 'one')
+--------------
+
+ERROR 1582 (42000) at line 18: Incorrect parameter count in the call to native function 'JSON_CONTAINS_PATH'
+==== case d2e7b550dcbc8cdb JSON_SET, JSON_INSERT, JSON_REPLACE, JSON_REMOVE
+a	b	c
+{"a": 2, "b": "x"}	{"a": 1, "b": "x"}	{"a": 2}
+a	b	c	d	e
+[1, 2, 9]	[[1], 2]	{"a": 1}	[1, 2]	{"a": {"b": 1, "c": null}}
+a	b	c	d	e
+{"a": 1, "b": "{\"x\":1}"}	{"a": 1, "b": {"x": 1}}	{"a": 1, "c": [1, 2], "b": 1}	5	NULL
+a	b	c	d
+{"a": 5, "c": [1, 2]}	{"a": 1, "b": 5}	[5, 2]	{"a": {"x": 2}}
+a	b	c	d	e
+5	[1]	{"a": 1.5, "c": true}	[1, 9]	[1, 9]
+a	b	c	d	e	f	g
+{"a": [1, 9]}	[1]	{"a": "2"}	[1]	NULL	NULL	NULL
+a	b	c	d
+{"a": [1, 2]}	{"a": 1, "b": "1"}	{"a": 1, "b": 2}	NULL
+a	b	c	d	e
+{"b": 2}	[1, 3]	{"a": 1}	[3]	NULL
+a	b	c	d	e
+{"a": 1}	NULL	{"a": {}}	[1]	NULL
+--------------
+SELECT JSON_SET('{"a":1}', '$.b')
+--------------
+
+ERROR 1582 (42000) at line 14: Incorrect parameter count in the call to native function 'JSON_SET'
+==== case cb1ac7956e22b419 JSON_ARRAY_APPEND, JSON_ARRAY_INSERT, JSON_MERGE
+a	b	c	d
+[1, 2, 3]	{"a": [1, 2]}	{"a": [1, 2, 3]}	NULL
+a	b	c	d	e
+[1, [2, 3]]	[1, [2]]	[1, "[2]"]	[{"a": 1}, 2]	NULL
+a	b	c	d	e
+[0, 1, 2]	[1, 2, 9]	{"a": [1, 2]}	NULL	[1, [3, 2]]
+a	b	c
+{"a": 1}	[1, "y", "x", 2, 3]	NULL
+a	b	c	d	e	f
+[1, 2]	{"a": [1, 2], "b": 3}	[1, 2]	[{"a": 1}, 1]	[1, {"a": 1}]	[1, 2, 3]
+a	b	c	d
+{"a": {"x": 1, "y": 2}}	{"a": 1, "b": [2, 3], "c": 4}	NULL	{"a": 1, "b": [1, 2]}
+a	b	c	d	e
+{"b": 2, "c": 3}	{"a": {"x": 1, "y": 2}}	[2]	NULL	NULL
+a	b	c	d
+1	{}	{"a": {"b": {"c": 1, "d": 2}}}	{"a": {}}
+--------------
+SELECT JSON_MERGE('[1]')
+--------------
+
+ERROR 1582 (42000) at line 13: Incorrect parameter count in the call to native function 'JSON_MERGE'
+==== case b94fc9b06d558590 JSON_SEARCH
+a	b	c	d	e
+"$[0]"	["$[0]", "$[2].c"]	"$[0]"	NULL	"$.a[1]"
+a	b	c	d	e
+"$[0]"	"$.b.c"	"$[0]"	"$[0]"	"$[0]"
+a	b	c	d
+["$.a", "$.b[0]", "$.b[1].c"]	"$.a b"	["$[2]", "$[3]"]	"$[0]"
+a	b	c	d	e
+"$[1]"	"$"	NULL	NULL	NULL
+a	b
+"$[0].a[0]"	"$[0]"
+==== case dd064623213bc62c JSON formatting functions
+a	b	c	d	e	f	g
+{"a":[1,2],"b":{"c":1}}	{"a": [1, 2], "b": {"c": 1}}	1.50	"x"	NULL	[]	{}
+a	b	c	d
+[1,"a b",{"c":"d e"}]	[1, "a b", {"c": "d e"}, []]	NULL	1
+a
+{~    "a": ~    [~        1,~        2~    ],~    "b": ~    {~        "c": 1~    },~    "d": ~    [],~    "e": ~    {~    }~}
+a	b	c
+[~    1,~    {~        "a": 2~    }~]	[~  1,~  {~    "a": 2~  }~]	[~{~"a": 1~},~2~]
+a	b	c	d	e
+{~}	[~    [~        1,~        []~    ],~    {~        "a": ~        {~        }~    },~    [~        {~        }~    ]~]	"s"	1	[]
+a
+{~    "a": ~    {~        "b": ~        [~            1,~            {~                "c": 2~            }~        ],~        "d": "x"~    }~}
+a	b	c
+{"a":[1.5E0,2.0E1,"x"],"b":1.0E0,"c":{"y":null,"z":true}}	1.0E0	[1.0E-1,0.0E0,1.0E2]
+a	b	c	d
+[1.23456E2,-1.0E0,1.0E300,1.23E-4,1.234567890123456789E19,"a\u0041","é"]	{"A":1.0E0,"a":1.0E0,"aa":2.0E0,"ab":1.0E0,"b":1.0E0}	{"a":1.0E0,"a":2.0E0}	[true,null,{},[]]
+==== case f79d4030334c4e51 JSON columns and aggregates
+id	a	b	c	d	e
+1	{"a": {"k" : 3, "l":[1, 2]}}	[{"k" : 3, "l":[1, 2]}, "{\"x\":1}"]	{"a": {"k": 3, "l": [1, 2]}}	{"a": "{\"x\":1}"}	[{"k": 3, "l": [1, 2]}]
+2	{"a": {"a":2,"b":"y"}}	[{"a":2,"b":"y"}, "y"]	{"a": {"a": 2, "b": "y"}}	{"a": "y"}	[{"a": 2, "b": "y"}]
+3	{"a": null}	[null, null]	{"a": null}	{"a": null}	[null]
+a	b	c
+[{"k" : 3, "l":[1, 2]},{"a":2,"b":"y"},null]	["{\"x\":1}","y",null]	{"1":{"k" : 3, "l":[1, 2]}, "2":{"a":2,"b":"y"}, "3":null}
+a	b	c	d	e	f	g
+[1, 2]	[1, 2]	3	{"k":3,"l":[1,2]}	{"k": 3, "l": [1, 2]}	{"k": 3, "l": [1, 2]}	OBJECT
+a	b	c	d
+[1,2,3]	[3,2,1]	[1]	[1,2]
+a	b	c
+[{"i": 1},{"i": 2},{"i": 3}]	[true,false,false]	[[1, "q"],[2, "q"],[3, "q"]]
+a
+NULL
+a
+NULL
+a	b	c
+1	y	{"n": [1,2,3]}
+--------------
+SELECT JSON_ARRAYAGG(id) OVER () FROM t
+--------------
+
+ERROR 1235 (42000) at line 15: This version of MariaDB doesn't yet support 'JSON_ARRAYAGG() aggregate as window function'
+==== case c5c7645aa8c80f7f JSON in the schema
+k	j
+3	{"k":3}
+x	y
+3	{"a": 3, "j": {"k":3}}
+j	k
+{"k": 3, "c": {"x": true}}	3
+==== case 899cda3461b9b832 JSON_TABLE
+rn	a	b	e
+1	1	x	1
+2	2	dflt	0
+x	n
+1	10
+1	20
+2	NULL
+a	b
+0	0
+a	s
+{"b":1}	NULL
+[1,2]	NULL
+3	3
+a	b
+1	1
+2	2
+a	b	c	o
+1	1	NULL	NULL
+1	2	NULL	NULL
+1	NULL	3	1
+1	NULL	4	2
+a	b
+x	0
+f	v	bb
+1.234	1.	1
+a
+2
+a	b
+1	NULL
+a	i
+true	1
+false	0
+NULL	NULL
+s	0
+1.5	2
+count(*)
+3
+x	o
+1	1
+2	1
+ERROR 4176 (HY000) at line 19: Field 'a' can't be set for JSON_TABLE 'jt'.
+ERROR 4038 (HY000) at line 20: Syntax error in JSON text in argument 1 to function 'JSON_TABLE' at position 1
+--------------
+SELECT jt.* FROM JSON_TABLE('[{"a":1}]', '$[*]' COLUMNS (a INT PATH '$.a', a INT PATH '$.a')) AS jt
+--------------
+
+ERROR 1060 (42S21) at line 21: Duplicate column name 'a'
+--------------
+SELECT jt.* FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH '$'))
+--------------
+
+ERROR 4177 (HY000) at line 22: Every table function must have an alias.
+ERROR 4178 (HY000) at line 23: Can't store an array or an object in the scalar column 'c' of JSON_TABLE 'jt'.
+--------------
+SELECT jt.* FROM JSON_TABLE('[1]', '$[*]' COLUMNS (v INT PATH 'bad')) AS jt
+--------------
+
+ERROR 4042 (HY000) at line 24: Syntax error in JSON path in argument 2 to function 'JSON_TABLE' at position 1
+==== case 8b75669303ffc026 JSON_TABLE conversions and joins
+a	b
+1	5
+a	b	c	d	e
+[1,2]	NULL	NULL	NULL	9
+3	3	3	3	3
+x
+1
+d	t	t2	bi	ti
+2024-01-02	202	202	2024	127
+0000-00-00	abc	abc	0	0
+ti	u	i
+127	300	300
+-5	0	-5
+127	1000	1000
+12	12	12
+3	3	3
+4	4	4
+a	b	m
+1	1	7
+1	1	8
+1	2	NULL
+o	a	o2	b
+1	1	NULL	NULL
+2	2	NULL	NULL
+a	b
+1	2
+a	b
+1	0
+a
+x
+a	b
+NULL	2
+a
+1
+x	v
+[1,2]	1
+[1,2]	2
+v	w
+1	2
+v	w
+é	{"x":1}
+d	t
+1.5	1.5
+1	true
+NULL	NULL
+n
+2
+id	v
+1	1
+1	2
+id	v
+1	NULL
+2	NULL
+id	j	v	id
+1	{"k" : 3, "l":[1, 2]}	1	1
+1	{"k" : 3, "l":[1, 2]}	2	2
+v
+1
+v	w
+1	NULL
+k	z
+1	1
+v
+1
+2
+==== case b8c7472cd53eb3e0 databases: CREATE DATABASE and db.t
+--------------
+CREATE DATABASE d1
+--------------
+
+ERROR 1007 (HY000) at line 6: Can't create database 'd1'; database exists
+Level	Code	Message
+Note	1007	Can't create database 'd1'; database exists
+--------------
+CREATE DATABASE main
+--------------
+
+ERROR 1007 (HY000) at line 9: Can't create database 'main'; database exists
+DATABASE()	SCHEMA()
+main	main
+a	b
+2	x
+3	x
+a	b
+2	x
+3	x
+a	a
+1	2
+1	3
+count(*)
+2
+a	b
+1	copy!
+2	x
+--------------
+SELECT * FROM d1.nope
+--------------
+
+ERROR 1146 (42S02) at line 23: Table 'd1.nope' doesn't exist
+--------------
+SELECT * FROM nodb.t
+--------------
+
+ERROR 1146 (42S02) at line 24: Table 'nodb.t' doesn't exist
+--------------
+CREATE TABLE nodb.t (a INT)
+--------------
+
+ERROR 1049 (42000) at line 25: Unknown database 'nodb'
+--------------
+CREATE TABLE d1.t (a INT)
+--------------
+
+ERROR 1050 (42S01) at line 26: Table 't' already exists
+Tables_in_d1
+t
+Tables_in_main
+t
+Database (d%)
+d1
+--------------
+SHOW TABLES FROM nodb
+--------------
+
+ERROR 1049 (42000) at line 30: Unknown database 'nodb'
+==== case 42ce82d09d6a685a databases: USE
+DATABASE()
+d1
+a	b
+5	10
+6	20
+a
+1
+a	b
+5	11
+7	30
+a
+42
+Tables_in_d1
+t
+Field	Type	Null	Key	Default	Extra
+a	int(11)	NO	PRI	NULL	auto_increment
+b	int(11)	YES		NULL	
+--------------
+SELECT * FROM nope
+--------------
+
+ERROR 1146 (42S02) at line 21: Table 'd1.nope' doesn't exist
+--------------
+CREATE TABLE t (x INT)
+--------------
+
+ERROR 1050 (42S01) at line 22: Table 't' already exists
+ERROR 1049 (42000) at line 23: Unknown database 'nodb'
+DATABASE()
+d1
+DATABASE()	a
+main	1
+Tables_in_main
+t
+==== case e88a73d86a08379b databases: DDL in a database
+TABLE_NAME	INDEX_NAME	SEQ_IN_INDEX	COLUMN_NAME	NON_UNIQUE
+t	kv	1	v	1
+t	kw	1	w	1
+t	PRIMARY	1	id	0
+id	v
+2	b
+Tables_in_d2
+u
+Tables_in_main
+u
+id	v	w
+1	a	2
+2	b	3
+INDEX_NAME
+kv
+kw
+PRIMARY
+--------------
+DROP TABLE d1.nope
+--------------
+
+ERROR 1051 (42S02) at line 28: Unknown table 'd1.nope'
+--------------
+DROP TABLE nodb.nope
+--------------
+
+ERROR 1051 (42S02) at line 30: Unknown table 'nodb.nope'
+==== case f11a84d42b4e122d databases: information_schema
+TABLE_SCHEMA	TABLE_NAME	TABLE_TYPE
+d1	t	BASE TABLE
+d1	v	VIEW
+main	t	BASE TABLE
+TABLE_SCHEMA	TABLE_NAME	COLUMN_NAME	COLUMN_TYPE	IS_NULLABLE	COLUMN_KEY	EXTRA
+d1	t	id	int(11)	NO	PRI	auto_increment
+d1	t	n	varchar(5)	NO		
+SCHEMA_NAME	DEFAULT_CHARACTER_SET_NAME	DEFAULT_COLLATION_NAME
+d1	utf8mb4	utf8mb4_general_ci
+d2	latin1	latin1_swedish_ci
+main	utf8mb4	utf8mb4_general_ci
+TABLE_SCHEMA	TABLE_NAME
+d1	v
+TABLE_NAME
+t
+v
+Database	Create Database
+d1	CREATE DATABASE `d1` /*!40100 DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci */
+Database	Create Database
+d2	CREATE DATABASE `d2` /*!40100 DEFAULT CHARACTER SET latin1 COLLATE latin1_swedish_ci */
+--------------
+SHOW CREATE DATABASE nodb
+--------------
+
+ERROR 1049 (42000) at line 18: Unknown database 'nodb'
+==== case 9e9b4ac94bc7ebd5 databases: DROP DATABASE
+NEXT VALUE FOR d1.s	NEXT VALUE FOR d1.s
+1	2
+--------------
+SELECT * FROM d1.t
+--------------
+
+ERROR 1146 (42S02) at line 13: Table 'd1.t' doesn't exist
+--------------
+DROP DATABASE d1
+--------------
+
+ERROR 1008 (HY000) at line 14: Can't drop database 'd1'; database doesn't exist
+Level	Code	Message
+Note	1008	Can't drop database 'd1'; database doesn't exist
+DATABASE()
+NULL
+--------------
+SELECT * FROM t
+--------------
+
+ERROR 1046 (3D000) at line 23: No database selected
+--------------
+SHOW TABLES
+--------------
+
+ERROR 1046 (3D000) at line 24: No database selected
+--------------
+CREATE TABLE t (a INT)
+--------------
+
+ERROR 1046 (3D000) at line 25: No database selected
+DATABASE()
+main
+==== case 1308a2193bc05f9a databases: renames, sequences and keys across databases
+TABLE_SCHEMA	TABLE_NAME
+d1	ra2
+d1	rb2
+a
+1
+2
+3
+id	id
+1	1
+NEXT VALUE FOR s	NEXT VALUE FOR d1.s
+10	11
+PREVIOUS VALUE FOR d1.s
+11
+JSON_EXTRACT(doc, '$.a[1]')	JSON_OBJECT('d', doc)
+2	{"d": {"a": [1, 2]}}
+id	JSON_LENGTH(d1.j.doc)
+1	1
+Field	Type	Null	Key	Default	Extra
+a	int(11)	NO	PRI	NULL	auto_increment
+Tables_in_d1
+j
+ra2
+rb2

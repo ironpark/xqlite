@@ -35,7 +35,7 @@ zig-out/bin/xqt list            # interop 모듈, 플래너 케이스 파일, �
 | 명령 | 확인하는 것 | 기준 |
 | --- | --- | --- |
 | `zig build test` | 단위 테스트, 문서·예제의 이름, 전역 상태, 시드 퍼저 스모크 | — |
-| `zig build check` | 아래의 대부분을 병렬로 한 번에: 단위 테스트, `xqt` 자체의 테스트, `xqt interop`, `xqt planner`, `xqt dialect-diff pg`(기록과), `fuzzcheck` (`-Dslt`, `-Dfuzz`, `-Dfast`로 더) | 아래와 같음 |
+| `zig build check` | 아래의 대부분을 병렬로 한 번에: 단위 테스트, `xqt` 자체의 테스트, `xqt interop`, `xqt planner`, `xqt dialect-diff`(네 방언, 기록과), `fuzzcheck` (`-Dslt`, `-Dfuzz`, `-Dfast`로 더) | 아래와 같음 |
 | `xqt interop [NAME...]` | DB 파일, SQL 결과, 셸 출력, PRAGMA, WAL, 크래시 복구를 sqlite3와 교차 비교. 모듈은 [sqlite3 교차 검증](#sqlite3-교차-검증) | `--sqlite3`/`SQLITE3` (3.54.1) |
 | `xqt planner [FILE...]` | 쿼리 결과(sqlite3와), `EXPLAIN QUERY PLAN`·바이트코드(xqlite의 기록 `tools/planner/expected/*.plan`과) | `--sq`/`SQ` (3.54.1, 주석 없는 빌드) |
 | `xqt planner gen basic\|hard ...` | 무작위 플래너 케이스 생성 | — |
@@ -44,9 +44,9 @@ zig-out/bin/xqt list            # interop 모듈, 플래너 케이스 파일, �
 | `xqlite fuzzcheck` | SQLite 퍼즈 코퍼스에서 크래시·메모리 누수·close 실패 | — |
 | `zig build fuzz` | 시드 퍼저: `btree_model`, `btree_corrupt`, `btree_sqlite3`, `ir_roundtrip`, `ir_ext`(`$XQT_EXT`의 확장으로) | — |
 | `xqt dialect-diff pg [--live\|--record]` | PostgreSQL 방언을 PostgreSQL 18의 출력과 차등 비교. 기본은 저장소의 기록(`tools/dialect/pg-expected`)과 | 기록; `--live`·`--record`는 PostgreSQL 서버(podman) |
-| `xqt dialect-diff mariadb --live` | MariaDB 방언을 실제 MariaDB 11과 차등 비교 | MariaDB 서버(podman) |
-| `xqt dialect-diff mssql --live` | MSSQL(T-SQL) 방언을 실제 SQL Server(Azure SQL Edge, 엔진 15.0)와 차등 비교 | SQL Server 서버(podman)와 go-sqlcmd |
-| `xqt dialect-diff oracle --live` | Oracle 방언을 실제 Oracle Database 23ai와 차등 비교 | Oracle 서버(podman) |
+| `xqt dialect-diff mariadb [--live\|--record]` | MariaDB 방언을 MariaDB 11의 출력과 차등 비교. 기본은 기록(`tools/dialect/maria-expected`)과 | 기록; `--live`·`--record`는 MariaDB 서버(podman) |
+| `xqt dialect-diff mssql [--live\|--record]` | MSSQL(T-SQL) 방언을 SQL Server(Azure SQL Edge, 엔진 15.0)의 출력과 차등 비교. 기본은 기록(`tools/dialect/mssql-expected`)과 | 기록; `--live`·`--record`는 SQL Server 서버(podman)와 go-sqlcmd |
+| `xqt dialect-diff oracle [--live\|--record]` | Oracle 방언을 Oracle Database Free 23의 출력과 차등 비교. 기본은 기록(`tools/dialect/oracle-expected`)과 | 기록; `--live`·`--record`는 Oracle 서버(podman) |
 | `xqt wire-diff pg [--live\|--record]` | psql로 PostgreSQL 18과 `xqlite serve --pg`를 차등 비교(메타 명령, 클라이언트·ORM의 카탈로그 질의). 기본은 기록과 | psql 18(호스트, 없으면 podman); `--live`·`--record`는 PostgreSQL 서버(podman) |
 | `xqt wire-diff pg --regress` | PostgreSQL 18 회귀 테스트 일부를 `xqlite serve --pg`에서 돌려 문장별 통과율 | psql 18(호스트, 없으면 podman) |
 | `xqt bench [WORKLOAD...]` | 같은 작업의 xqlite·sqlite3 실행 시간 | `--sqlite3`/`SQLITE3` |
@@ -163,7 +163,7 @@ zig build check -Dfast=true     # capi-fast도 (약 90초)
 - `zig build test-minimal`: 방언·확장을 모두 뺀 엔진의 테스트
 - `xqt interop`: 모든 interop 모듈(`ext`에는 같은 빌드의 확장을 `--ext`로 넘김)
 - `xqt planner --known tools/planner/known-failures.list`: `vtablog.txt`를 뺀 모든 케이스 파일
-- `xqt dialect-diff pg`: PostgreSQL 방언이 빌드에 들어 있으면 기록해 둔 PostgreSQL의 출력과 비교(서버 없이, [방언 차등 테스트](#방언-차등-테스트))
+- `xqt dialect-diff pg|mariadb|mssql|oracle`: 빌드에 들어 있는 방언마다 기록해 둔 서버의 출력과 비교(서버 없이, [방언 차등 테스트](#방언-차등-테스트))
 - `xqlite fuzzcheck`: `ref/sqlite/test/fuzzdata1.db`..`fuzzdata8.db`를 파일마다 프로세스 하나로
 - `-Dslt=true`이면 `xqt slt ref/sqllogictest/test`
 - `-Dfuzz=true`이면 `btree_model`, `btree_corrupt`, `btree_sqlite3`, `ir_roundtrip`, `ir_ext`(같은 빌드의 확장으로)를 무작위 시드로 한 번씩
@@ -504,8 +504,9 @@ zig build fuzz -- smoke      # 모든 퍼저를 고정 시드로 짧게
 
 - 기록은 케이스 파일마다 텍스트 파일 하나입니다. 머리의 `# ` 줄은 어느 명령이 어느 서버로 만들었는지(`# server: PostgreSQL 18.6 on ...`, wire-diff는 `# client: psql (PostgreSQL) 18.6`도), 그 뒤로 케이스마다 `==== case HASH NAME` 줄과 클라이언트가 찍은 출력 그대로입니다. 정규화는 비교할 때 하므로 정규화를 고쳐도 다시 기록할 필요가 없고, git diff로 서버 출력이 어떻게 바뀌었는지 그대로 보입니다.
 - `HASH`는 기록할 때 케이스 글(wire-diff는 파일의 셋업과 `mask-oids`도)의 SHA-256 앞 8바이트입니다. 기록에 없는 케이스는 `NOT RECORDED`, 글이 바뀐 케이스는 `STALE RECORDING`으로 따로 찍고 실패로 셉니다. 케이스를 고치거나 더하면 `--record`로 다시 기록합니다.
-- 기록이 있는 방언(지금은 PostgreSQL, `build.zig`의 `recorded_dialects`)은 `zig build check`에서 기본 모드로 돕니다. 나머지 방언은 아직 기록이 없어 `--live`로 돌리고, 서버를 띄운 뒤 `--record`로 기록을 만들면 됩니다(`tools/dialect/maria-expected` ...).
+- 네 방언 모두 기록이 있고(`build.zig`의 `recorded_dialects`) `zig build check`에서 기본 모드로 돕니다. 기록은 `tools/dialect/`의 `pg-expected`, `maria-expected`, `mssql-expected`, `oracle-expected`에 있습니다.
 - `--live`·`--record`는 서버에 닿지 않으면 바로 실패하고 컨테이너를 띄우는 명령을 알려 줍니다.
+- podman 대신 docker를 쓰면 접속 명령의 환경 변수(`PG_PSQL`, `MARIA_CLIENT`, `MSSQL_CLIENT`, `ORA_SQLPLUS`)를 `docker exec -i ...`로 줍니다.
 
 ### PostgreSQL
 
@@ -527,9 +528,11 @@ zig-out/bin/xqt dialect-diff pg --record            # tools/dialect/pg-expected/
 ```sh
 podman run -d --name xq-maria -e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb:11
 zig build tools
-zig-out/bin/xqt dialect-diff mariadb --live [cases-file]   # 기본: tools/dialect/maria-cases.txt (기록은 아직 없음)
+zig-out/bin/xqt dialect-diff mariadb --live [cases-file]   # 기본: tools/dialect/maria-cases.txt
+zig-out/bin/xqt dialect-diff mariadb --record              # tools/dialect/maria-expected/maria-cases.out을 다시 씀
 ```
 
+- 기준은 MariaDB 11(`mariadb:11`, 기록은 11.8.10)입니다.
 - 서버 접속 명령은 `MARIA_CLIENT`로 바꿉니다(기본 `podman exec -i xq-maria mariadb -uroot`).
 - 케이스마다 `main`이라는 빈 데이터베이스(xqlite의 스키마 이름)에서, collation `utf8mb4_general_ci`로 시작합니다. 케이스와 MariaDB의 오류 메시지가 `main`이라는 이름을 쓰므로 서버에서는 한 번에 한 케이스씩 돌고, xqlite 쪽만 병렬로 돕니다.
 - 소수부가 있는 수는 끝의 0을 떼고 비교합니다. MariaDB의 DECIMAL은 `3.5000`, 방언의 REAL은 `3.5`로 출력하기 때문입니다.
@@ -541,7 +544,8 @@ podman run -d --name xq-mssql -e ACCEPT_EULA=1 -e MSSQL_SA_PASSWORD='Xq_Passw0rd
   -e MSSQL_MEMORY_LIMIT_MB=2048 mcr.microsoft.com/azure-sql-edge:latest
 podman cp sqlcmd xq-mssql:/tmp/sqlcmd                # go-sqlcmd, linux-arm64
 zig build tools
-zig-out/bin/xqt dialect-diff mssql --live [cases-file]     # 기본: tools/dialect/mssql-cases.txt (기록은 아직 없음)
+zig-out/bin/xqt dialect-diff mssql --live [cases-file]     # 기본: tools/dialect/mssql-cases.txt
+zig-out/bin/xqt dialect-diff mssql --record                # tools/dialect/mssql-expected/mssql-cases.out을 다시 씀
 ```
 
 - arm64 호스트에서 `mcr.microsoft.com/mssql/server`(amd64 전용)는 qemu 에뮬레이션에서 segfault로 죽으므로, arm64 빌드가 있는 Azure SQL Edge(SQL Server 엔진)를 씁니다. 이미지에 sqlcmd가 없어 go-sqlcmd를 복사해 둡니다.
@@ -556,9 +560,12 @@ zig-out/bin/xqt dialect-diff mssql --live [cases-file]     # 기본: tools/diale
 podman run -d --name xq-ora -e ORACLE_PASSWORD=xqpass -e APP_USER=xq -e APP_USER_PASSWORD=xqpass \
   gvenzl/oracle-free:23-slim-faststart
 zig build tools
-zig-out/bin/xqt dialect-diff oracle --live [cases-file]    # 기본: tools/dialect/oracle-cases.txt (기록은 아직 없음)
+zig-out/bin/xqt dialect-diff oracle --live [cases-file]    # 기본: tools/dialect/oracle-cases.txt
+zig-out/bin/xqt dialect-diff oracle --record               # tools/dialect/oracle-expected/oracle-cases.out을 다시 씀
 ```
 
+- 기준은 `gvenzl/oracle-free:23-slim-faststart`입니다. 기록한 이미지의 버전은 23.26.4이고, 서버는 스스로를 "Oracle AI Database 26ai Free"라고 부릅니다.
+- 다시 기록하면 서버가 붙이는 제약 이름(`SYS_C008945` ...)이 git diff에 나옵니다. 오류는 ORA- 코드로 비교하므로 결과에는 영향이 없습니다.
 - 서버 접속 명령은 `ORA_SQLPLUS`로 바꿉니다(기본 `podman exec -i xq-ora sqlplus -s -L xq/xqpass@FREEPDB1`). arm64 macOS의 podman(메모리 약 4 GiB)에서도 `23-slim-faststart` 이미지가 돕니다. 다른 큰 컨테이너와 함께 띄우면 메모리가 모자랄 수 있습니다.
 - SQL*Plus는 `SET MARKUP CSV ON DELIMITER |`로 행과 머리글을 내고, 케이스마다 사용자 XQ의 테이블·뷰·시퀀스를 지우고 `NLS_DATE_FORMAT`/`NLS_TIMESTAMP_FORMAT`을 방언이 저장하는 형식(`YYYY-MM-DD HH24:MI:SS[.FF6]`)으로 맞춘 뒤 시작합니다.
 - 오류는 ORA- 코드로 비교합니다. 실행 중 제약 위반도 ORA- 코드로 나옵니다(`ORA-00001` ...). SQLite 문구로 나오는 것(`UNIQUE constraint failed` ..., SQLite 방언으로 컴파일한 SQL)은 Oracle이 같은 경우에 내는 코드로 맞춥니다.

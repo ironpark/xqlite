@@ -11,7 +11,7 @@ MSSQL 방언은 순수 Zig 단위 테스트, SQLite 상호운용성 검증, 실�
 ```mermaid
 flowchart LR
     Unit["단위 테스트 (Zig)"] --> Interop["SQLite 상호운용 검증 (interop)"]
-    Interop --> Live["SQL Server 차등 검증 (dialect-diff mssql --live)"]
+    Interop --> Live["SQL Server 차등 검증 (dialect-diff mssql)"]
 ```
 
 1. **Zig 단위 테스트**: T-SQL 파서, `+` 연산자 정적 분석기, `MERGE`, `OUTPUT`, `OPENJSON` 기능을 검증합니다.
@@ -38,6 +38,8 @@ zig-out/bin/xqt interop mssql
 
 ## 3. 실서버 교차 검증 (`dialect-diff`)
 
+서버의 출력은 `tools/dialect/mssql-expected/mssql-cases.out`에 기록되어 있습니다. `zig-out/bin/xqt dialect-diff mssql`는 이 기록과 비교하므로 서버가 필요 없고, `zig build check`에도 들어 있습니다.
+
 실제 SQL Server 엔진과의 차등 테스트는 Docker/Podman 컨테이너를 통해 수행됩니다. Apple Silicon(macOS arm64) 환경에서는 ARM64를 공식 지원하는 Azure SQL Edge 이미지를 권장합니다.
 
 ```sh
@@ -56,6 +58,9 @@ zig-out/bin/xqt dialect-diff mssql --live
 
 # 4. 특정 케이스 파일만 지정 실행
 zig-out/bin/xqt dialect-diff mssql --live tools/dialect/mssql-cases.txt
+
+# 케이스를 고치거나 더한 뒤 기록 갱신
+zig-out/bin/xqt dialect-diff mssql --record
 ```
 
 - sqlcmd 출력의 점선 구분자, NULL 표기 너비 차이, 소수점 끝 0 표기 차이는 테스트 도구에서 자동으로 정규화되어 정확한 의미적 비교를 수행합니다.

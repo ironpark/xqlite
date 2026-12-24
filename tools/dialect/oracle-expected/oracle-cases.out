@@ -1,0 +1,1350 @@
+# xqt dialect-diff oracle --record: what Oracle's client printed for each case of oracle-cases.txt
+# server: Oracle AI Database 26ai Free Release 23.26.4.0.0 - Develop, Learn, and Run for Free
+==== case 398f319cd6abf66c names fold to upper case, quoted ones keep theirs
+ID|Camel|ID
+1|a|1
+TABLE_NAME
+MIXED
+==== case 6034a4fbdf393606 result column names
+A|B|A+1|COUNT(*)|UPPER(B)|NVL(B,'NONE')|'LIT'|x|TWO
+1|x|2|1|X|x|lit|1|1
+SUBSTR('HELLOWORLD',1,5)|1+2
+hello|3
+==== case 5e32540a1669b470 the empty string is NULL
+E|L|C|N|V
+TRUE|NULL|ab|NULL|2
+COUNT(*)|COUNT(V)|COUNT(C)
+3|1|1
+V|C|LENGTH(C)
+NULL|a  |3
+COUNT(V)
+0
+CONCAT('A',NULL)|CONCAT(NULL,NULL)|SUBSTR('ABC',4)|REPLACE('AA','A')|TRIM('')|LTRIM('XX','X')
+a|NULL|NULL|NULL|NULL|NULL
+==== case 73d966bfd9750e22 strings and quoting
+'IT''S'|Q'[IT'S]'|Q'{A}'|N'NAT'|'A'||'B'||'C'
+it's|it's|a|nat|abc
+==== case 7152f44d7a816171 SELECT from DUAL, arithmetic
+D|M|S|N|P
+3.5|21|6|-3|14
+A|B|C|D|E|F|G|H|I
+1|-1|5|4|3|-3|1024|4|-1
+A|B|C|D|E|F|G
+3|-3|1234.57|1200|2|-2|1234.5
+A|B|C|D
+3|2|b|NULL
+==== case c962b064cf5a710c string functions
+A|B|C|D|E
+bcd|def|ab|cdef|NULL
+A|B|C|D
+5|8|8|0
+A|B|C|D
+5|ABC|abc|Hello World-X
+A|B|C|D
+007|abc|ab***|NULL
+A|B|C|D|E|F
+a|axx|xxa|a|a|a
+A|B|C|D
+bANANa|xcxc|A|65
+==== case 206ad056221bcedd NVL, NVL2, DECODE, COALESCE, NULLIF, CASE
+ID|A|B|C|D|E|F|G
+1|10|y|ten|10|NULL|small|one
+2|0|n|null|2|NULL|none|NULL
+3|30|y|other|30|30|big|NULL
+==== case 659221ed595028de ORDER BY puts NULLs last ascending, first descending
+ID
+3
+1
+2
+ID
+2
+1
+3
+ID
+2
+3
+1
+ID
+1
+3
+2
+==== case 4ad92ab6c3ea272b ROWNUM and FETCH FIRST
+ID
+5
+4
+ID
+1
+2
+COUNT(*)
+3
+ID
+1
+COUNT(*)
+0
+RN|ID
+1|5
+2|4
+3|3
+ID
+1
+2
+ID
+4
+5
+ID
+2
+3
+==== case b8ab7b371c5dd7be joins, ANSI and (+)
+NAME|NAME
+ann|eng
+bob|eng
+cid|ops
+NAME|DN
+ann|eng
+bob|eng
+cid|ops
+dan|NULL
+NAME|COUNT(E.ID)
+eng|2
+none|0
+ops|1
+NAME|DN
+ann|eng
+bob|eng
+cid|ops
+dan|NULL
+NAME|EN
+eng|ann
+eng|bob
+ops|cid
+none|NULL
+NAME|EN
+eng|ann
+ops|cid
+none|NULL
+NAME|NAME
+ann|eng
+ann|ops
+ann|none
+NAME
+ann
+bob
+cid
+==== case 7d0c30208dcc8a1d subqueries, set operators, CTEs
+X
+1
+2
+3
+4
+X
+1
+2
+2
+3
+4
+X
+2
+X
+1
+3
+X
+2
+X
+1
+3
+X|M
+1|4
+3|4
+SUM(N)
+15
+COUNT(*)
+2
+==== case 68bc07e4f8ca5ac8 window functions and LISTAGG
+NAME|RN|RK|DR|DS|LG
+ann|4|4|3|300|NULL
+bob|1|1|1|300|ann
+cid|2|2|2|300|bob
+dan|3|2|2|300|cid
+DEPT|NAMES|C
+1|bob,ann|2
+2|dan,cid|2
+LISTAGG(NAME)WITHINGROUP(ORDERBYNAME)
+annbobciddan
+==== case bd2addebe3f35062 dates and date arithmetic
+ID|D|TS
+1|2024-01-31 00:00:00|2024-01-31 10:20:30.500000
+2|2024-02-29 13:45:00|NULL
+ID|A|B|C|E|F
+1|2024-02-01 00:00:00|2024-01-30 00:00:00|2024-02-29 00:00:00|2023-12-31 00:00:00|2024-01-31 00:00:00
+2|2024-03-01 13:45:00|2024-02-28 13:45:00|2024-03-31 13:45:00|2024-01-31 13:45:00|2024-02-29 13:45:00
+DIFF
+29.572917
+A|B
+2|2
+A|B|C|E
+2024-05-01 00:00:00|2024-01-01 00:00:00|2024-05-17 00:00:00|2024-06-01 00:00:00
+Y|M|DD
+2024|5|17
+N
+2024-05-20 00:00:00
+==== case da8cde7011e3c419 TO_CHAR, TO_DATE, TO_NUMBER
+A|B|C|E|F
+2024-03-05|05-MAR-2024|March 5, 2024|Tue TUE tuesday  |14:07:09 02:07 PM
+A
+1 065 10 10 2460375
+A|B|C|E|F|G
+ 1,234.50| 012|3.14|  -5| FF|  .50
+A|B|C|E|F
+####|  $42|12.3-|123|1.5
+A|B|C
+1234.5|42|-7
+A|B
+2024-03-05 00:00:00|2024-03-05 14:07:00
+SELECT TO_NUMBER('abc') FROM dual
+                 *
+ERROR at line 1:
+ORA-01722: unable to convert string value containing 'a' to a number: 
+ORA-03302: (ORA-01722 details) invalid string value: abc
+Help: https://docs.oracle.com/error-help/db/ora-01722/ 
+
+
+SELECT TO_DATE('2024-13-01', 'YYYY-MM-DD') FROM dual
+               *
+ERROR at line 1:
+ORA-01843: An invalid month was specified.
+Help: https://docs.oracle.com/error-help/db/ora-01843/ 
+
+
+==== case d90888269b12bed9 types and their checks
+INSERT INTO ty (n) VALUES (1234.5)
+                           *
+ERROR at line 1:
+ORA-01438: value 1234.5 greater than specified precision (5, 2) for column 
+Help: https://docs.oracle.com/error-help/db/ora-01438/ 
+
+
+INSERT INTO ty (v) VALUES ('abcd')
+                           *
+ERROR at line 1:
+ORA-12899: value too large for column "XQ"."TY"."V" (actual: 4, maximum: 3)
+Help: https://docs.oracle.com/error-help/db/ora-12899/ 
+
+
+INSERT INTO ty (i) VALUES ('x')
+                           *
+ERROR at line 1:
+ORA-01722: unable to convert string value containing 'x' to a number: 
+ORA-03302: (ORA-01722 details) invalid string value: x
+Help: https://docs.oracle.com/error-help/db/ora-01722/ 
+
+
+N|I|V|C|LC|B|F
+1.01|3|abc|x |2|TRUE|1.5
+COUNT(*)
+1
+A|B|C|D
+42|4|12|2024-01-02 00:00:00
+==== case 12ab69e1d8692016 constraints
+INSERT INTO p VALUES (1, 'b', 1)
+*
+ERROR at line 1:
+ORA-00001: unique constraint (XQ.P_PK) violated on table XQ.P columns (ID)
+ORA-03301: (ORA-00001 details) row with column values (ID:1) already exists
+Help: https://docs.oracle.com/error-help/db/ora-00001/ 
+
+
+INSERT INTO p VALUES (2, 'a', 1)
+*
+ERROR at line 1:
+ORA-00001: unique constraint (XQ.SYS_C008959) violated on table XQ.P columns (CODE)
+ORA-03301: (ORA-00001 details) row with column values (CODE:'a') already exists
+Help: https://docs.oracle.com/error-help/db/ora-00001/ 
+
+
+INSERT INTO p VALUES (3, 'c', 0)
+*
+ERROR at line 1:
+ORA-02290: check constraint (XQ.SYS_C008956) violated
+Help: https://docs.oracle.com/error-help/db/ora-02290/ 
+
+
+INSERT INTO p VALUES (4, NULL, 1)
+                         *
+ERROR at line 1:
+ORA-01400: cannot insert NULL into ("XQ"."P"."CODE")
+Help: https://docs.oracle.com/error-help/db/ora-01400/ 
+
+
+INSERT INTO p VALUES (NULL, 'd', 1)
+                      *
+ERROR at line 1:
+ORA-01400: cannot insert NULL into ("XQ"."P"."ID")
+Help: https://docs.oracle.com/error-help/db/ora-01400/ 
+
+
+COUNT(*)
+1
+==== case 221de989a76e5449 identity columns and sequences
+INSERT INTO idt (id, v) VALUES (10, 'c')
+                 *
+ERROR at line 1:
+ORA-32795: cannot insert into a generated always identity column
+Help: https://docs.oracle.com/error-help/db/ora-32795/ 
+
+
+ID|V
+1|a
+2|b
+ID|V
+5|b
+100|a
+110|c
+NEXTVAL
+10
+NEXTVAL|CURRVAL
+15|15
+ID|V
+20|x
+SEQUENCE_NAME|MIN_VALUE|INCREMENT_BY|CYCLE_FLAG
+SQ|1|5|N
+SELECT sq.NEXTVAL FROM dual
+       *
+ERROR at line 1:
+ORA-02289: sequence does not exist
+Help: https://docs.oracle.com/error-help/db/ora-02289/ 
+
+
+DROP SEQUENCE nosuch
+              *
+ERROR at line 1:
+ORA-02289: sequence does not exist
+Help: https://docs.oracle.com/error-help/db/ora-02289/ 
+
+
+==== case c3be6852022f89f7 INSERT, UPDATE, DELETE
+ID|V|N
+1|a|11
+2|B|5
+11|z|99
+INSERT INTO u VALUES (1, 'a')
+            *
+ERROR at line 1:
+ORA-00947: not enough values
+Help: https://docs.oracle.com/error-help/db/ora-00947/ 
+
+
+INSERT INTO u (id) VALUES (1, 2)
+            *
+ERROR at line 1:
+ORA-00913: too many values
+Help: https://docs.oracle.com/error-help/db/ora-00913/ 
+
+
+==== case 6a7d96f6c3d96e8b INSERT ALL and INSERT FIRST
+ID|V
+1|5
+2|50
+ID|V
+10|5
+20|50
+ID|V
+1|5
+ID|V
+-3|500
+2|50
+ID|V
+1|5
+2|50
+3|500
+102|50
+103|500
+==== case ace558c42c2a0d69 MERGE
+ID|V|N
+1|A|11
+2|b|2
+3|c|3
+4|D|0
+ID|V|N
+1|A|11
+2|B|2
+4|D|0
+ID|N
+1|11
+2|7
+4|0
+MERGE INTO tgt t USING chg c ON (t.id = c.id) WHEN MATCHED THEN UPDATE SET t.id = 9
+                                 *
+ERROR at line 1:
+ORA-38104: Columns referenced in the ON Clause cannot be updated: "T"."ID"
+Help: https://docs.oracle.com/error-help/db/ora-38104/ 
+
+
+==== case 61bea43d98a98fda transactions: COMMIT, ROLLBACK, SAVEPOINT
+COUNT(*)
+1
+ID
+1
+3
+5
+COUNT(*)
+3
+ROLLBACK TO nosuch
+*
+ERROR at line 1:
+ORA-01086: savepoint 'NOSUCH' never established in this session or is invalid
+Help: https://docs.oracle.com/error-help/db/ora-01086/ 
+
+
+==== case fc5bd38b5ebe859d DDL: views, indexes, ALTER, TRUNCATE, DROP
+ID|W
+1|a!
+2|b!
+ID
+10
+20
+VIEW_NAME
+DV
+INSERT INTO dl VALUES (1, 'c')
+*
+ERROR at line 1:
+ORA-00001: unique constraint (XQ.DL_ID) violated on table XQ.DL columns (ID)
+ORA-03301: (ORA-00001 details) row with column values (ID:1) already exists
+Help: https://docs.oracle.com/error-help/db/ora-00001/ 
+
+
+ID|VV|N
+1|a|7
+2|b|7
+COLUMN_NAME
+ID
+VV
+N
+COUNT(*)
+0
+SELECT * FROM dl
+              *
+ERROR at line 1:
+ORA-00942: table or view "XQ"."DL" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+DROP TABLE dl
+           *
+ERROR at line 1:
+ORA-00942: table or view "XQ"."DL" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+CREATE TABLE dup (x NUMBER)
+             *
+ERROR at line 1:
+ORA-00955: name is already used by an existing object
+Help: https://docs.oracle.com/error-help/db/ora-00955/ 
+
+
+==== case 634f24252e649c88 data dictionary
+TABLE_NAME
+CAT
+COLUMN_NAME|DATA_TYPE|DATA_LENGTH|DATA_PRECISION|DATA_SCALE|NULLABLE|COLUMN_ID
+ID|NUMBER|22|10|0|N|1
+NAME|VARCHAR2|30|NULL|NULL|N|2
+PRICE|NUMBER|22|8|2|Y|3
+BORN|DATE|7|NULL|NULL|Y|4
+TS|TIMESTAMP(3)|11|NULL|3|Y|5
+NOTE|CLOB|4000|NULL|NULL|Y|6
+FLAG|CHAR|1|NULL|NULL|Y|7
+RAW_|RAW|16|NULL|NULL|Y|8
+TABLE_NAME
+CAT
+==== case 19a5b855b5fbd885 errors
+SELECT * FROM nosuch
+              *
+ERROR at line 1:
+ORA-00942: table or view "XQ"."NOSUCH" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+SELECT nosuch FROM dual
+       *
+ERROR at line 1:
+ORA-00904: "NOSUCH": invalid identifier
+Help: https://docs.oracle.com/error-help/db/ora-00904/ 
+
+
+SELECT 1 FROM dual WHERE
+                       *
+ERROR at line 1:
+ORA-00936: missing expression
+Help: https://docs.oracle.com/error-help/db/ora-00936/ 
+
+
+INSERT INTO e1 VALUES (1, 2)
+            *
+ERROR at line 1:
+ORA-00913: too many values
+Help: https://docs.oracle.com/error-help/db/ora-00913/ 
+
+
+INSERT INTO e1 VALUES ()
+                       *
+ERROR at line 1:
+ORA-00936: missing expression
+Help: https://docs.oracle.com/error-help/db/ora-00936/ 
+
+
+==== case 8f71e34eda6b35b9 LIKE is case-sensitive, no default escape
+V
+a\c
+a_c
+abc
+V
+a_c
+V
+a\c
+V
+a\c
+a_c
+V
+abc
+==== case c5f02420a7e96707 comparisons and NULL
+A|B|C|D|E|F
+y|n|y|n|y|y
+==== case ba5b04d8ef7d907d grouping, DISTINCT, HAVING, aggregates
+K|N|NV|S|MN|MX
+a|2|2|4|1|3
+b|2|1|5|5|5
+K
+c
+b
+a
+COUNT(DISTINCTK)
+3
+A|SD|VA
+2|1.414214|2
+K|SUM(V)
+c|2
+a|4
+b|5
+==== case b1a2f42c422573d8 multi-row and select inserts, NULL defaults
+ID|V|D
+1|dflt|0
+2|NULL|0
+3|dflt|0
+11|dflt|0
+12|NULL|0
+V
+dflt
+==== case 6e26f139ddbb521c scalar subqueries and correlated queries
+ID|KIDS|PV
+1|2|NULL
+2|1|10
+3|0|10
+4|0|20
+ID
+3
+ID
+2
+3
+ID
+2
+V
+41
+==== case fc309f6656d80011 numbers
+A|B|C|D|E|F
+.25|2.5|-3.5|1|1000|.3
+A|B|C|D
+.25|100|-.25|2.5
+A|B|C|D|E|F
+1.01|-2|1.99|0|0|1.5
+A|B|C|D|E
+0|1|2|.5|0
+N|I|D
+7|7|.001
+12.5|13|1.235
+INSERT INTO nums (i) VALUES (1000)
+                             *
+ERROR at line 1:
+ORA-01438: value 1000 greater than specified precision (3, 0) for column 
+Help: https://docs.oracle.com/error-help/db/ora-01438/ 
+
+
+INSERT INTO nums (d) VALUES (1000)
+                             *
+ERROR at line 1:
+ORA-01438: value 1000 greater than specified precision (6, 3) for column 
+Help: https://docs.oracle.com/error-help/db/ora-01438/ 
+
+
+==== case efbaaf72f97d682e CHAR and VARCHAR2 storage
+C|V|N|LC|LN
+[12   ]|[34]|5|5|1
+[ab   ]|[ab]|ééé|5|3
+INSERT INTO ch (n) VALUES ('éééé')
+                           *
+ERROR at line 1:
+ORA-12899: value too large for column "XQ"."CH"."N" (actual: 4, maximum: 3)
+Help: https://docs.oracle.com/error-help/db/ora-12899/ 
+
+
+INSERT INTO ch (c) VALUES ('abcdef')
+                           *
+ERROR at line 1:
+ORA-12899: value too large for column "XQ"."CH"."C" (actual: 6, maximum: 5)
+Help: https://docs.oracle.com/error-help/db/ora-12899/ 
+
+
+COUNT(*)
+1
+==== case f31ab69515dc2f87 views with Oracle functions and joins
+ID|NAME|Y|LATER|C
+1|ann|2000|2001-02-28 00:00:00|one
+2|anon|1999|2000-12-31 00:00:00|many
+NAME
+ann
+==== case 0109b0942c7a7d0b ROWNUM with ORDER BY and grouping
+C
+2
+MAX(ID)
+4
+ID
+3
+4
+5
+ROWNUM
+1
+COUNT(*)
+2
+==== case be30ca5bbccb66e8 CASE, NULLIF, COALESCE corner cases
+A|B|C|D|E|F
+e|NULL|a|x|e|null
+A|B|C
+banana|1.5|2024-01-01 00:00:00
+==== case 18eecb72dc4cc1dc TRUNC and ROUND of dates
+A|B|C|E|F
+2024-08-17 15:00:00|2024-08-17 15:30:00|2024-07-01 00:00:00|2024-08-12 00:00:00|2024-08-11 00:00:00
+A|B|C
+2025-01-01 00:00:00|2024-08-01 00:00:00|2024-08-18 00:00:00
+==== case 574fd943a8577e1b date arithmetic with columns
+ID|DAYS|PLUS_HOUR|WEEK_BEFORE|WHOLE
+1|14|2024-01-01 01:00:00|2024-01-08 00:00:00|14
+2|1.5|2024-02-01 07:00:00|2024-01-26 18:00:00|1
+ID
+1
+E
+2024-01-16 00:00:00
+TO_CHAR(S,'DDY')
+2 MON
+5 THU
+==== case e0beb1cd5fc3fef9 INSERT ALL into one table, sequences in INSERT ALL
+ID|V
+1|a
+2|b
+3|NULL
+==== case b198f9f4dd0edf30 identity BY DEFAULT ON NULL and explicit NULLs
+INSERT INTO ion (v) VALUES ('')
+                            *
+ERROR at line 1:
+ORA-01400: cannot insert NULL into ("XQ"."ION"."V")
+Help: https://docs.oracle.com/error-help/db/ora-01400/ 
+
+
+INSERT INTO ion (id, v) VALUES (NULL, 'b')
+                                *
+ERROR at line 1:
+ORA-01400: cannot insert NULL into ("XQ"."ION"."ID")
+Help: https://docs.oracle.com/error-help/db/ora-01400/ 
+
+
+ID|V
+1|a
+==== case 8135deeb30366557 savepoints and transactions across DDL-free DML
+COUNT(*)
+2
+COUNT(*)
+1
+COUNT(*)
+0
+==== case 6096b0e4c007c434 implicit conversions in comparisons, DUAL
+COUNT(*)
+1
+DUMMY
+X
+DUMMY
+X
+DUMMY
+X
+==== case 4b12eff155bc5c35 json: IS JSON, lax and strict
+X|LAX|STRICT|UNIQ
+{"a":1}|1|1|1
+{a:1}|1|0|1
+[1,2,]|1|0|1
+1|1|1|1
+tRUE|1|0|1
+abc|0|0|0
+{'a':.5}|1|0|1
+{"a":1,"a":2}|1|1|0
+{"a":0x10}|1|0|1
+{"a":1} x|0|0|0
+NULL|NULL|0|0
+B|N
+TRUE|FALSE
+==== case 8f9d009dc117f3d1 json: JSON type columns
+INSERT INTO jt VALUES (5, 'bad')
+            *
+ERROR at line 1:
+ORA-40441: JSON syntax error
+JZN-00078: XDK-00078 XDK-00200
+Help: https://docs.oracle.com/error-help/db/ora-40441/ 
+
+
+INSERT INTO jt VALUES (6, '{"a":1,"a":2}')
+            *
+ERROR at line 1:
+ORA-40444: JSON processing error
+JZN-00007: XDK-00007
+Help: https://docs.oracle.com/error-help/db/ora-40444/ 
+
+
+ID|D
+1|{"a":1,"b":[1,2],"f":1.5,"e":100,"t":true}
+2|{"a":1}
+3|[1,"a"]
+4|"s"
+7|NULL
+8|{"x":0.5,"y":0,"w":1,"z":1234.56}
+COLUMN_NAME|DATA_TYPE|DATA_LENGTH
+ID|NUMBER|22
+D|JSON|8200
+A
+5
+ID
+1
+==== case 65e6f85092900b90 json: JSON_VALUE
+A|B|C|D|F|G|H|I|F2|F3|L1|L2
+x|1.5|true|NULL|NULL|NULL|100|-0.5|2|5|NULL|1
+A|B|C|D|E|F|G|H
+12|NULL|none|err|NULL|NULL|abc|2
+D|X|Q|CS|SZ|LN|LW|LST
+2024-01-02 00:00:00|x|1|NULL|3|1|x|2
+A|B|D|F
+0.01|01|1000000000000000000000000000000|0.000000000123
+X|Y|Z|W
+1|7|x!|6
+JSON_VALUE('{"A":1}','$.A')|B
+1|TRUE
+==== case 14ba66ddf1fb0436 json: JSON_VALUE errors
+SELECT JSON_VALUE('{"a":{}}', '$.a' ERROR ON ERROR) FROM dual
+                                                         *
+ERROR at line 1:
+ORA-40456: JSON path '$.a' evaluated to non-scalar value.
+Help: https://docs.oracle.com/error-help/db/ora-40456/ 
+
+
+SELECT JSON_VALUE('{"a":1}', '$.b' ERROR ON EMPTY) FROM dual
+                                                        *
+ERROR at line 1:
+ORA-40462: JSON path '$.b' evaluated to no value.
+Help: https://docs.oracle.com/error-help/db/ora-40462/ 
+
+
+SELECT JSON_VALUE('bad', '$.a' ERROR ON ERROR) FROM dual
+                                                    *
+ERROR at line 1:
+ORA-40441: JSON syntax error
+JZN-00078: XDK-00078 XDK-00200
+Help: https://docs.oracle.com/error-help/db/ora-40441/ 
+
+
+SELECT JSON_VALUE('{"a":"abcdef"}', '$.a' RETURNING VARCHAR2(3) ERROR ON ERROR) FROM dual
+                                                                                     *
+ERROR at line 1:
+ORA-61723: Value selected by JSON path '$.a' exceeds maximum (3).
+JZN-00018: XDK-00018
+Help: https://docs.oracle.com/error-help/db/ora-61723/ 
+
+
+SELECT JSON_VALUE('{"a":1}', 'bad path') x FROM dual
+*
+ERROR at line 1:
+ORA-40597: JSON path expression syntax error ('bad path')
+JZN-00208: XDK-00208
+Help: https://docs.oracle.com/error-help/db/ora-40597/ 
+
+
+SELECT JSON_VALUE('{"a":1}', 'strict $.b' DEFAULT 'd' ON ERROR) x FROM dual
+*
+ERROR at line 1:
+ORA-40442: JSON path expression syntax error ('strict $.b')
+Help: https://docs.oracle.com/error-help/db/ora-40442/ 
+
+
+SELECT JSON_VALUE('{"a":1}', '$.a[') x FROM dual
+*
+ERROR at line 1:
+ORA-40597: JSON path expression syntax error ('$.a[')
+JZN-00214: XDK-00214 XDK-00200
+Help: https://docs.oracle.com/error-help/db/ora-40597/ 
+
+
+==== case 3b1f13698bbf0f62 json: JSON_QUERY
+A|B|C|D|E|G|H|I
+{"b":1,"c":[1,"x"]}|1|[1]|[[1]]|[1]|[1,2]|NULL|["x"]
+F|P|N|O
+1|[1,2]|{"a":1}|[1]
+L
+[]
+M
+{}
+M
+[]
+JSON_QUERY('{"A":1.50,"B":1E2,"C":0.5,"D":"X","E":"A\"B","F":"/"}','$')
+{"a":1.50,"b":1E2,"c":0.5,"d":"x","e":"a\"b","f":"/"}
+JSON_QUERY('{A:1,''B'':''X'',C:.5,D:+1,E:01}','$')
+{"a":1,"b":"x","c":0.5,"d":1,"e":1}
+A|B|C|Z
+[2,3]|2|[1,3]|[7,8]
+SELECT JSON_QUERY('{"a":"x"}', '$.b' ERROR ON EMPTY) m FROM dual
+                                                            *
+ERROR at line 1:
+ORA-40462: JSON path '$.b' evaluated to no value.
+Help: https://docs.oracle.com/error-help/db/ora-40462/ 
+
+
+SELECT JSON_QUERY('{"a":[1,2]}', '$.a[*]' ERROR ON ERROR) m FROM dual
+                                                                 *
+ERROR at line 1:
+ORA-40480: JSON array wrapper needed for result of JSON query '$.a[*]'
+JZN-00019: XDK-00019
+Help: https://docs.oracle.com/error-help/db/ora-40480/ 
+
+
+SELECT JSON_QUERY('{"a":{"b":1}}', '$.a' RETURNING VARCHAR2(5) ERROR ON ERROR) FROM dual
+                                                                                    *
+ERROR at line 1:
+ORA-40478: output value too large (maximum: 5)
+JZN-00018: XDK-00018
+Help: https://docs.oracle.com/error-help/db/ora-40478/ 
+
+
+X
+NULL
+==== case 72fa5aa622cec3bb json: PRETTY
+P
+{
+  "b" : 1,
+  "c" :
+  [
+    1,
+    "x",
+    {
+    }
+  ],
+  "d" :
+  [
+  ]
+}
+P
+{
+  "a" :
+  [
+    1,
+    2
+  ],
+  "b" :
+  {
+    "c" : "x"
+  },
+  "d" :
+  {
+  },
+  "e" :
+  [
+  ]
+}
+P
+{
+  "a" : 1,
+  "b" : 2
+}
+==== case 75f34dc086940ad5 json: JSON_EXISTS
+A|B|C|D|E|F|G
+1|0|1|1|0|1|1
+H|I|K|L|M|N|O
+1|0|0|1|1|1|1
+B|E|F
+TRUE|TRUE|TRUE
+ID
+2
+SELECT CASE WHEN JSON_EXISTS('bad', '$' ERROR ON ERROR) THEN 1 ELSE 0 END FROM dual
+                                                                               *
+ERROR at line 1:
+ORA-40441: JSON syntax error
+JZN-00078: XDK-00078 XDK-00200
+Help: https://docs.oracle.com/error-help/db/ora-40441/ 
+
+
+==== case 874672727ab99ab9 json: JSON_OBJECT and JSON_ARRAY
+O
+{"a":1,"b":"x","c":null,"d":0.5,"e":{"f":2},"g":"{\"h\":1}","i":{"h":1}}
+O
+{"j":[1,"a"],"k":"2024-01-02T00:00:00","l":true,"m":-1.25,"n":0.25,"o":"q\"u\\o"}
+A|B|C|D|E|F|H|I
+{}|{"a":null}|{}|[]|[1,null,2]|[1]|[[1],"[1]"]|{"a":1,"a":2}
+JSON_OBJECT('A'VALUE1)
+{"a":1}
+X|Y|Z
+{"a":1}|{"a":null}|[]
+A|B|C|D
+{"k":[1]}|{"k":"q"}|[{"a":1}]|[{"b":1}]
+X|Y
+{"a":"2024-01-02T03:04:05"}|{"a":"2024-01-02T03:04:05.500000"}
+SELECT JSON_OBJECT('a' VALUE 1, 'a' VALUE 2 WITH UNIQUE KEYS) FROM dual
+                                                                   *
+ERROR at line 1:
+ORA-40473: duplicate key names 'a' in JSON object
+Help: https://docs.oracle.com/error-help/db/ora-40473/ 
+
+
+SELECT JSON_OBJECT('a' VALUE 1, 'b' VALUE 2 RETURNING VARCHAR2(5)) x FROM dual
+                                                                          *
+ERROR at line 1:
+ORA-40478: output value too large (maximum: 5)
+Help: https://docs.oracle.com/error-help/db/ora-40478/ 
+
+
+A|B|C
+{"a":1}|1|"x"
+==== case fe32f6bf44d17864 json: columns in JSON_OBJECT, aggregates
+A|B|C
+{"k":"x","n":1}|{"x":"a"}|{"K":"x","N":1,"S":"a"}
+{"k":"y","n":2}|{"y":null}|{"K":"y","N":2,"S":null}
+{"k":"z","n":3}|{"z":"c"}|{"K":"z","N":3,"S":"c"}
+A|B
+{"k":"x","n":1}|{"K":"x"}
+A|B|F
+[3,2,1]|["a","c"]|[{"k":"x"},{"k":"y"},{"k":"z"}]
+E
+{"x":"a"}
+B
+{"x":1}
+A|B
+NULL|NULL
+K|A
+x|[1]
+y|[2]
+z|[3]
+==== case 32ac1d7460079283 json: JSON_MERGEPATCH and JSON_SERIALIZE
+A|B|C
+{"b":{"d":3,"e":4},"f":5}|[1]|{"a":1}
+SELECT JSON_MERGEPATCH('{"a":1}', 'bad') FROM dual
+                                              *
+ERROR at line 1:
+ORA-40629: Patch specification is not valid JSON
+Help: https://docs.oracle.com/error-help/db/ora-40629/ 
+
+
+A|B|C
+{"a":[1,2],"b":{"c":"x"}}|{"a":1}|"x"
+A|B
+{"a":2,"b":1}|{"a":"\u00E9"}
+SELECT JSON_SERIALIZE('{"a":1}' RETURNING VARCHAR2(5)) b FROM dual
+                                                              *
+ERROR at line 1:
+ORA-40478: output value too large (maximum: 5)
+JZN-00018: XDK-00018
+Help: https://docs.oracle.com/error-help/db/ora-40478/ 
+
+
+==== case 9e702d1f088410ad json: JSON_TRANSFORM
+A
+{"a":2,"b":[1,2,3],"x":"y","cc":{},"z":5}
+A
+{"a":1}
+B|C|D
+{"a":2}|{"a":{"x":1}}|{"a":null}
+E
+{"b":2}
+F|G|H|I
+{"a":[1,3]}|{"a":[0,1,2]}|{"a":1}|{"a":{"q":1}}
+A|B|C
+{}|{"a":{"b":1}}|{"a":1,"b":"x","c":3.5}
+X
+{"a":{"c":"v"}}
+SELECT JSON_TRANSFORM('{"a":1}', INSERT '$.a' = 2) FROM dual
+                                                        *
+ERROR at line 1:
+ORA-40763: value already exists in JSON_TRANSFORM
+JZN-00401: XDK-00401
+Help: https://docs.oracle.com/error-help/db/ora-40763/ 
+
+
+SELECT JSON_TRANSFORM('bad', SET '$.a' = 1) FROM dual
+                                                 *
+ERROR at line 1:
+ORA-40441: JSON syntax error
+JZN-00078: XDK-00078 XDK-00200
+Help: https://docs.oracle.com/error-help/db/ora-40441/ 
+
+
+==== case 627ad4953d3702e6 json: dot notation
+ID|A|B|B|S|T|N|F|ZZ
+1|1|[1,2,{"c":"x"}]|"x"|"str"|true|null|1.5|NULL
+2|2|NULL|NULL|NULL|NULL|NULL|NULL|NULL
+3|NULL|NULL|NULL|NULL|NULL|NULL|NULL|NULL
+N|S|Z|T
+1|str|3|array
+A|C|X
+[1,2,{"c":"x"}]|"x"|[1,2]
+ID
+2
+A|B|C|E|N|T|C0|Z
+s|{"x":1}|[1,2]|[1,2]|NULL|true|1|NULL
+S|Z
+s|2
+==== case d051a05b679dba44 json: CHECK (x IS JSON)
+INSERT INTO c VALUES (2, 'bad', NULL)
+*
+ERROR at line 1:
+ORA-02290: check constraint (XQ.SYS_C008966) violated
+Help: https://docs.oracle.com/error-help/db/ora-02290/ 
+
+
+INSERT INTO c VALUES (3, '{a:1}', '{"a":1,"a":2}')
+*
+ERROR at line 1:
+ORA-02290: check constraint (XQ.STRICT_CK) violated
+Help: https://docs.oracle.com/error-help/db/ora-02290/ 
+
+
+INSERT INTO c VALUES (4, NULL, '{a:1}')
+*
+ERROR at line 1:
+ORA-02290: check constraint (XQ.STRICT_CK) violated
+Help: https://docs.oracle.com/error-help/db/ora-02290/ 
+
+
+ID|A
+1|1
+5|NULL
+==== case 3d75237db98b9839 json: JSON_TABLE
+RN|ID|NAME|HAS_TAGS|EXTRA|TAG
+1|1|a|1|NULL|x
+1|1|a|1|NULL|y
+2|2|b|0|{"q":1}|NULL
+3|NULL|NULL|0|NULL|NULL
+V
+1
+2
+3
+A|B|c
+1|x|NULL
+A|a
+2|2
+A|Ab
+1|3
+A|B
+-1|none
+B
+1
+X|V|N
+NULL|1|1
+NULL|2|2
+X|V|W
+1|1|NULL
+1|2|NULL
+1|NULL|p
+X|V
+1|NULL
+A
+"x"
+A|B
+[1]|[1]
+A|B|C|D
+true|1|true|TRUE
+SELECT * FROM JSON_TABLE('{"a":"x"}', '$' COLUMNS (a NUMBER PATH '$.a' ERROR ON ERROR))
+              *
+ERROR at line 1:
+ORA-01722: unable to convert string value containing 'x' to a number: 
+ORA-03302: (ORA-01722 details) invalid string value: x
+Help: https://docs.oracle.com/error-help/db/ora-01722/ 
+
+
+==== case 5f8b0a6c42f7a3fc json: JSON_TABLE over a table
+ID|V
+1|1
+1|2
+1|NULL
+ID|A
+1|1
+2|2
+3|NULL
+ID|A
+2|2
+ID|N
+1|3
+ID
+1
+ID|A
+1|1
+2|2
+3|NULL
+==== case 74fc70d82db33e83 schema: users are schemas, u.t in queries and DML
+ID|NAME
+1|one
+2|two
+NAME|ID
+two|2
+NAME|V
+one|mine
+COUNT(*)
+2
+ID|NAME
+1|uno
+ID|NAME
+1|uno
+5|mine
+V
+mine
+COUNT(*)
+0
+==== case dd05c6a36def97b7 schema: user errors
+CREATE USER xq_u1 IDENTIFIED BY pw
+            *
+ERROR at line 1:
+ORA-01920: user name 'XQ_U1' conflicts with another user or role name
+Help: https://docs.oracle.com/error-help/db/ora-01920/ 
+
+
+DROP USER xq_u1
+*
+ERROR at line 1:
+ORA-01922: CASCADE must be specified to drop 'XQ_U1'
+Help: https://docs.oracle.com/error-help/db/ora-01922/ 
+
+
+DROP USER xq_nobody
+          *
+ERROR at line 1:
+ORA-01918: user 'XQ_NOBODY' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01918/ 
+
+
+SELECT * FROM xq_nobody.t
+                        *
+ERROR at line 1:
+ORA-00942: table or view "XQ_NOBODY"."T" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+SELECT * FROM xq_u1.nosuch
+                    *
+ERROR at line 1:
+ORA-00942: table or view "XQ_U1"."NOSUCH" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+INSERT INTO xq_nobody.t VALUES (1)
+                      *
+ERROR at line 1:
+ORA-00942: table or view "XQ_NOBODY"."T" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+CREATE TABLE xq_nobody.t (a NUMBER)
+*
+ERROR at line 1:
+ORA-01918: user 'XQ_NOBODY' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01918/ 
+
+
+CREATE VIEW xq_nobody.v AS SELECT 1 x FROM dual
+*
+ERROR at line 1:
+ORA-01917: user or role 'XQ_NOBODY' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01917/ 
+
+
+CREATE SEQUENCE xq_nobody.s
+                *
+ERROR at line 1:
+ORA-01917: user or role '' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01917/ 
+
+
+SELECT xq_nobody.s.NEXTVAL FROM dual
+                 *
+ERROR at line 1:
+ORA-02289: sequence does not exist
+Help: https://docs.oracle.com/error-help/db/ora-02289/ 
+
+
+SELECT xq_u1.nosuch.NEXTVAL FROM dual
+             *
+ERROR at line 1:
+ORA-02289: sequence does not exist
+Help: https://docs.oracle.com/error-help/db/ora-02289/ 
+
+
+DROP TABLE xq_u1.nosuch
+                 *
+ERROR at line 1:
+ORA-00942: table or view "XQ_U1"."NOSUCH" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+DROP TABLE xq_nobody.t
+                     *
+ERROR at line 1:
+ORA-00942: table or view "XQ_NOBODY"."T" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+DROP VIEW xq_nobody.v
+*
+ERROR at line 1:
+ORA-00942: table or view "XQ_NOBODY"."V" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+DROP SEQUENCE xq_nobody.s
+                        *
+ERROR at line 1:
+ORA-02289: sequence does not exist
+Help: https://docs.oracle.com/error-help/db/ora-02289/ 
+
+
+DROP INDEX xq_nobody.i
+                     *
+ERROR at line 1:
+ORA-01418: specified index does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01418/ 
+
+
+CREATE INDEX xq_nobody.i ON ti (a)
+                            *
+ERROR at line 1:
+ORA-01918: user 'XQ_NOBODY' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01918/ 
+
+
+ERROR:
+ORA-01435: user does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01435/ 
+
+
+SELECT * FROM xq_u1.t
+                    *
+ERROR at line 1:
+ORA-00942: table or view "XQ_U1"."T" does not exist
+Help: https://docs.oracle.com/error-help/db/ora-00942/ 
+
+
+DROP USER xq_u1
+          *
+ERROR at line 1:
+ORA-01918: user 'XQ_U1' does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01918/ 
+
+
+==== case 63c9dfdfdc82a83a schema: DDL in another user's schema
+INSERT INTO xq_u1.dept VALUES (2, 'sales')
+*
+ERROR at line 1:
+ORA-00001: unique constraint (XQ_U1.DEPT_NAME) violated on table XQ_U1.DEPT columns (DNAME)
+ORA-03301: (ORA-00001 details) row with column values (DNAME:'sales') already exists
+Help: https://docs.oracle.com/error-help/db/ora-00001/ 
+
+
+CURRVAL
+10
+NAME|DNAME
+ann|sales
+bob|ops
+cy|sales
+COLUMN_NAME
+ID
+NAME
+DEPT
+JOINED
+OWNER|TABLE_NAME
+XQ_U1|DIVISION
+XQ_U1|EMP
+OWNER|INDEX_NAME|TABLE_OWNER|TABLE_NAME|UNIQUENESS
+XQ_U1|DEPT_NAME|XQ_U1|DIVISION|UNIQUE
+COUNT(*)
+0
+COUNT(*)
+0
+TABLE_NAME
+DIVISION
+==== case 7be99788ef29ed3c schema: the data dictionary
+USERNAME
+XQ_U1
+XQ_U2
+USERNAME|ACCOUNT_STATUS
+XQ_U1|OPEN
+XQ_U2|OPEN
+OWNER|TABLE_NAME
+XQ_U1|T
+XQ_U2|T
+TABLE_NAME
+MINE
+OWNER|TABLE_NAME|COLUMN_NAME|DATA_TYPE|DATA_PRECISION
+XQ_U1|T|A|NUMBER|5
+XQ_U1|T|B|VARCHAR2|NULL
+XQ_U2|T|C|DATE|NULL
+OWNER|VIEW_NAME
+XQ_U2|V
+COUNT(*)
+0
+SEQUENCE_OWNER|SEQUENCE_NAME|INCREMENT_BY
+XQ_U2|SQ|1
+COUNT(*)
+0
+OWNER|INDEX_NAME|TABLE_NAME
+XQ_U1|T_A|T
+COUNT(*)
+0
+OWNER|TABLE_NAME|COMMENTS
+XQ_U1|T|u1 table
+OWNER|TABLE_NAME|COLUMN_NAME|COMMENTS
+XQ_U1|T|A|NULL
+XQ_U1|T|B|bee
+==== case be6e3d98ea31973c schema: ALTER SESSION SET CURRENT_SCHEMA
+CS
+XQ_U1
+A
+u1
+NEXTVAL
+1
+OWNER|TABLE_NAME
+XQ_U1|T2
+OWNER|VIEW_NAME
+XQ_U1|V2
+B
+7
+COUNT(*)
+0
+A
+cte
+DUMMY
+X
+ERROR:
+ORA-01435: user does not exist
+Help: https://docs.oracle.com/error-help/db/ora-01435/ 
+
+
+CS
+XQ_U1
+==== case 24534782746ee1e5 schema: another user's tables in queries, GRANT
+NAME|N
+a|10
+NAME
+a
+M
+b
+NAME|N
+a|10
+b|200
+NAME|N
+b|200

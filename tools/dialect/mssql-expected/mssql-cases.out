@@ -1,0 +1,1870 @@
+# xqt dialect-diff mssql --record: what SQL Server's client printed for each case of mssql-cases.txt
+# server: Microsoft Azure SQL Edge Developer (RTM) - 15.0.2000.1574 (ARM64)
+==== case 10b032e13d93e704 arithmetic and operators
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e|f
+-|-|-|-|-|-
+2|3|-3|1|3.500000|10
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+2|7|6|-1|5|20
+
+a|b|c|d|e
+-|-|-|-|-
+ab|xyz|NULL|2|3
+
+==== case 973df507cd05ec56 integer arithmetic out of the range of int
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c
+-|-|-
+2147483647|2147483648|-2147483648
+
+a
+-
+
+Msg 8115, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error converting expression to data type int.
+a
+-
+
+Msg 8115, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error converting expression to data type int.
+s
+-
+
+Msg 8115, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error converting expression to data type int.
+==== case a68a63b1a78cb4a1 comparisons and predicates
+Changed database context to 'master'.
+Changed database context to 'main'.
+ci|l
+--|-
+1|1
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+1|1|1|1|1|0|1
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+1|0|1|1|1|1
+
+x|y
+-|-
+b|NULL
+
+==== case ce54805045fccdb3 literals and identifiers
+Changed database context to 'master'.
+Changed database context to 'main'.
+a b|quoted|bin|f|h|select
+---|------|---|-|-|------
+it's|unicode|A|1000|0.5|123
+
+x|y
+-|-
+5|z
+
+a|b
+-|-
+1|2
+
+==== case bf4de9eded4aef84 null functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e|f
+-|-|-|-|-|-
+2|3|NULL|1|n|b
+
+==== case ee1bed3f1423f90d string functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e
+-|-|-|-|-
+3|3|2|4|0
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+ell|he|llo|x || x||y|
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+ABC|abc|Hexxo|cba|ababab|[  ]
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+a1b|a-b|aXYef|65|B|[a]]b]
+
+a|b|c|d
+-|-|-|-
+y|65|NULL|a
+
+==== case cfe69c2bece833f4 numeric functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+3|3|2|2.570|3.0|130|2.500
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+1024|9|4|-1|2|-3
+
+==== case b9639b14614ab9b0 casts
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e|f
+-|-|-|-|-|-
+12|1|-1|3.14|1|1
+
+a|b|c|d|e
+-|-|-|-|-
+123|abc|42|2024-03-05|2024-03-05 10:11:12.000
+
+a|b|c|d
+-|-|-|-
+NULL|12|NULL|1
+
+a|b|c|d
+-|-|-|-
+20240305|03/05/2024|2024-03-05 10:11:12|05/03/2024
+
+a
+-
+
+Msg 245, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Conversion failed when converting the varchar value 'abc' to data type int.
+a
+-
+
+Msg 220, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error for data type tinyint, value = 300.
+==== case ac7d7eb83c08e847 date functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d
+-|-|-|-
+2024-02-29 00:00:00.000|2024-02-29 00:00:00.000|2023-02-28 00:00:00.000|2024-01-02 01:00:00.000
+
+a|b|c|d|e
+-|-|-|-|-
+60|1|1|1|1
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+2024|3|5|3|65|1|10
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+March|Tuesday|2024|3|5|2024-02-29|2024-03-31
+
+a|b|c|d|e
+-|-|-|-|-
+2024-02-29|0|1|1|0
+
+a|b
+-|-
+2024-02-01 00:00:00.000|2025-01-01
+
+==== case e28c1fe0888d88cd tables and types
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|name|price|qty|flag|d|dt|big|r|f|c
+--|----|-----|---|----|-|--|---|-|-|-
+1|apple|1.01|0|1|2024-01-02|2024-01-02 03:04:05.000|9000000000|1.5|2.25|ab   
+2|Banana|2.00|0|0|2024-01-03|2024-01-03 00:00:00.000|NULL|NULL|NULL|NULL
+3|cherry|NULL|0|NULL|NULL|NULL|NULL|NULL|NULL|NULL
+
+name
+----
+apple
+
+a|b|c|d
+-|-|-|-
+3|3|3|1
+
+Msg 2628, Level 16, State 1, Server cb88a1d0ff16, Line 1
+String or binary data would be truncated in table 'main.dbo.t', column 'name'. Truncated value: 'this name is far too'.
+The statement has been terminated.
+Msg 544, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot insert explicit value for identity column in table 't' when IDENTITY_INSERT is set to OFF.
+Msg 220, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error for data type smallint, value = 40000.
+The statement has been terminated.
+n
+-
+3
+
+==== case 443b925c0bd6b7bc identity
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|v
+--|-
+100|a
+110|b
+120|c
+
+id|v
+--|-
+100|a
+110|b
+120|c
+500|x
+510|after
+
+cur|s
+---|-
+510|510
+
+id|v
+--|-
+100|fresh
+
+Msg 8102, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot update identity column 'id'.
+==== case a8bffc601fefcaca select clauses
+Changed database context to 'master'.
+Changed database context to 'main'.
+n
+-
+6
+5
+
+g|n
+-|-
+a|1
+a|2
+b|3
+
+n
+-
+1
+2
+3
+
+n
+-
+3
+4
+
+n
+-
+5
+6
+
+g
+-
+NULL
+a
+b
+c
+
+g|c|t|a|lo|hi
+-|-|-|-|--|--
+a|2|3|1|1|2
+b|2|7|3|3|4
+
+a|b|c|d
+-|-|-|-
+3|3.5|5|3
+
+Warning: Null value is eliminated by an aggregate or other SET operation.
+l
+-
+c,b,b,a,a
+
+==== case f1a2100aa391cd62 joins and subqueries
+Changed database context to 'master'.
+Changed database context to 'main'.
+x|y
+-|-
+p|u
+p|v
+q|w
+
+x|y
+-|-
+p|u
+p|v
+q|w
+r|NULL
+
+x|y
+-|-
+p|u
+p|v
+q|w
+NULL|z
+
+x|y
+-|-
+NULL|z
+p|u
+p|v
+q|w
+r|NULL
+
+n
+-
+12
+
+x
+-
+p
+q
+
+x|n
+-|-
+p|2
+q|1
+r|0
+
+x
+-
+p
+q
+
+x|n
+-|-
+q|4
+r|6
+
+p|q
+-|-
+1|one
+2|two
+
+x
+-
+p
+q
+r
+
+==== case a57b5fc024da4b4c set operations and CTEs
+Changed database context to 'master'.
+Changed database context to 'main'.
+n
+-
+1
+2
+
+n
+-
+1
+1
+
+n
+-
+1
+3
+
+n
+-
+2
+3
+
+s
+-
+15
+
+b
+-
+2
+
+v
+-
+z
+
+==== case 982f6f8a4120e960 window functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+g|v|rn|rk|sg
+-|-|--|--|--
+a|1|1|5|4
+a|3|2|3|4
+b|2|1|4|11
+b|4|2|2|11
+b|5|3|1|11
+
+g|v|prev|nxt|run
+-|-|----|---|---
+a|1|NULL|3|1
+a|3|1|2|4
+b|2|3|4|6
+b|4|2|5|10
+b|5|4|0|15
+
+g|v|nt|dr
+-|-|--|--
+a|1|1|1
+b|2|1|2
+a|3|1|1
+b|4|2|2
+b|5|2|2
+
+==== case 1720f4b37b916624 insert forms
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|a|b
+--|-|-
+7|4|out
+
+id|a|b
+--|-|-
+1|7|dflt
+2|1|dflt
+3|2|x
+4|3|dflt
+5|8|sel
+6|9|sel
+7|4|out
+
+==== case a533907d46363392 update and delete
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|price
+--|-----
+2|40
+
+id|price
+--|-----
+1|22
+2|80
+3|90
+4|40
+
+id|name
+--|----
+1|a
+2|one
+3|two
+4|d
+
+id
+--
+4
+
+id|name|price
+--|----|-----
+
+==== case fd97f87a8f4921f5 merge
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|v|n
+--|-|-
+1|gone|1
+2|new2|12
+4|new4|0
+
+n
+-
+2
+
+id|v|n
+--|-|-
+4|new4|0
+5|five|5
+
+==== case 64db61766b43c4db views and ddl
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|dbl|note
+--|---|----
+2|40|-
+3|60|z
+
+id|extra|tag
+--|-----|---
+1|100|NULL
+2|200|NULL
+3|300|NULL
+
+id|amount|note|tag
+--|------|----|---
+1|10|x|NULL
+2|20|NULL|NULL
+3|30|z|NULL
+
+n
+-
+0
+
+Msg 3701, Level 11, State 5, Server cb88a1d0ff16, Line 1
+Cannot drop the table 'nothere', because it does not exist or you do not have permission.
+==== case 38dc7dfe10fbfe75 constraints
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|pid
+--|---
+2|2
+
+==== case 271de2d93662b82b computed columns
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|total|dbl
+-|-|-----|---
+1|2|3|2
+10|20|30|20
+
+==== case a7933c016a1734df variables
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b
+-|-
+6|abcd
+
+i
+-
+11
+
+n
+-
+NULL
+
+last
+----
+3
+
+n|s
+-|-
+3|max
+
+d
+-
+1.24
+
+Msg 137, Level 15, State 2, Server cb88a1d0ff16, Line 1
+Must declare the scalar variable "@undeclared".
+==== case 516d03e8a9e5fc51 transactions
+Changed database context to 'master'.
+Changed database context to 'main'.
+c1
+--
+1
+
+c2
+--
+2
+
+c3
+--
+1
+
+c4|n
+--|-
+0|0
+
+v
+-
+2
+
+Msg 3902, Level 16, State 1, Server cb88a1d0ff16, Line 1
+The COMMIT TRANSACTION request has no corresponding BEGIN TRANSACTION.
+==== case d38256f280f3acdb session options
+Changed database context to 'master'.
+Changed database context to 'main'.
+ok
+--
+1
+
+==== case 2590bf51d1b555f4 temp tables
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|v
+--|-
+1|a
+2|b
+
+id|v
+--|-
+1|c
+
+==== case 48d44135786c8b05 select into
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b
+-|-
+2|y
+
+==== case d8bdaf637d61ae2e information schema
+Changed database context to 'master'.
+Changed database context to 'main'.
+TABLE_NAME|TABLE_TYPE
+----------|----------
+info|BASE TABLE
+info_v|VIEW
+
+COLUMN_NAME|ORDINAL_POSITION|IS_NULLABLE|DATA_TYPE|CHARACTER_MAXIMUM_LENGTH|NUMERIC_PRECISION|NUMERIC_SCALE|DATETIME_PRECISION
+-----------|----------------|-----------|---------|------------------------|-----------------|-------------|------------------
+id|1|NO|int|NULL|10|0|NULL
+name|2|YES|nvarchar|30|NULL|NULL|NULL
+amount|3|YES|decimal|NULL|9|3|NULL
+created|4|YES|datetime2|NULL|NULL|NULL|7
+flag|5|YES|bit|NULL|NULL|NULL|NULL
+
+TABLE_NAME
+----------
+info_v
+
+name
+----
+info
+
+name|is_nullable
+----|-----------
+id|0
+name|1
+amount|1
+created|1
+flag|1
+
+a|b
+-|-
+1|1
+
+==== case 63d859ce0d6264b9 errors
+Changed database context to 'master'.
+Changed database context to 'main'.
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 'missing'.
+Msg 207, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid column name 'nocol'.
+Msg 102, Level 15, State 1, Server cb88a1d0ff16, Line 1
+Incorrect syntax near ';'.
+Msg 2714, Level 16, State 6, Server cb88a1d0ff16, Line 1
+There is already an object named 'dup' in the database.
+==== case d409012c6c36ec39 go batches
+Changed database context to 'master'.
+Changed database context to 'main'.
+a
+-
+1
+
+b
+-
+2
+
+c
+-
+3
+
+==== case 00fdc1d651f12127 temporal types
+Changed database context to 'master'.
+Changed database context to 'main'.
+d|dt|d2|d23|t|t0|sd|dto
+-|--|--|---|-|--|--|---
+2024-05-06|2024-05-06 07:08:09.123|2024-05-06 07:08:09.1234567|2024-05-06 07:08:09.124|07:08:09.5000000|07:08:10|2024-05-06 07:09:00|2024-05-06 07:08:09.0000000 +02:00
+2024-05-07|2024-05-07 01:02:03.000|NULL|NULL|NULL|NULL|NULL|NULL
+
+a|b|c
+-|-|-
+0|2024-05-06 08:38:09.1234567|7
+
+Msg 241, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Conversion failed when converting date and/or time from character string.
+==== case e82ab34b2dacbae2 exact numerics
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|m|i|s|ti
+-|-|-|-|-|--
+1.01|13|3.1416|7|-5|255
+2.35|99|1.0000|2147483647|32767|0
+
+a2|b4|i2|s3
+--|--|--|--
+2.02|3.250000|3|-2
+4.70|24.750000|1073741823|1
+
+Msg 8115, Level 16, State 8, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error converting int to data type numeric.
+The statement has been terminated.
+Msg 245, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Conversion failed when converting the varchar value 'x' to data type int.
+Msg 220, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Arithmetic overflow error for data type tinyint, value = 256.
+The statement has been terminated.
+==== case 9e265263282ed324 strings and collation
+Changed database context to 'master'.
+Changed database context to 'main'.
+n
+-
+2
+
+n
+-
+0
+
+u
+-
+6F9619FF-8B86-D011-B42D-00C04FC964FF
+6F9619FF-8B86-D011-B42D-00C04FC964FE
+
+l|up
+-|--
+3|ABC
+1|ABC
+
+j
+-
+Abc-ünï
+abc-x
+
+Msg 8169, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Conversion failed when converting from a character string to uniqueidentifier.
+n
+-
+1
+
+==== case 72e1e5622d7a0547 sequences
+Changed database context to 'master'.
+Changed database context to 'main'.
+a
+-
+10
+
+b
+-
+15
+
+id|v
+--|-
+20|x
+
+==== case 4611622399c3d885 identity variants
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|v
+--|-
+-5|1
+-7|2
+-9|3
+
+n|id
+-|--
+1|12
+2|11
+3|10
+4|13
+
+a|b
+-|-
+13|-9
+
+==== case ecb02623b00e3730 more selects
+Changed database context to 'master'.
+Changed database context to 'main'.
+grp|s|c|r
+---|-|-|-
+x|30|2|10
+z|7|1|0
+y|5|1|0
+
+Warning: Null value is eliminated by an aggregate or other SET operation.
+grp
+---
+x
+
+id
+--
+2
+4
+
+id|size
+--|----
+1|big
+2|big
+3|small
+4|none
+5|small
+
+grp|total
+---|-----
+x|30
+
+Warning: Null value is eliminated by an aggregate or other SET operation.
+id
+--
+3
+4
+1
+2
+5
+
+n
+-
+2
+
+k
+-
+a1
+a2
+
+id
+--
+3
+4
+
+grp
+---
+z
+y
+
+==== case 50ae8eda2f9765e3 update from aggregate and delete with subquery
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|spent
+--|-----
+1|25
+2|7
+3|0
+
+id|name|spent
+--|----|-----
+1|ANN|25
+2|bob|7
+
+==== case 45cc8a75a4c6c111 merge upsert
+Changed database context to 'master'.
+Changed database context to 'main'.
+sku|qty
+---|---
+a|1
+b|12
+c|5
+
+sku|qty
+---|---
+b|12
+c|5
+
+==== case 2cd632e8acfc1987 isjson
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d|e|f|g|h
+-|-|-|-|-|-|-|-
+1|1|0|0|0|NULL|0|1
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+0|1|0|0|1|0|0
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+1|0|1|0|0|1|1
+
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type int is invalid for argument 1 of isjson function.
+==== case 846fc2b3180ad63c json_value
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|c|d|e|f|g|h|i|j
+-|-|-|-|-|-|-|-|-
+20|true|NULL|1.50|q"é/|NULL|NULL|1|NULL
+
+a|b|c|d|e|f|g
+-|-|-|-|-|-|-
+1|2|1|NULL|1|1|1
+
+a|b|c|d|e
+-|-|-|-|-
+1e5|-0.0|12345678901234567890|x|1
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+NULL|NULL|NULL|2|1|1
+
+a|b|c|d|e
+-|-|-|-|-
+1|1|NULL|1|1
+
+a|b
+-|-
+NULL|4000
+
+x|y
+-|-
+2|NULL
+
+==== case d437ba2a7ee50585 json_value errors
+Changed database context to 'master'.
+Changed database context to 'main'.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '1' is found at position 0.
+Msg 13608, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+Msg 13623, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Scalar value cannot be found in the specified JSON path.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 0.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '}' is found at position 7.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '1' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 8.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 11.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '"' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 't' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '0' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '"' is found at position 5.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '.' is found at position 3.
+a
+-
+
+Msg 13625, Level 16, State 1, Server cb88a1d0ff16, Line 1
+String value in the specified JSON path would be truncated.
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type NULL is invalid for argument 2 of json_value function.
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type int is invalid for argument 1 of json_value function.
+a
+-
+
+Msg 8116, Level 16, State 8, Server cb88a1d0ff16, Line 2
+Argument data type NULL is invalid for argument 2 of JSON_VALUE function.
+==== case 9dcdeab77eddad25 json paths
+Changed database context to 'master'.
+Changed database context to 'main'.
+Msg 13607, Level 16, State 12, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 1.
+Msg 13607, Level 16, State 12, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'b' is found at position 1.
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 0.
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 3.
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 4.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'a' is found at position 1.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 2.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 4.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '.' is found at position 2.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'x' is found at position 2.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '"' is found at position 2.
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'L' is found at position 0.
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'l' is found at position 6.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '-' is found at position 4.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character ' ' is found at position 1.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character ' ' is found at position 4.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'é' is found at position 2.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '1' is found at position 2.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '-' is found at position 3.
+Msg 13607, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character '$' is found at position 2.
+==== case e1cf0446d9206d2e json_query
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|s|z|w|d
+-|-|-|-|-|-
+[1, 2]|{"c" : 1}|NULL|NULL|[1, 2]|[1]
+
+a|q
+-|-
+[1]|{"x":1}
+
+Msg 13624, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Object or array cannot be found in the specified JSON path.
+Msg 13608, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+Msg 13609, Level 16, State 1, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '"' is found at position 0.
+a
+-
+
+Msg 8116, Level 16, State 8, Server cb88a1d0ff16, Line 1
+Argument data type NULL is invalid for argument 2 of JSON_QUERY function.
+Msg 13624, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Object or array cannot be found in the specified JSON path.
+==== case 1ecc92342a772516 json_modify
+Changed database context to 'master'.
+Changed database context to 'main'.
+a|b|c|d
+-|-|-|-
+{"a":5,"b":2}|{"a":1,"c":"x\/y\"z"}|{"b":2}|{"a":null}
+
+e|f|g
+-|-|-
+{"a":[1,2,3]}|{"a":1,"b":[1,2]}|{"a":1,"b":"[1,2]"}
+
+a|b|c|d|e|f
+-|-|-|-|-|-
+{"a": 1, "b" : [9, 2] }|{"a":1}|{"a":[1,2]}|{"a":[1,null]}|{"a":1,"n":[1]}|{"a":1}
+
+a|b|c|d
+-|-|-|-
+["x",2]|NULL|{"a":"é\u0001\t\u001f"}|[1,2]
+
+a|b|c|d
+-|-|-|-
+{"a":3,"a":2}|{"a":1,"c":3}|{}|{"a":1,"x y":1}
+
+a|b|c
+-|-|-
+{"a":{"q" : 1}}|{"a":[{}]}|{"a":1,"b":[{"x":1}]}
+
+a|b|c|d|e
+-|-|-|-|-
+{ "b": 2}|{"a": 1}|{"a": 1 ,"c":1}|{ "c":1}|{"c":1}
+
+f|g|h|i
+-|-|-|-
+{"a":{"b":1}}|{}|{"a":[ 1]}|{"a":[1 ,2]}
+
+b|c|d
+-|-|-
+{"a":[1,null]}|{"a":[1],"zz":[null]}|{"a":2}
+
+b|c|d
+-|-|-
+{ "b":1}|{"b":1  }|{"a":1,"b":2,"c":3}
+
+a|b|c
+-|-|-
+{"a":1.000000000000000e+001}|{"a":-5}|{"a":3}
+
+a|c|d|e
+-|-|-|-
+{"a":1,"b":true}|{"a":1,"b":1.500000000000000e+000}|{"a":1,"b":{"x":1}}|{"a":1,"b":"x"}
+
+f|h|i
+-|-|-
+{"a":1,"b":5}|{"a":1,"b":false}|{"a":1,"b":1.500000000000000e+000}
+
+a|b
+-|-
+{"a":"[1]"}|{"a":[1]}
+
+==== case f1597326864ec074 json_modify errors
+Changed database context to 'master'.
+Changed database context to 'main'.
+a
+-
+
+Msg 13608, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+a
+-
+
+Msg 13607, Level 16, State 3, Server cb88a1d0ff16, Line 1
+JSON path is not properly formatted. Unexpected character 'a' is found at position 7.
+a
+-
+
+Msg 13621, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Array cannot be found in the specified JSON path.
+a
+-
+
+Msg 13619, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Unsupported JSON path found in argument 2 of JSON_MODIFY.
+a
+-
+
+Msg 13609, Level 16, State 7, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '.' is found at position 6.
+a
+-
+
+Msg 13609, Level 16, State 7, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 8.
+a
+-
+
+Msg 13608, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+a
+-
+
+Msg 13608, Level 16, State 2, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type date is invalid for argument 3 of json_modify function.
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type money is invalid for argument 3 of json_modify function.
+Msg 8116, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Argument data type varbinary is invalid for argument 3 of json_modify function.
+==== case eb4cc43788dcdf7a json_modify of columns
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|j|jf
+--|-|--
+1|{"n":1,"flag":true}|{"n":1,"flag":true,"f":2.500000000000000e+000}
+2|{"n":2,"tags":["x"],"flag":false}|{"n":2,"tags":["x"],"flag":false}
+
+id
+--
+1
+
+==== case 44949302dc30e1e8 string_escape
+Changed database context to 'master'.
+Changed database context to 'main'.
+e|n|x
+-|-|-
+a\/b\"c\\\n\u0001|NULL|x
+
+a
+-
+
+Msg 13622, Level 16, State 1, Server cb88a1d0ff16, Line 1
+An invalid value was specified for argument 2.
+==== case 3c5d9aa1a18537e8 openjson default schema
+Changed database context to 'master'.
+Changed database context to 'main'.
+key|value|type
+---|-----|----
+s|x/|1
+n|1.50|2
+t|true|3
+f|false|3
+z|NULL|0
+a|[1, 2]|4
+o|{"k" : 1}|5
+
+key|value|type
+---|-----|----
+0|10|2
+1|x|1
+2|NULL|0
+
+key|value|type
+---|-----|----
+0|1|2
+1|2|2
+
+key|value|type
+---|-----|----
+
+key|value|type
+---|-----|----
+
+key|value|type
+---|-----|----
+
+key|value|type
+---|-----|----
+a|1|2
+
+key|value|type
+---|-----|----
+0|1|2
+1|2|2
+
+key|value|type
+---|-----|----
+a|1|2
+a|2|2
+
+key
+---
+
+key
+---
+A
+a
+b
+
+value
+-----
+3
+2
+1
+
+n|s
+-|-
+3|6
+
+key|value|type
+---|-----|----
+
+Msg 13608, Level 16, State 3, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+key|value|type
+---|-----|----
+
+Msg 13609, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character '1' is found at position 0.
+key|value|type
+---|-----|----
+
+Msg 13611, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Value referenced by JSON path is not an array or object and cannot be opened with OPENJSON.
+n
+-
+
+Msg 13609, Level 16, State 4, Server cb88a1d0ff16, Line 1
+JSON text is not properly formatted. Unexpected character 'x' is found at position 5.
+==== case 0d9ae2f68a706538 openjson with
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|n|x|y|d
+--|-|-|-|-
+1|a|{"y":2}|2|2024-01-02
+2|NULL|NULL|NULL|NULL
+
+id|n
+--|-
+1|a
+
+n
+-
+abc
+
+b|f|t
+-|-|-
+1|1.5|NULL
+
+v
+-
+1
+a
+NULL
+
+a|b
+-|-
+[1,2]|[1,2]
+
+a
+-
+x
+
+a
+-
+NULL
+
+a|b
+-|-
+2024-01-02 03:04:05.000|2024-01-02 03:04:05
+
+b|c
+-|-
+1.5|1.5
+
+a
+-
+NULL
+
+a b
+---
+1
+
+a
+-
+1
+
+a
+-
+1
+
+a
+-
+2
+
+a|b|c
+-|-|-
+1|NULL|NULL
+
+b
+-
+2
+1
+
+id
+--
+
+Msg 245, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Conversion failed when converting the nvarchar value 'abc' to data type int.
+id
+--
+
+Msg 13608, Level 16, State 6, Server cb88a1d0ff16, Line 1
+Property cannot be found on the specified JSON path.
+Msg 13618, Level 16, State 1, Server cb88a1d0ff16, Line 1
+AS JSON option can be specified only for column of nvarchar(max) type in WITH clause.
+a
+-
+
+Msg 13624, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Object or array cannot be found in the specified JSON path.
+a
+-
+
+Msg 13624, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Object or array cannot be found in the specified JSON path.
+a|b
+-|-
+
+Msg 245, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Conversion failed when converting the nvarchar value 'false' to data type int.
+==== case b1bf57998ff8bc6d cross apply openjson
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|key|value|type
+--|---|-----|----
+1|0|1|2
+1|1|2|2
+2|x|y|1
+
+id|key|value
+--|---|-----
+1|0|1
+1|1|2
+2|x|y
+3|NULL|NULL
+4|NULL|NULL
+
+id|v
+--|-
+1|1
+1|2
+2|NULL
+
+id
+--
+1
+1
+2
+
+id|n
+--|-
+1|2
+2|1
+3|0
+4|0
+
+Warning: Null value is eliminated by an aggregate or other SET operation.
+id|sku|qty
+--|---|---
+1|a|2
+1|b|1
+2|a|5
+
+sku|total
+---|-----
+a|7
+b|1
+
+==== case 07153a9e67807c0b for json path
+Changed database context to 'master'.
+Changed database context to 'main'.
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":1,"b":"x"}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":1,"b":"x","c":null}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+{"a":1}
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+{"r":[{"a":1}]}
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+{"root":[{"a":1}]}
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"x":{"a":1,"b":2},"c":3,"y":{"z":{"w":4}}}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"x":{"b":1}}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"c":1}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"x":{"a":null,"b":null},"c":1}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"s":"a\/b\"c\\d\n\u0001é"}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":1},{"a":2}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":1}]
+
+Msg 13620, Level 16, State 1, Server cb88a1d0ff16, Line 1
+ROOT option and WITHOUT_ARRAY_WRAPPER option cannot be used together in FOR JSON. Remove one of these options.
+Msg 13601, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property 'x.b' cannot be generated in JSON output due to a conflict with another column name or alias. Use different names and aliases for each column in SELECT list.
+Msg 13601, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property 'x.b' cannot be generated in JSON output due to a conflict with another column name or alias. Use different names and aliases for each column in SELECT list.
+Msg 13601, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property 'x' cannot be generated in JSON output due to a conflict with another column name or alias. Use different names and aliases for each column in SELECT list.
+Msg 13601, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Property 'a' cannot be generated in JSON output due to a conflict with another column name or alias. Use different names and aliases for each column in SELECT list.
+Msg 13605, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Column expressions and data sources without names or aliases cannot be formatted as JSON text using FOR JSON clause. Add alias to the unnamed column or table.
+==== case c79a1eb9c206967c for json types
+Changed database context to 'master'.
+Changed database context to 'main'.
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"b":true,"f":1.500000000000000e+000,"g":1.000000000000000e+020,"h":1.000000000000000e-001,"k":-1.234560000000000e+002,"z":0.000000000000000e+000}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"r":1.5000000e+000,"t":5,"b":5,"lit":1.5,"e1":1.000000000000000e+001}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"dt":"2024-01-02T03:04:05.123","dt2":"2024-01-02T03:04:05.500","da":"2024-01-02"}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"bin":"AQL/","g":"6F9619FF-8B86-D011-B42D-00C04FC964FF"}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":"2024-01-02T03:04:05+02:00","b":"2024-01-02T03:04:00"}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"j":[1,2],"s":"[1,2]","sub":[{"x":1}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"nul":null}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":"{\"x\":1}"}]
+
+a|b
+-|-
+NULL|{"x":1}
+
+v
+-
+1
+
+==== case eeca32b17e1c7798 for json of tables
+Changed database context to 'master'.
+Changed database context to 'main'.
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1},{"id":2},{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"name":"a","flag":true,"d":"2024-01-02","amt":1.500000000000000e+000},{"id":2,"name":"b","flag":false}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"name":"a"},{"id":2,"name":"b"},{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"name":"a","i":[{"sku":"x","qty":2},{"sku":"y","qty":3}]},{"id":2,"name":"b","i":[{"sku":"z","qty":1}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"i":[{"sku":"x"},{"sku":"y"}]},{"id":2,"i":[{"sku":"z"}]},{"id":3,"i":[{}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"i":[{"sku":"x"},{"sku":"y"}]},{"id":2,"i":[{"sku":"z"}]},{"id":3,"i":[{"sku":null}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"name":"a","i":[{"sku":"x"},{"sku":"y"}]},{"id":2,"name":"b","i":[{"sku":"z"}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"i":[{"sku":"x","e":2},{"sku":"y","e":2}]},{"id":2,"i":[{"sku":"z","e":3}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"sku":"x","o":[{"id":1}]},{"sku":"y","o":[{"id":1}]},{"sku":"z","o":[{"id":2}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"ii":[{"sku":"x"},{"sku":"y"}]},{"id":2,"ii":[{"sku":"z"}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"i":[{"qty":2},{"qty":3}]}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"items":[{"sku":"x","qty":2},{"sku":"y","qty":3}]},{"id":2,"items":[{"sku":"z","qty":1}]},{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"n.x":"a"},{"id":2,"n.x":"b"},{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+{"orders":[{"id":1,"name":"a"},{"id":2,"name":"b"}]}
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+{"a":{"b":1,"c":"a"}},{"a":{"b":2,"c":"b"}}
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"n":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":2},{"id":3}]
+
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"k":3},{"k":2},{"k":1}]
+
+n
+-
+b
+
+Msg 13600, Level 16, State 1, Server cb88a1d0ff16, Line 1
+FOR JSON AUTO requires at least one table for generating JSON objects. Use FOR JSON PATH or add a FROM clause with a table name.
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"a":1}]
+
+==== case 517d13612e897c06 json round trip
+Changed database context to 'master'.
+Changed database context to 'main'.
+JSON_F52E2B61-18A1-11d1-B105-00805F49916B
+-----------------------------------------
+[{"id":1,"name":"pen","tags":["red","blue"]},{"id":2,"name":"cup","tags":[]},{"id":3,"name":"ink"}]
+
+id|name|tags
+--|----|----
+11|pen|["red","blue"]
+12|cup|[]
+
+id|tag
+--|---
+1|red
+1|blue
+11|red
+11|blue
+
+==== case 8b4a7d8b0f4879e9 schemas: create, resolve, DML
+Changed database context to 'master'.
+Changed database context to 'main'.
+ic
+--
+3
+
+id|item
+--|----
+1|a
+2|b
+3|c
+
+item
+----
+b
+
+qty
+---
+3
+
+id|item|qty
+--|----|---
+1|a|1
+
+item|n
+----|-
+a|10
+b|20
+
+id
+--
+1
+2
+
+id|item|qty
+--|----|---
+1|a|10
+2|b|22
+
+s
+-
+32
+
+id|item
+--|----
+1|a
+
+id|item
+--|----
+1|z
+
+n
+-
+0
+
+Msg 2628, Level 16, State 1, Server cb88a1d0ff16, Line 1
+String or binary data would be truncated in table 'main.sales.orders', column 'item'. Truncated value: 'toolo'.
+The statement has been terminated.
+Msg 544, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot insert explicit value for identity column in table 'orders' when IDENTITY_INSERT is set to OFF.
+Msg 2714, Level 16, State 6, Server cb88a1d0ff16, Line 1
+There is already an object named 'orders' in the database.
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 'sales.nope'.
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 'nope.orders'.
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 'dbo.nope'.
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 'nope.t'.
+Msg 2760, Level 16, State 1, Server cb88a1d0ff16, Line 1
+The specified schema name "nope" either does not exist or you do not have permission to use it.
+Msg 2760, Level 16, State 1, Server cb88a1d0ff16, Procedure v, Line 1
+The specified schema name "nope" either does not exist or you do not have permission to use it.
+Msg 2760, Level 16, State 1, Server cb88a1d0ff16, Line 1
+The specified schema name "nope" either does not exist or you do not have permission to use it.
+Msg 3701, Level 11, State 5, Server cb88a1d0ff16, Line 1
+Cannot drop the table 'sales.nope', because it does not exist or you do not have permission.
+Msg 3701, Level 11, State 5, Server cb88a1d0ff16, Line 1
+Cannot drop the table 'dbo.nope', because it does not exist or you do not have permission.
+Msg 3701, Level 11, State 5, Server cb88a1d0ff16, Line 1
+Cannot drop the view 'sales.nope', because it does not exist or you do not have permission.
+ok
+--
+1
+
+==== case c831391b44dac7a4 schemas: views, sequences, indexes
+Changed database context to 'master'.
+Changed database context to 'main'.
+id|name
+--|----
+2|y
+
+name
+----
+y
+
+a
+-
+10
+
+b
+-
+15
+
+name|sch|start_value|increment
+----|---|-----------|---------
+q|s1|10|5
+
+Msg 3701, Level 11, State 7, Server cb88a1d0ff16, Line 1
+Cannot drop the index 's1.t.ix_name', because it does not exist or you do not have permission.
+Msg 3701, Level 11, State 7, Server cb88a1d0ff16, Line 1
+Cannot drop the index 's1.t.ix_name2', because it does not exist or you do not have permission.
+id|name|extra
+--|----|-----
+1|x|NULL
+2|y|NULL
+
+Msg 4924, Level 16, State 1, Server cb88a1d0ff16, Line 1
+ALTER TABLE DROP COLUMN failed because column 'nope' does not exist in table 't'.
+==== case 8febf1e3ef839620 schemas: catalog views and functions
+Changed database context to 'master'.
+Changed database context to 'main'.
+name|schema_id|principal_id
+----|---------|------------
+dbo|1|1
+guest|2|2
+INFORMATION_SCHEMA|3|3
+sys|4|4
+s1|5|1
+s4|6|1
+s3|7|1
+db_owner|16384|16384
+db_accessadmin|16385|16385
+db_securityadmin|16386|16386
+db_ddladmin|16387|16387
+db_backupoperator|16389|16389
+db_datareader|16390|16390
+db_datawriter|16391|16391
+db_denydatareader|16392|16392
+db_denydatawriter|16393|16393
+
+CATALOG_NAME|SCHEMA_NAME|SCHEMA_OWNER|DEFAULT_CHARACTER_SET_NAME
+------------|-----------|------------|--------------------------
+main|db_accessadmin|db_accessadmin|iso_1
+main|db_backupoperator|db_backupoperator|iso_1
+main|db_datareader|db_datareader|iso_1
+main|db_datawriter|db_datawriter|iso_1
+main|db_ddladmin|db_ddladmin|iso_1
+main|db_denydatareader|db_denydatareader|iso_1
+main|db_denydatawriter|db_denydatawriter|iso_1
+main|db_owner|db_owner|iso_1
+main|db_securityadmin|db_securityadmin|iso_1
+main|dbo|dbo|iso_1
+main|guest|guest|iso_1
+main|INFORMATION_SCHEMA|INFORMATION_SCHEMA|iso_1
+main|s1|dbo|iso_1
+main|s3|dbo|iso_1
+main|s4|dbo|iso_1
+main|sys|sys|iso_1
+
+name|sch|schema_id
+----|---|---------
+t|dbo|1
+t|s1|5
+
+name|schema_id
+----|---------
+t|1
+t|5
+v|6
+
+name|schema_id
+----|---------
+v|6
+
+TABLE_CATALOG|TABLE_SCHEMA|TABLE_NAME|TABLE_TYPE
+-------------|------------|----------|----------
+main|dbo|t|BASE TABLE
+main|s1|t|BASE TABLE
+main|s4|v|VIEW
+
+TABLE_SCHEMA|TABLE_NAME|COLUMN_NAME|DATA_TYPE
+------------|----------|-----------|---------
+dbo|t|id|int
+dbo|t|x|int
+s1|t|id|int
+s1|t|name|varchar
+
+TABLE_SCHEMA|TABLE_NAME
+------------|----------
+s4|v
+
+name|is_identity
+----|-----------
+id|1
+name|0
+
+z|a|b|c|d
+-|-|-|-|-
+0|s1|dbo|t|v
+
+a|b|c|d|e|f|g|h|i
+-|-|-|-|-|-|-|-|-
+5|1|NULL|dbo|dbo|s4|NULL|1|4
+
+a|b|c
+-|-|-
+1|1|1
+
+==== case 83c3cf7b176b1782 schemas: drop and transfer
+Changed database context to 'master'.
+Changed database context to 'main'.
+Msg 3729, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot drop schema 's1' because it is being referenced by object 'aa'.
+Msg 3729, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot drop schema 's1' because it is being referenced by object 'q'.
+n
+-
+0
+
+Msg 15151, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot drop the schema 'nope', because it does not exist or you do not have permission.
+ok
+--
+1
+
+Msg 15150, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot drop the schema 'dbo'.
+a
+-
+7
+
+Msg 208, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Invalid object name 's2.u'.
+id|x
+--|-
+1|10
+
+id|x
+--|-
+1|10
+
+Msg 15530, Level 16, State 1, Server cb88a1d0ff16, Line 1
+The object with name "t" already exists.
+Msg 15151, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot find the object 'nope', because it does not exist or you do not have permission.
+Msg 15151, Level 16, State 1, Server cb88a1d0ff16, Line 1
+Cannot alter the schema 'nope', because it does not exist or you do not have permission.
+TABLE_SCHEMA|TABLE_NAME
+------------|----------
+dbo|t
+s3|t
+s3|u
+
+==== case e1292b2b4cef0bb9 schemas: elements of CREATE SCHEMA
+Changed database context to 'master'.
+Changed database context to 'main'.
+a
+-
+1
+
+x
+-
+3
+
+TABLE_SCHEMA|TABLE_NAME
+------------|----------
+s6|e
+s6|ev
+s7|e
+s7|e2
+s7|fv
+
+name|schema_id
+----|---------
+s6|5
+s7|6
+s8|7
+

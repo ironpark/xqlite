@@ -69,7 +69,7 @@ zig build check
 zig fmt --check src tools
 ```
 
-`check`에는 단위 테스트, xqt 자체 테스트, `xqt interop` 전체, planner, fuzzcheck, 기록된 `dialect-diff pg`가 들어 있습니다.
+`check`에는 단위 테스트, xqt 자체 테스트, `xqt interop` 전체, planner, fuzzcheck, 네 방언의 기록된 `dialect-diff`가 들어 있습니다.
 
 ### 3. 전체 단계 (통합할 때만)
 
@@ -106,7 +106,7 @@ zig-out/bin/xqt wire-diff pg --regress
   - 만든 데이터베이스는 지우고, 컨테이너를 멈추거나 다시 만들지 않습니다. 컨테이너는 그것을 띄운 쪽이 지웁니다.
   - 일회용 클라이언트 컨테이너(`podman run --rm ... psql`)는 써도 됩니다.
   - MariaDB 컨테이너는 로그에 `ready for connections.*port: 3306`이 나온 뒤에 씁니다.
-- **다른 방언**: MariaDB, SQL Server, Oracle은 아직 기록이 없습니다. 지금은 `xqt dialect-diff mariadb|mssql|oracle --live`로 서버와 직접 비교합니다.
+- **다른 방언**: MariaDB, SQL Server, Oracle도 케이스 파일이 하나씩 있고(`tools/dialect/maria-cases.txt` ...) 기록되어 있습니다(`maria-expected`, `mssql-expected`, `oracle-expected`). 케이스를 고치거나 더하면 `xqt dialect-diff mariadb|mssql|oracle --record`로 다시 기록합니다. 서버를 띄우는 명령은 [docs/testing.md](docs/testing.md#방언-차등-테스트)에 있습니다.
 
 ## 병렬 작업
 

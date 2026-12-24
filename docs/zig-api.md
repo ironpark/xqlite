@@ -145,6 +145,7 @@ defer db.close();
 | `journal_mode` | `null` | 연 뒤 `PRAGMA journal_mode` 설정. 엔진이 다른 모드를 고르면(`:memory:`는 WAL 불가) `error.UnsupportedJournalMode` |
 | `busy_timeout_ms` | `0` | 잠겨 있을 때 다시 시도하는 시간. 0이면 바로 `error.Busy` |
 | `foreign_keys` | `false` | 외래 키 제약 강제(`PRAGMA foreign_keys`) |
+| `confined` | `false` | SQL이 이 데이터베이스 밖에 닿지 못하게 함. 파일의 `ATTACH`, `VACUUM INTO`, 연결 밖에 영향을 주는 PRAGMA 설정(`journal_mode`, `locking_mode`, `writable_schema`, 힙 한도, `xq_dialect` ...)이 `error.Auth`(`src/sql/confine.zig`). PRAGMA를 읽는 것과 `ATTACH ':memory:'`는 됨. 연 뒤의 `setJournalMode()`와 `deserialize()`도 실패함 |
 | `dialect` | `.sqlite` | 연결의 SQL 방언([방언](#방언)) |
 | `diagnostics` | `null` | 실패한 호출의 자세한 내용을 받을 `Diagnostics`. 연결보다 오래 살아야 함 |
 

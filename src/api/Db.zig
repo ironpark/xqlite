@@ -85,6 +85,13 @@ pub const OpenOptions = struct {
     /// (else the first call compiles the statement again): for a caller
     /// that describes every result, as a wire protocol server does.
     column_metadata: bool = false,
+    /// Keep the SQL to the database: ATTACH of a file, VACUUM INTO and
+    /// the PRAGMAs that set what reaches beyond the connection (the
+    /// journal mode, writable_schema, the dialect ...) fail with
+    /// error.Auth. For SQL from a client that may use the database but
+    /// not the machine, as a server's. setJournalMode() and
+    /// deserialize() run such SQL, so they fail too once it is open.
+    confined: bool = false,
     /// The SQL dialect of the connection (setDialect()).
     dialect: Dialect = .sqlite,
     /// Receives the details of every failed call on this connection,
@@ -134,6 +141,7 @@ pub fn open(gpa: Allocator, io: std.Io, path: []const u8, options: OpenOptions) 
     if (options.column_metadata) engine.setColumnMetadata(db.conn.h, true);
     if (options.dialect != .sqlite) engine.setDialect(db.conn.h, options.dialect);
     if (options.journal_mode) |mode| try db.setJournalMode(mode);
+    if (options.confined) engine.confine(db.conn.h);
     return db;
 }
 

@@ -2205,3 +2205,44 @@ test "zig api: backup between two connections, and VACUUM" {
     try testing.expectEqual(@as(?i64, 0), try dest.one(i64, "PRAGMA freelist_count", .{}));
     try testing.expectEqual(@as(?i64, 10), try dest.one(i64, "SELECT count(*) FROM t", .{}));
 }
+
+test "zig api: a confined connection reaches no other file" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [256]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/confined.db", .{tmp.sub_path});
+    var db = try Db.open(gpa, testing.io, path, .{ .journal_mode = .wal, .confined = true });
+    defer db.close();
+    try db.exec("CREATE TABLE t(a); INSERT INTO t VALUES(1)");
+    var sql_buf: [512]u8 = undefined;
+    for ([_][]const u8{
+        "ATTACH '{s}2' AS x",
+        "ATTACH 'file:{s}2' AS x",
+        // Not a literal: not known when it is compiled.
+        "ATTACH '{s}' || '2' AS x",
+        "VACUUM INTO '{s}2'",
+        "VACUUM INTO '{s}' || '2'",
+    }) |fmt| {
+        const at = std.mem.indexOf(u8, fmt, "{s}").?;
+        const sql = try std.mem.concat(gpa, u8, &.{ fmt[0..at], path, fmt[at + 3 ..] });
+        defer gpa.free(sql);
+        try testing.expectError(error.Auth, db.exec(sql));
+    }
+    const other = try std.fmt.bufPrint(&sql_buf, "{s}2", .{path});
+    try testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(testing.io, other, .{}));
+    for ([_][]const u8{
+        "PRAGMA journal_mode = delete",
+        "PRAGMA main.JOURNAL_MODE(delete)",
+        "PRAGMA locking_mode = exclusive",
+        "PRAGMA writable_schema = 1",
+        "PRAGMA hard_heap_limit = 1",
+        "PRAGMA temp_store_directory = '/'",
+        "PRAGMA xq_dialect = 'sqlite'",
+    }) |sql| try testing.expectError(error.Auth, db.exec(sql));
+
+    try db.exec("ATTACH ':memory:' AS m; CREATE TABLE m.t(a); DETACH m; ATTACH '' AS m; DETACH m; VACUUM");
+    try db.exec("PRAGMA foreign_keys = ON; PRAGMA table_info(t); PRAGMA user_version = 3");
+    try testing.expectEqual(@as(?i64, 1), try db.one(i64, "SELECT journal_mode = 'wal' FROM pragma_journal_mode", .{}));
+    try testing.expectEqual(@as(?i64, 1), try db.one(i64, "SELECT count(*) FROM pragma_table_info('t')", .{}));
+    try testing.expectEqual(@as(?i64, 1), try db.one(i64, "SELECT a FROM t", .{}));
+}

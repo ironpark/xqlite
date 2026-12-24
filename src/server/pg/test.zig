@@ -623,6 +623,37 @@ test "pg: extended queries" {
     try c.terminate();
 }
 
+test "pg: a long value that cannot be read is in the message" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "bob", ""));
+    defer c.close();
+    try c.parse("", "SELECT $1", &.{16});
+    const long: [300]u8 = @splat('z');
+    try c.bind("", "", &.{.{ .text = &long }}, &.{});
+    try testing.expectEqualStrings("1\nE 22P02 invalid input syntax for type boolean: \"" ++ long ++ "\"\nZ I\n", try c.sync());
+}
+
+test "pg: a session is confined to the database" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "bob", ""));
+    defer c.close();
+    for ([_][]const u8{ "ATTACH 'x.db' AS x", "PRAGMA xq_dialect = 'sqlite'", "PRAGMA journal_mode = delete" }) |sql|
+        try testing.expectEqualStrings("E 42501 not authorized\nZ I\n", try c.query(sql));
+    // Refused as VACUUM runs, when it attaches its output.
+    try testing.expectEqualStrings("E 42501 authorization denied\nZ I\n", try c.query("VACUUM INTO 'x.db'"));
+    try testing.expectEqualStrings("C VACUUM\nZ I\n", try c.query("VACUUM"));
+}
+
 test "pg: arrays on the wire" {
     if (!xqlite.Dialect.postgres.built()) return;
     var f: Fixture = undefined;

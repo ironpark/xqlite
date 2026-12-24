@@ -18,6 +18,9 @@ pub const max_payload = 0xFF_FFFF;
 /// The largest payload Wire.read() accepts (MariaDB's default
 /// max_allowed_packet is 16M; this leaves room for long data).
 pub const max_message = 64 << 20;
+/// The largest before the client has logged in (its connection attributes
+/// are at most 64K).
+pub const max_login = 128 << 10;
 
 pub const Wire = struct {
     gpa: Allocator,
@@ -25,6 +28,8 @@ pub const Wire = struct {
     out: *std.Io.Writer,
     /// The sequence id of the next packet.
     seq: u8 = 0,
+    /// The largest payload read() accepts.
+    max: usize = max_message,
     recv: std.ArrayList(u8) = .empty,
     /// The payload being built (begin(), then the write helpers, then
     /// send()).
@@ -42,7 +47,7 @@ pub const Wire = struct {
             const head = try w.in.takeArray(4);
             const len: usize = std.mem.readInt(u24, head[0..3], .little);
             w.seq = head[3] +% 1;
-            if (w.recv.items.len + len > max_message) return error.PacketTooLarge;
+            if (w.recv.items.len + len > w.max) return error.PacketTooLarge;
             const at = w.recv.items.len;
             try w.recv.resize(w.gpa, at + len);
             try w.in.readSliceAll(w.recv.items[at..]);

@@ -131,12 +131,16 @@ try session.sync(&sink);                                 // 암묵적 트랜잭�
 - `Registry.cancel(id, key)`가 그 세션의 `Db.interrupt()`를 부릅니다. 원자 변수라서 어느 스레드에서 불러도 됩니다. 세션이 닫히는 중이 아니도록 레지스트리의 뮤텍스를 잡은 채로 부릅니다.
 - SQLite처럼 문장이 시작할 때 실행 중인 문장이 없으면 걸려 있던 인터럽트를 지웁니다. 그래서 문장 사이에 온 취소는 다음 문장을 멈추지 않습니다. PostgreSQL과 같은 동작입니다.
 - `Config.max_connections`를 넘는 세션은 `error.TooManySessions`입니다(SQLSTATE `53300`은 프로토콜이 보냄).
+- 아직 로그인하지 않은 연결은 세션을 차지하지 않고 따로 셉니다(`Server.zig`의 `Logins`). `max_connections`개(적어도 16개)까지이고, 넘으면 받자마자 닫습니다. `Config.login_timeout_ms`(기본 10초) 안에 로그인하지 않으면 소켓을 닫습니다(0.25배까지 늦을 수 있음). 로그인은 프로토콜이 `Connection.openSession()`을 부를 때 끝난 것이므로, 프로토콜은 인증한 뒤에 부릅니다.
 
 ## 동시성
 
 - 연결마다 `std.Io`의 태스크 하나(`Group.concurrent`)입니다. `std.Io.Threaded`에서는 스레드 하나입니다. 세션의 문장은 그 태스크에서 돌므로, 느린 질의는 자기 클라이언트만 잡습니다.
 - 세션마다 같은 DB 파일을 따로 엽니다. 엔진의 멀티스레드 모드에서 서로 다른 연결은 서로 다른 스레드에서 동시에 써도 됩니다([C API의 스레드](c-api.md#스레드)). POSIX 잠금 표는 프로세스 전역입니다.
-- 기본 `Config.open`은 WAL과 busy timeout 5초입니다. 한 세션이 쓰는 동안 다른 세션이 읽고, 쓰기끼리는 실패하지 않고 기다립니다.
+- 기본 `Config.open`은 WAL과 busy timeout 5초입니다. 한 세션이 쓰는 동안 다른 세션이 읽고, 쓰기끼리는 기다립니다. 쓰는 쪽은 파일에 하나뿐이라(행 단위 잠금이 없음) 다른 행을 고쳐도 기다리고, 두 경우에는 실패합니다.
+  - 앞의 쓰기 트랜잭션이 5초 안에 끝나지 않으면 `55P03`(MySQL 1205).
+  - 트랜잭션이 읽은 뒤 다른 세션이 커밋했고 그다음에 쓰려 하면 기다리지 않고 바로 `40001`(MySQL 1213). 클라이언트가 트랜잭션을 다시 해야 합니다.
+- 기본 `Config.open`은 `confined`이기도 합니다. 클라이언트의 SQL은 서버의 데이터베이스 파일에만 닿습니다. 파일의 `ATTACH`, `VACUUM INTO`, 다른 세션이나 프로세스에 영향을 주는 PRAGMA 설정(`journal_mode`, `locking_mode`, `writable_schema`, `xq_dialect` ...)은 `42501`(MySQL 1227)입니다([Zig API](zig-api.md)의 `OpenOptions`). 서버 모듈을 직접 쓰는 프로그램은 `Config.open`에서 끌 수 있습니다.
 - `run()`은 취소될 때까지 받습니다. 호출하는 쪽이 `io.concurrent(Server.run, .{&server})`로 돌리고 그 future를 cancel하면 연결 태스크도 모두 취소됩니다.
 
 ## PostgreSQL 프로토콜
@@ -208,7 +212,7 @@ xqlite serve DB [--pg PORT] [--mysql PORT] [--host ADDR] [--max-connections N] [
 - `--host`: 기본 `127.0.0.1`. 컨테이너나 다른 호스트의 클라이언트에는 `0.0.0.0`. IP 주소만 받습니다.
 - `--password`가 없으면 `$XQLITE_PASSWORD`를 씁니다(프로세스 목록에 비밀번호가 보이지 않도록). 비밀번호가 있으면 기본 인증은 `scram-sha-256`, 없으면 `trust`입니다. `--auth`가 `trust`가 아닌데 비밀번호가 없으면 오류입니다. 비밀번호는 로그에 쓰지 않습니다.
 - `--user`와 `--password`는 두 프로토콜에 같이 씁니다(사용자 하나, 비밀번호 하나). `--auth`는 PostgreSQL의 방법을 고릅니다. MySQL에는 `mysql_native_password`뿐이라, 인증이 `trust`가 아니면(비밀번호가 있으면) MySQL 클라이언트도 그 비밀번호로 `mysql_native_password` 검사를 받고(`caching_sha2_password` 등으로 온 클라이언트는 AuthSwitch), `trust`이면 MySQL도 비밀번호를 보지 않습니다. `--database`는 PostgreSQL만의 것입니다(MySQL 핸드셰이크의 데이터베이스는 `USE`).
-- `--max-connections`는 프로토콜마다의 한도입니다(서버마다 레지스트리가 따로 있음). 연결 id(MySQL의 `CONNECTION_ID()`, `KILL`)도 프로토콜마다 따로 셉니다.
+- `--max-connections`는 프로토콜마다의 한도이고, 로그인한 클라이언트를 셉니다(서버마다 레지스트리가 따로 있음). 연결 id(MySQL의 `CONNECTION_ID()`, `KILL`)도 프로토콜마다 따로 셉니다.
 - 시작하면 표준 오류에 `xqlite serve: listening on 0.0.0.0:5432 (postgres, auth scram-sha-256) for app.db`, `xqlite serve: listening on 0.0.0.0:3306 (mysql, mysql_native_password) for app.db`를 씁니다. SIGINT(Ctrl-C)나 SIGTERM을 받으면 받기를 멈추고 연결을 모두 취소한 뒤(세션은 닫혀 열린 트랜잭션은 롤백) 0으로 끝납니다. 시그널은 스레드가 생기기 전에 막고 `sigwait()`로 기다립니다.
 - 다른 프로토콜(TDS)은 같은 옵션 파서에 플래그 하나와 `Listeners`(`src/cli/serve.zig`)에 `Server(Protocol)` 하나를 더해 함께 돌립니다.
 
@@ -265,7 +269,7 @@ try srv.run(); // 취소될 때까지
 
 ### 연결과 인증
 
-- 서버가 먼저 세션을 엽니다(`Connection.openSession()`). 연결 id는 그 레지스트리 티켓의 id이고 MariaDB 방언의 `CONNECTION_ID()`도 이 값입니다. 연결 수를 넘으면 첫 패킷이 ERR 1040 `Too many connections`, DB를 열 수 없으면 ERR 1105입니다.
+- 인증이 끝나면 세션을 엽니다(`Connection.openSession()`). 연결 id는 그 전에 레지스트리가 정한 것이고(`Connection.id`, 핸드셰이크가 알림) MariaDB 방언의 `CONNECTION_ID()`도 이 값입니다. 연결 수를 넘으면 OK 대신 ERR 1040 `Too many connections`, DB를 열 수 없으면 ERR 1105입니다. 로그인 전의 패킷은 128KB까지입니다.
 - 능력 플래그: `PROTOCOL_41`, `SECURE_CONNECTION`, `PLUGIN_AUTH`, `PLUGIN_AUTH_LENENC_CLIENT_DATA`, `CONNECT_WITH_DB`, `CONNECT_ATTRS`(받고 버림), `TRANSACTIONS`, `MULTI_STATEMENTS`, `MULTI_RESULTS`, `PS_MULTI_RESULTS`, `DEPRECATE_EOF`, `FOUND_ROWS`, `LONG_FLAG`, `INTERACTIVE`. SSL, 압축, `LOCAL INFILE`, 세션 추적, 쿼리 속성, MariaDB 확장 능력은 없습니다. 4.1 이전 프로토콜과 SSL 요청은 ERR 1043입니다.
 - 문자 집합은 언제나 utf8mb4(`utf8mb4_general_ci`, 45)입니다. 클라이언트가 고른 문자 집합은 보지 않습니다.
 - 인증은 `mysql_native_password`입니다(SHA1 스크램블, 20바이트). 다른 플러그인으로 온 클라이언트(`caching_sha2_password`, `client_ed25519`)는 `password`가 있으면 AuthSwitchRequest로 `mysql_native_password`로 바꿉니다. 틀린 사용자·비밀번호는 ERR 1045 `Access denied for user 'u'@'%' (using password: YES)`입니다.

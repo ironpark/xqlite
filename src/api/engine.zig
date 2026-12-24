@@ -432,6 +432,12 @@ pub fn setColumnMetadata(h: *Handle, on: bool) void {
     h.col_metadata = on;
 }
 
+/// xqlite: keep the statements prepared from now on to the database
+/// (confine.zig).
+pub fn confine(h: *Handle) void {
+    @import("../sql/confine.zig").confine(h);
+}
+
 /// xqlite: a notice of a statement (PostgreSQL's NOTICE).
 pub const Notice = int.Notice;
 

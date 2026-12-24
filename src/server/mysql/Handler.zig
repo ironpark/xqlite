@@ -23,7 +23,9 @@ gpa: Allocator,
 wire: packet.Wire,
 session: *Session = undefined,
 /// The connection id (the session's ticket).
-id: u32 = 0,
+id: u32,
+/// The client logged in: `session` is open.
+logged_in: bool = false,
 /// The capabilities both sides have.
 caps: u32 = 0,
 /// COM_SET_OPTION: whether a COM_QUERY may hold several statements.
@@ -39,7 +41,8 @@ pub fn init(proto: *Protocol, conn: *Connection) Handler {
         .proto = proto,
         .conn = conn,
         .gpa = conn.gpa,
-        .wire = .{ .gpa = conn.gpa, .in = conn.in(), .out = conn.out() },
+        .wire = .{ .gpa = conn.gpa, .in = conn.in(), .out = conn.out(), .max = packet.max_login },
+        .id = conn.id,
         .stmts = .init(conn.gpa),
     };
 }
@@ -51,9 +54,11 @@ pub fn deinit(h: *Handler) void {
 }
 
 pub fn run(h: *Handler) !void {
+    var db_buf: [256]u8 = undefined;
+    const db = try h.handshake(&db_buf) orelse return;
+    h.wire.max = packet.max_message;
     h.session = h.conn.openSession(.{ .dialect = h.proto.dialect }) catch |err| {
-        // The first packet: what a client shows for "Too many
-        // connections".
+        // In place of the OK: the client fails to connect with it.
         switch (err) {
             error.TooManySessions => try h.sendError(1040, "Too many connections"),
             error.OutOfMemory => return error.OutOfMemory,
@@ -61,12 +66,14 @@ pub fn run(h: *Handler) !void {
         }
         return h.wire.flush();
     };
-    h.id = h.conn.ticket().id;
+    h.logged_in = true;
     // CONNECTION_ID(), for KILL.
     h.session.db.raw().xq.mariadb.connection_id = h.id;
     try h.proto.add(h.conn.io, h.gpa, h);
     defer h.proto.remove(h.conn.io, h.id);
-    if (!try h.handshake()) return;
+    if (db.len > 0 and !try h.use(db)) return h.wire.flush();
+    try h.sendOk(0, 0, "");
+    try h.wire.flush();
     while (!h.killed.load(.acquire)) {
         const msg = try h.wire.read();
         _ = h.proto.questions.fetchAdd(1, .monotonic);
@@ -77,9 +84,10 @@ pub fn run(h: *Handler) !void {
 
 // ================================================================ handshake
 
-/// The handshake and authentication: false if the client was refused
-/// (the ERR sent).
-fn handshake(h: *Handler) !bool {
+/// The handshake and authentication, before there is a session: the
+/// database the client asks for (in `db_buf`; "" for none), or null if
+/// the client was refused (the ERR sent).
+fn handshake(h: *Handler, db_buf: *[256]u8) !?[]const u8 {
     const scramble = auth.newScramble(h.conn.io);
     const b = h.wire.begin();
     const g = h.gpa;
@@ -119,8 +127,7 @@ fn handshake(h: *Handler) !bool {
         break :blk r.bytes(n) catch return h.refuse(1043, "Bad handshake");
     } else r.strNul();
     var response = copy(&response_buf, raw_response);
-    var db_buf: [256]u8 = undefined;
-    const db = if (client_caps & c.Cap.connect_with_db != 0) copy(&db_buf, r.strNul()) else "";
+    const db = if (client_caps & c.Cap.connect_with_db != 0) copy(db_buf, r.strNul()) else "";
     const client_plugin = if (client_caps & c.Cap.plugin_auth != 0) r.strNul() else auth.plugin;
 
     if (h.proto.user) |want| if (!std.mem.eql(u8, user, want)) return h.denied(user, response.len > 0);
@@ -139,13 +146,7 @@ fn handshake(h: *Handler) !bool {
         }
         if (!auth.check(password, &scramble, response)) return h.denied(user, response.len > 0);
     }
-    if (db.len > 0 and !try h.use(db)) {
-        try h.wire.flush();
-        return false;
-    }
-    try h.sendOk(0, 0, "");
-    try h.wire.flush();
-    return true;
+    return db;
 }
 
 fn copy(buf: []u8, s: []const u8) []const u8 {
@@ -154,13 +155,13 @@ fn copy(buf: []u8, s: []const u8) []const u8 {
     return buf[0..n];
 }
 
-fn refuse(h: *Handler, number: u16, message: []const u8) !bool {
+fn refuse(h: *Handler, number: u16, message: []const u8) !?[]const u8 {
     try h.sendError(number, message);
     try h.wire.flush();
-    return false;
+    return null;
 }
 
-fn denied(h: *Handler, user: []const u8, with_password: bool) !bool {
+fn denied(h: *Handler, user: []const u8, with_password: bool) !?[]const u8 {
     var buf: [256]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "Access denied for user '{s}'@'%' (using password: {s})", .{
         user[0..@min(user.len, 64)],
@@ -462,7 +463,7 @@ fn deprecateEof(h: *const Handler) bool {
 /// The status flags after the last statement.
 fn status(h: *Handler) u16 {
     var s: u16 = c.Status.autocommit;
-    if (h.id != 0) {
+    if (h.logged_in) {
         if (h.session.status() != .idle) s |= c.Status.in_trans;
         if (h.session.db.raw().xq.mariadb.sql_mode.has(.NO_BACKSLASH_ESCAPES)) s |= c.Status.no_backslash_escapes;
     }
@@ -479,7 +480,7 @@ fn warnings(h: *Handler) u16 {
 const After = struct { status: u16, warnings: u16 };
 
 fn after(h: *Handler) After {
-    return .{ .status = h.status(), .warnings = if (h.id != 0) h.warnings() else 0 };
+    return .{ .status = h.status(), .warnings = if (h.logged_in) h.warnings() else 0 };
 }
 
 fn sendOk(h: *Handler, affected: u64, last_insert_id: u64, info: []const u8) !void {

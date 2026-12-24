@@ -15,7 +15,7 @@ gpa: std.mem.Allocator,
 max: u32,
 mutex: std.Io.Mutex = .init,
 entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
-/// The id of the last session added (ids start at 1 and are not reused
+/// The last id given (newId(); ids start at 1 and are not reused
 /// before they wrap).
 last_id: u32 = 0,
 
@@ -39,22 +39,27 @@ pub fn deinit(r: *Registry) void {
     r.* = undefined;
 }
 
-/// Add `session`, unless there are `max` already (error.TooManySessions).
-/// Remove it with remove() before closing it.
-pub fn add(r: *Registry, session: *Session) error{ OutOfMemory, TooManySessions }!Ticket {
+/// An id for a connection, which its session is added under: MySQL's
+/// handshake tells it to the client before there is a session.
+pub fn newId(r: *Registry) u32 {
+    r.mutex.lockUncancelable(r.io);
+    defer r.mutex.unlock(r.io);
+    while (true) {
+        r.last_id +%= 1;
+        if (r.last_id != 0 and !r.entries.contains(r.last_id)) return r.last_id;
+    }
+}
+
+/// Add `session` under `id` (newId()), unless there are `max` already
+/// (error.TooManySessions). Remove it with remove() before closing it.
+pub fn add(r: *Registry, id: u32, session: *Session) error{ OutOfMemory, TooManySessions }!Ticket {
     var key_bytes: [4]u8 = undefined;
     r.io.random(&key_bytes);
     r.mutex.lockUncancelable(r.io);
     defer r.mutex.unlock(r.io);
     if (r.entries.count() >= r.max) return error.TooManySessions;
-    var id = r.last_id;
-    while (true) {
-        id +%= 1;
-        if (id != 0 and !r.entries.contains(id)) break;
-    }
     const t: Ticket = .{ .id = id, .key = std.mem.readInt(u32, &key_bytes, .little) };
     try r.entries.put(r.gpa, id, .{ .session = session, .ticket = t });
-    r.last_id = id;
     return t;
 }
 
@@ -85,10 +90,10 @@ test "add, cancel by key, the limit" {
     defer a.close();
     var b = try Session.open(std.testing.allocator, std.testing.io, ":memory:", .{});
     defer b.close();
-    const ta = try r.add(&a);
-    const tb = try r.add(&b);
+    const ta = try r.add(r.newId(), &a);
+    const tb = try r.add(r.newId(), &b);
     try std.testing.expect(ta.id != tb.id);
-    try std.testing.expectError(error.TooManySessions, r.add(&b));
+    try std.testing.expectError(error.TooManySessions, r.add(r.newId(), &b));
     try std.testing.expect(!r.cancel(ta.id, ta.key +% 1));
     try std.testing.expect(r.cancel(ta.id, ta.key));
     try std.testing.expect(r.cancel(tb.id, null));

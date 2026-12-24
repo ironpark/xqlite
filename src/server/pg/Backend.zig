@@ -589,8 +589,7 @@ const ExtendedSink = struct {
 /// An error of an extended query message of the server's own: reported,
 /// and the rest skipped to Sync.
 fn extendedError(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytype) !void {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
+    const msg = try std.fmt.allocPrint(b.scratch.allocator(), fmt, args);
     try b.errorResponse("ERROR", code, msg, null);
     b.skipping = true;
     // As a failed statement: the implicit transaction rolls back, an open
@@ -965,8 +964,7 @@ fn errorFields(b: *Backend, severity: []const u8, code: *const [5]u8, f: xqlite.
 
 /// A FATAL error, sent at once: the connection ends.
 fn fatal(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytype) !void {
-    var buf: [256]u8 = undefined;
-    const msg = std.fmt.bufPrint(&buf, fmt, args) catch fmt;
+    const msg = try std.fmt.allocPrint(b.scratch.allocator(), fmt, args);
     try b.errorResponse("FATAL", code, msg, null);
     try b.flush();
 }

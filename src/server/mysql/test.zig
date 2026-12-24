@@ -415,8 +415,12 @@ const Fixture = struct {
     running: std.Io.Future(std.Io.Cancelable!void) = undefined,
 
     fn start(f: *Fixture) !void {
+        return f.startWith(8, 10_000);
+    }
+
+    fn startWith(f: *Fixture, max_connections: u32, login_timeout_ms: u32) !void {
         const path = try std.fmt.bufPrint(&f.path_buf, ".zig-cache/tmp/{s}/mysql.db", .{f.tmp.sub_path});
-        f.srv = try Server.init(io, gpa, &f.proto, .{ .address = try .parse("127.0.0.1", 0), .path = path, .max_connections = 8 });
+        f.srv = try Server.init(io, gpa, &f.proto, .{ .address = try .parse("127.0.0.1", 0), .path = path, .max_connections = max_connections, .login_timeout_ms = login_timeout_ms });
         f.running = try io.concurrent(Server.run, .{&f.srv});
     }
 
@@ -458,6 +462,83 @@ test "mysql: handshake and native password" {
     try e.command(.ping, "");
     try expectLines("ok affected=0 id=0\n", try e.results(false));
     try testing.expect(a.id != e.id);
+}
+
+/// A client that connects and says nothing.
+const Silent = struct {
+    stream: std.Io.net.Stream,
+    reader: std.Io.net.Stream.Reader = undefined,
+    buf: [256]u8 = undefined,
+
+    /// With the server's handshake read: its task runs.
+    fn open(s: *Silent, addr: std.Io.net.IpAddress) !void {
+        s.stream = try addr.connect(io, .{ .mode = .stream });
+        errdefer s.stream.close(io);
+        s.reader = s.stream.reader(io, &s.buf);
+        const head = try s.reader.interface.takeArray(4);
+        _ = try s.reader.interface.take(std.mem.readInt(u24, head[0..3], .little));
+    }
+};
+
+test "mysql: clients that have not logged in take no session" {
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{ .password = "secret" } };
+    try f.startWith(1, 60_000);
+    defer f.stop();
+    const addr = f.srv.address();
+    var silent: [16]Silent = undefined;
+    for (silent[0..15]) |*s| try s.open(addr);
+    defer for (silent[0..15]) |*s| s.stream.close(io);
+
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(addr, .{ .password = "secret" }));
+    // The one session is taken: refused after the password is checked.
+    var b: Client = .{};
+    defer b.deinit();
+    try expectLines("err 1045 28000 Access denied for user 'u'@'%' (using password: YES)\n", (try b.connect(addr, .{ .password = "wrong" })).?);
+    var d: Client = .{};
+    defer d.deinit();
+    try expectLines("err 1040 08004 Too many connections\n", (try d.connect(addr, .{ .password = "secret" })).?);
+
+    // The task of a client that left ends a moment later; then there is
+    // room for one more, and none after it.
+    for (0..400) |_| {
+        if (silent[15].open(addr)) |_| break else |_| try io.sleep(.fromMilliseconds(5), .awake);
+    } else return error.NoRoom;
+    defer silent[15].stream.close(io);
+    var over: Silent = undefined;
+    try testing.expect(std.meta.isError(over.open(addr)));
+    try expectLines("cols x:VAR_STRING\nrow y\nend\n", try a.query("SELECT 'y' AS x"));
+}
+
+test "mysql: a client has a time to log in" {
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{} };
+    try f.startWith(8, 200);
+    defer f.stop();
+    const addr = f.srv.address();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(addr, .{}));
+    var s: Silent = undefined;
+    try s.open(addr);
+    defer s.stream.close(io);
+    // The server hangs up; the client that logged in stays.
+    if (s.reader.interface.takeByte()) |_| return error.UnexpectedByte else |_| {}
+    try io.sleep(.fromMilliseconds(300), .awake);
+    try a.command(.ping, "");
+    try expectLines("ok affected=0 id=0\n", try a.results(false));
+}
+
+test "mysql: a session is confined to the database" {
+    if (!maria) return;
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{} };
+    try f.start();
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), .{}));
+    for ([_][]const u8{ "ATTACH 'x.db' AS x", "PRAGMA xq_dialect = 'sqlite'" }) |sql|
+        try expectLines("err 1227 42000 not authorized\n", try a.query(sql));
 }
 
 test "mysql: queries, result sets, errors, several statements" {
@@ -740,7 +821,7 @@ test "mysql: a database that cannot be opened" {
     defer srv.deinit();
     var running = try io.concurrent(Server.run, .{&srv});
     defer running.cancel(io) catch {};
-    // Refused at the first packet, twice: the server goes on.
+    // Refused once logged in, twice: the server goes on.
     for (0..2) |_| {
         var a: Client = .{};
         defer a.deinit();

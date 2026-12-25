@@ -103,9 +103,10 @@ pub fn statement(s: *Parser) Error!void {
     if (t.isKw("SELECT") or t.isKw("WITH") or t.kind == .lparen or t.isKw("VALUES")) {
         return s.lowerStmt(.{ .select = try s.selectStmt() });
     }
-    if (t.isKw("INSERT") or t.isKw("REPLACE")) return s.lowerStmt(try dml.insert(s));
-    if (t.isKw("UPDATE")) return s.lowerStmt(try dml.update(s));
-    if (t.isKw("DELETE")) return s.lowerStmt(try dml.delete(s));
+    if (t.isAnyKw(&.{ "INSERT", "REPLACE", "UPDATE", "DELETE" })) {
+        try s.lowerStmt(if (t.isKw("UPDATE")) try dml.update(s) else if (t.isKw("DELETE")) try dml.delete(s) else try dml.insert(s));
+        return session.keepOpen(s);
+    }
     if (t.isKw("TRUNCATE")) return dml.truncate(s);
     if (t.isKw("CREATE")) return create(s);
     if (t.isKw("DROP")) return drop(s);
@@ -225,6 +226,9 @@ const functions = [_]int.FuncDef{
     dfunc.scalar("xq_set_sysvar", 2, .{ .direct_only = true }, session.setSysvarFunc),
     dfunc.scalar("xq_uservar", 1, .{}, session.uservarFunc),
     dfunc.scalar("xq_set_uservar", 2, .{ .direct_only = true }, session.setUservarFunc),
+    dfunc.scalar("xq_maria_in_tx", 0, .{ .direct_only = true }, session.inTxFunc),
+    dfunc.scalar("xq_maria_open_tx", 0, .{ .direct_only = true }, session.openTxFunc),
+    dfunc.scalar("xq_maria_commit_due", 0, .{ .direct_only = true }, session.commitDueFunc),
     dfunc.scalar("xq_maria_use", 1, .{ .direct_only = true }, databases.useFunc),
     // Math.
     dfunc.scalar("floor", 1, det, shared.floorFunc),

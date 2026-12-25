@@ -67,7 +67,9 @@ xqlite MariaDB 방언이 지원하는 데이터 타입, SQL 구문(DDL/DML), `sq
   - `SHOW CREATE TABLE tbl`
   - `SHOW CREATE DATABASE db`
   - `SHOW WARNINGS`, `SHOW ERRORS`
-- **트랜잭션**: `START TRANSACTION`, `BEGIN`, `COMMIT`, `ROLLBACK`
+- **트랜잭션**: `START TRANSACTION`, `BEGIN`, `COMMIT`, `ROLLBACK`(`AND [NO] CHAIN`), `SAVEPOINT`, `ROLLBACK TO`, `RELEASE SAVEPOINT`
+  - 트랜잭션 밖의 `COMMIT`과 `ROLLBACK`은 아무 일도 하지 않고 성공합니다. 열린 트랜잭션에서 `START TRANSACTION`을 실행하면 그 트랜잭션을 커밋하고 새로 시작합니다.
+  - `SET autocommit = 0`: `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `SAVEPOINT`가 트랜잭션을 열고, `COMMIT`이나 `ROLLBACK`까지 이어집니다. `SET autocommit = 1`은 꺼져 있던 동안 열린 트랜잭션을 커밋합니다. `@@autocommit`과 `@@in_transaction`으로 볼 수 있습니다.
 
 ---
 

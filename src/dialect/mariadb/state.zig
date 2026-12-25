@@ -17,6 +17,8 @@
 //!    NO_ZERO_DATE, NO_ZERO_IN_DATE, ALLOW_INVALID_DATES) are read when a
 //!    statement runs, by the value coercion of INSERT and UPDATE
 //!    (types.zig), so a prepared statement follows the current mode;
+//!  - autocommit is read when a statement runs, so a prepared statement
+//!    follows it;
 //!  - USE is applied when the statement runs (xq_maria_use() in
 //!    databases.zig) and expires the prepared statements: names are
 //!    resolved when a statement is compiled.
@@ -200,6 +202,13 @@ pub const State = struct {
     /// CONNECTION_ID(): the connection id a wire server gave the session
     /// (the MySQL protocol's, for KILL), else 1.
     connection_id: u32 = 1,
+    /// @@autocommit. When off, a statement that writes leaves a
+    /// transaction open, up to COMMIT or ROLLBACK (session.zig's
+    /// keepOpen()).
+    autocommit: bool = true,
+    /// SET autocommit went from off to on with a transaction open, which
+    /// it commits (session.zig's set()).
+    commit_due: bool = false,
 
     pub const stored_max = 8;
 

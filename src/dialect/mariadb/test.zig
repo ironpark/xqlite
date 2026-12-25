@@ -411,6 +411,52 @@ test "mariadb: transactions, USE, user variables, LIMIT on DML" {
     try c.expectRows("SELECT 'a' || 'b', 'a' IN ('A', 'b'), 'a' IN ('A')", "ab|0|0\n");
 }
 
+test "mariadb: autocommit" {
+    var c: Conn = undefined;
+    try open(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE p (id INT PRIMARY KEY); CREATE TABLE t (a INT, FOREIGN KEY (a) REFERENCES p (id)); INSERT INTO p VALUES (1), (2), (3)");
+    // Without a transaction COMMIT and ROLLBACK do nothing.
+    try c.exec("COMMIT; ROLLBACK; COMMIT AND CHAIN; ROLLBACK RELEASE");
+    try c.expectRows("SELECT @@autocommit, @@in_transaction", "1|0\n");
+    try c.exec("SET autocommit = 0");
+    try c.expectRows("SELECT @@autocommit, @@in_transaction", "0|0\n");
+    // A write opens a transaction, which keeps its RETURNING rows.
+    try c.expectRows("INSERT INTO t VALUES (1), (2) RETURNING a", "1\n2\n");
+    try c.expectRows("SELECT @@in_transaction, count(*) FROM t", "1|2\n");
+    try c.exec("ROLLBACK");
+    try c.expectRows("SELECT @@in_transaction, count(*) FROM t", "0|0\n");
+    try c.exec("INSERT INTO t VALUES (1); COMMIT; UPDATE t SET a = 2; ROLLBACK; DELETE FROM t; ROLLBACK");
+    try c.expectRows("SELECT a FROM t", "1\n");
+    // A statement that fails at its end leaves nothing in a transaction.
+    try c.expectError("DELETE FROM p", "Cannot delete or update a parent row: a foreign key constraint fails (`main`.`t`, CONSTRAINT `t_ibfk_1` FOREIGN KEY (`a`) REFERENCES `p` (`id`))");
+    try c.exec("COMMIT");
+    try c.expectRows("SELECT count(*) FROM p", "3\n");
+    // A savepoint may be the first statement; its RELEASE commits nothing.
+    try c.exec("SAVEPOINT s; INSERT INTO t VALUES (2); RELEASE SAVEPOINT s; ROLLBACK");
+    try c.expectRows("SELECT count(*) FROM t", "1\n");
+    try c.exec("SAVEPOINT s; INSERT INTO t VALUES (2); SAVEPOINT u; INSERT INTO t VALUES (3); ROLLBACK TO u; COMMIT");
+    try c.expectRows("SELECT count(*) FROM t", "2\n");
+    // Turned on, it commits; already on, it does not.
+    try c.exec("DELETE FROM t WHERE a = 2; SET autocommit = 1");
+    try c.expectRows("SELECT @@autocommit, @@in_transaction", "1|0\n");
+    try c.exec("ROLLBACK");
+    try c.expectRows("SELECT count(*) FROM t", "1\n");
+    try c.exec("START TRANSACTION; DELETE FROM t; SET autocommit = 1");
+    try c.expectRows("SELECT @@in_transaction", "1\n");
+    try c.exec("ROLLBACK; INSERT INTO t VALUES (3)");
+    try c.expectRows("SELECT count(*), @@in_transaction FROM t", "2|0\n");
+    // START TRANSACTION commits the open one; AND CHAIN begins the next.
+    try c.exec("BEGIN; DELETE FROM t WHERE a = 3; BEGIN; DELETE FROM t; ROLLBACK");
+    try c.expectRows("SELECT count(*), @@in_transaction FROM t", "1|0\n");
+    try c.exec("BEGIN; INSERT INTO t VALUES (2); COMMIT AND CHAIN; DELETE FROM t; ROLLBACK AND CHAIN");
+    try c.expectRows("SELECT count(*), @@in_transaction FROM t", "2|1\n");
+    try c.exec("ROLLBACK AND NO CHAIN");
+    // Outside a transaction a savepoint is gone with its statement.
+    try c.exec("SAVEPOINT s");
+    try c.expectRows("SELECT @@in_transaction", "0\n");
+}
+
 test "mariadb: errors" {
     var c: Conn = undefined;
     try open(&c);

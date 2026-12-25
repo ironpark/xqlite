@@ -5,11 +5,11 @@
 //!
 //! The client writes each response as lines, for comparison:
 //!
-//!     ok affected=2 id=2 [trans] [more] [warnings=1]
+//!     ok affected=2 id=2 [trans] [noauto] [more] [warnings=1]
 //!     err 1146 42S02 Table 'main.nope' doesn't exist
 //!     cols id:LONGLONG name:VAR_STRING
 //!     row 1|a|NULL
-//!     end [trans] [more]
+//!     end [trans] [noauto] [more]
 
 const std = @import("std");
 const xqlite = @import("xqlite");
@@ -188,6 +188,7 @@ pub const Client = struct {
 
     fn flags(cl: *Client, status: u16, warnings: u16) !void {
         if (status & c.Status.in_trans != 0) try cl.out.appendSlice(gpa, " trans");
+        if (status & c.Status.autocommit == 0) try cl.out.appendSlice(gpa, " noauto");
         if (status & c.Status.more_results_exists != 0) try cl.out.appendSlice(gpa, " more");
         if (warnings > 0) try cl.out.print(gpa, " warnings={d}", .{warnings});
         try cl.out.append(gpa, '\n');
@@ -675,6 +676,37 @@ test "mysql: databases, ping, statistics, field list, reset" {
     try b.command(.reset_connection, "");
     try expectLines("ok affected=0 id=0\n", try b.results(false));
     try expectLines("cols DATABASE():VAR_STRING @x:VAR_STRING\nrow main|NULL\nend\n", try b.query("SELECT DATABASE(), @x"));
+}
+
+test "mysql: autocommit off, as Python's drivers begin" {
+    if (!maria) return error.SkipZigTest;
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{} };
+    try f.start();
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), .{}));
+    var b: Client = .{};
+    defer b.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try b.connect(f.srv.address(), .{}));
+    try expectLines("ok affected=0 id=0\n", try a.query("CREATE TABLE t(v varchar(9))"));
+    // COMMIT without a transaction is no error.
+    try expectLines("ok affected=0 id=0 noauto more\nok affected=0 id=0 noauto\n", try a.query("SET AUTOCOMMIT = 0; COMMIT"));
+    const ins = try a.prepare("INSERT INTO t VALUES (?)");
+    try expectLines("ok affected=1 id=1 trans noauto\n", try a.execute(ins.id, &.{.{ .string = "x" }}));
+    // Another session sees the row once it is committed.
+    try expectLines("cols v:VAR_STRING@main.t\nend\n", try b.query("SELECT v FROM t"));
+    try expectLines("ok affected=0 id=0 noauto\n", try a.query("COMMIT"));
+    try expectLines("cols v:VAR_STRING@main.t\nrow x\nend\n", try b.query("SELECT v FROM t"));
+    // A prepared statement follows the variable.
+    try expectLines("ok affected=1 id=2 trans noauto\n", try a.execute(ins.id, &.{.{ .string = "y" }}));
+    try expectLines("ok affected=0 id=0\n", try a.query("SET autocommit = 1"));
+    try expectLines("ok affected=1 id=3\n", try a.execute(ins.id, &.{.{ .string = "z" }}));
+    // COM_RESET_CONNECTION rolls back and turns it on again.
+    try expectLines("ok affected=0 id=0 noauto more\nok affected=3 id=0 trans noauto\n", try a.query("SET autocommit = 0; DELETE FROM t"));
+    try a.command(.reset_connection, "");
+    try expectLines("ok affected=0 id=0\n", try a.results(false));
+    try expectLines("cols count(*):LONGLONG\nrow 3\nend\n", try a.query("SELECT count(*) FROM t"));
 }
 
 test "mysql: prepared statements" {

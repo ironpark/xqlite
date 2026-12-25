@@ -363,8 +363,8 @@ fn statistics(h: *Handler) !void {
 }
 
 /// COM_RESET_CONNECTION: roll back, close the prepared statements, and
-/// give the MariaDB session (sql_mode, user variables, current database,
-/// warnings) its defaults.
+/// give the MariaDB session (sql_mode, autocommit, user variables, current
+/// database, warnings) its defaults.
 fn resetConnection(h: *Handler) !void {
     if (h.session.db.inTransaction()) h.session.db.rollback() catch {};
     h.session.aborted = false;
@@ -462,11 +462,10 @@ fn deprecateEof(h: *const Handler) bool {
 
 /// The status flags after the last statement.
 fn status(h: *Handler) u16 {
-    var s: u16 = c.Status.autocommit;
-    if (h.logged_in) {
-        if (h.session.status() != .idle) s |= c.Status.in_trans;
-        if (h.session.db.raw().xq.mariadb.sql_mode.has(.NO_BACKSLASH_ESCAPES)) s |= c.Status.no_backslash_escapes;
-    }
+    if (!h.logged_in) return c.Status.autocommit;
+    var s: u16 = if (h.session.db.raw().xq.mariadb.autocommit) c.Status.autocommit else 0;
+    if (h.session.status() != .idle) s |= c.Status.in_trans;
+    if (h.session.db.raw().xq.mariadb.sql_mode.has(.NO_BACKSLASH_ESCAPES)) s |= c.Status.no_backslash_escapes;
     return s;
 }
 

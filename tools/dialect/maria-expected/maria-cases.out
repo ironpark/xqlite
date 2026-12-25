@@ -455,6 +455,38 @@ a
 1
 count(*)
 1
+==== case 6e99a2a7afabfe13 autocommit off
+@@autocommit	@@in_transaction
+0	0
+a
+1
+2
+@@in_transaction
+1
+count(*)
+0
+--------------
+DELETE FROM p
+--------------
+
+ERROR 1451 (23000) at line 18: Cannot delete or update a parent row: a foreign key constraint fails (`main`.`t`, CONSTRAINT `t_ibfk_1` FOREIGN KEY (`a`) REFERENCES `p` (`id`))
+count(*)
+3
+a
+1
+count(*)
+0
+@@autocommit	@@in_transaction
+1	0
+count(*)
+0
+a
+1
+@@in_transaction
+1
+a
+1
+2
 ==== case cf2d37785a5f1189 sequences
 NEXT VALUE FOR s	NEXTVAL(s)	LASTVAL(s)
 10	15	15

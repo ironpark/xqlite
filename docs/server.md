@@ -285,7 +285,7 @@ try srv.run(); // 취소될 때까지
 | `COM_STATISTICS` | `Uptime: … Threads: … Questions: …` 문자열(`mariadb-admin status`). |
 | `COM_PROCESS_KILL` | `KILL CONNECTION n`. |
 | `COM_SET_OPTION` | 한 `COM_QUERY`의 여러 문장 켜기·끄기. EOF로 답합니다. |
-| `COM_RESET_CONNECTION` | 트랜잭션 롤백, 준비된 문장 닫기, MariaDB 세션(sql_mode, 사용자 변수, 현재 데이터베이스, 경고)을 기본값으로. |
+| `COM_RESET_CONNECTION` | 트랜잭션 롤백, 준비된 문장 닫기, MariaDB 세션(sql_mode, autocommit, 사용자 변수, 현재 데이터베이스, 경고)을 기본값으로. |
 | `COM_FIELD_LIST` | 테이블의 열 정의(기본값은 NULL)와 EOF. 테이블이 없으면 ERR. |
 | `COM_STMT_PREPARE`, `_EXECUTE`, `_SEND_LONG_DATA`, `_RESET`, `_CLOSE` | [준비된 문장](#준비된-문장). |
 | `COM_STMT_FETCH` | 커서가 없으므로 ERR 1235. |
@@ -293,7 +293,7 @@ try srv.run(); // 취소될 때까지
 
 - 여러 문장: 각 결과의 마지막 패킷(OK, 또는 결과 집합 끝의 EOF/OK)은 다음 이벤트가 올 때까지 보내지 않고 기다렸다가, 뒤에 결과가 더 있으면 `SERVER_MORE_RESULTS_EXISTS`를 붙여 보냅니다. 문장이 실패하면 앞 결과에 이 플래그가 붙고 ERR이 마지막입니다(MariaDB와 같음). 클라이언트가 `MULTI_STATEMENTS`를 켜지 않았으면 두 번째 문장이 있는 질의는 아무것도 실행하지 않고 ERR 1064입니다. 두 번째 문장은 엔진이 나누는 대로 찾습니다. MariaDB 방언에서는 방언의 렉서(`mariadb/lexer.zig`의 `secondStatement()`)로 `;` 뒤의 첫 토큰을 찾으므로 세션의 `sql_mode`(`NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES`)와 실행 주석(`/*! ... */`, `/*M!NNNNN ... */`. 버전이 우리보다 높으면 주석)이 파서와 같습니다. 다른 방언(MariaDB가 빌드되지 않았을 때의 SQLite 방언)에서는 첫 문장을 컴파일해 보고 그 뒤에 문장이 있는지 봅니다(트리거 본문의 `;`는 나누지 않음).
 - `DEPRECATE_EOF`가 없으면 열 정의 뒤와 결과 집합 끝에 EOF 패킷을, 있으면 결과 집합 끝에 헤더가 `0xFE`인 OK 패킷을 보냅니다.
-- OK 패킷: 바뀐 행 수는 `Complete.changes`, 마지막 삽입 id는 `INSERT`가 행을 넣었을 때의 `Complete.last_insert_id`(여러 행이면 마지막 행의 id, `LAST_INSERT_ID()`와 같음), 경고 수는 MariaDB 세션의 경고 수입니다(`SET sql_mode=''` 뒤의 잘린 값 → `warnings=1`, `SHOW WARNINGS`). 상태 플래그는 `AUTOCOMMIT`(언제나), 트랜잭션 안이면 `IN_TRANS`, `NO_BACKSLASH_ESCAPES` 모드면 `NO_BACKSLASH_ESCAPES`(클라이언트의 문자열 이스케이프가 이것을 봅니다)입니다. 상태와 경고 수는 그 문장이 끝났을 때의 것입니다.
+- OK 패킷: 바뀐 행 수는 `Complete.changes`, 마지막 삽입 id는 `INSERT`가 행을 넣었을 때의 `Complete.last_insert_id`(여러 행이면 마지막 행의 id, `LAST_INSERT_ID()`와 같음), 경고 수는 MariaDB 세션의 경고 수입니다(`SET sql_mode=''` 뒤의 잘린 값 → `warnings=1`, `SHOW WARNINGS`). 상태 플래그는 세션의 `@@autocommit`이 켜져 있으면 `AUTOCOMMIT`, 트랜잭션 안이면 `IN_TRANS`, `NO_BACKSLASH_ESCAPES` 모드면 `NO_BACKSLASH_ESCAPES`(클라이언트의 문자열 이스케이프가 이것을 봅니다)입니다. 상태와 경고 수는 그 문장이 끝났을 때의 것입니다.
 - `UPDATE`의 바뀐 행 수는 SQLite처럼 조건에 맞은 행 수입니다(`FOUND_ROWS`의 뜻). 값이 같아 바뀌지 않은 행도 셉니다.
 
 ### KILL

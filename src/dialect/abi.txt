@@ -408,6 +408,9 @@ xq_mariadb_xq_sysvar 1 qualified xqlite-only:session
 xq_mariadb_xq_set_sysvar 2 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_uservar 1 qualified xqlite-only:session
 xq_mariadb_xq_set_uservar 2 qualified direct xqlite-only:direct_only
+xq_mariadb_xq_maria_in_tx 0 qualified direct xqlite-only:direct_only
+xq_mariadb_xq_maria_open_tx 0 qualified direct xqlite-only:direct_only
+xq_mariadb_xq_maria_commit_due 0 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_maria_use 1 qualified direct xqlite-only:direct_only
 xq_mariadb_floor 1 qualified deterministic
 xq_mariadb_ceil 1 qualified deterministic

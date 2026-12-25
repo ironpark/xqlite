@@ -20,6 +20,8 @@ const ir = @import("../../ir/ir.zig");
 const build = @import("../../sql/build.zig");
 const catalog = @import("../../catalog/catalog.zig");
 const api = @import("../../vdbe/api.zig");
+const aux = @import("../../vdbe/aux.zig");
+const callback = @import("../../sql/callback.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
 const dialect = @import("../dialect.zig");
 const dfunc = @import("../func.zig");
@@ -149,7 +151,7 @@ pub fn sysvarFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
                 var buf: [state.SqlMode.max_text]u8 = undefined;
                 api.resultText(ctx, db.xq.mariadb.sql_mode.format(&buf), .transient);
             },
-            .autocommit => api.resultInt64(ctx, 1),
+            .autocommit => api.resultInt64(ctx, @intFromBool(db.xq.mariadb.autocommit)),
             .in_transaction => api.resultInt64(ctx, @intFromBool(!db.auto_commit)),
             .foreign_key_checks => api.resultInt64(ctx, @intFromBool(db.flags.ForeignKeys)),
             .warning_count => api.resultInt64(ctx, db.xq.mariadb.n_warnings),
@@ -183,7 +185,11 @@ pub fn setSysvarFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
         return api.resultNull(ctx);
     }
     if (eq(name, "autocommit")) {
-        if (!is_default and !truthy(argv[1])) return api.resultErrorState(ctx, .of("0A000"), "xqlite: autocommit=0 is not supported (use START TRANSACTION)");
+        const on = is_default or truthy(argv[1]);
+        // Only a change commits: SET autocommit = 1 after START
+        // TRANSACTION, already on, leaves the transaction open.
+        if (on and !st.autocommit and !db.auto_commit) st.commit_due = true;
+        st.autocommit = on;
         return api.resultNull(ctx);
     }
     if (eq(name, "foreign_key_checks")) {
@@ -241,6 +247,7 @@ pub fn set(s: *Parser) Error!void {
     }
     if (scope_global) return s.c.fail(null, "xqlite: SET GLOBAL is not supported", .{});
     var calls: std.ArrayList(*tree.Expr) = .empty;
+    var sets_autocommit = false;
     while (true) {
         const pos = s.c.here();
         if (s.c.isKw("NAMES") or ((s.c.isKw("CHARACTER") or s.c.isKw("CHARSET")))) {
@@ -290,12 +297,19 @@ pub fn set(s: *Parser) Error!void {
                 value = try s.str(vpos, s.c.text(s.c.peek()));
                 s.c.skip();
             } else value = try s.expr();
+            if (eq(v.name, "autocommit")) sets_autocommit = true;
             try calls.append(s.a, try s.func(pos, "xq_set_sysvar", &.{ try s.str(pos, v.name), value }));
         }
         if (!s.c.eatOp(",")) break;
     }
     try s.check();
     try codeEval(s, calls.items);
+    if (sets_autocommit) {
+        const v = build.getVdbe(s.p) orelse return error.ParseFailed;
+        const skip = aux.emit(v, .IfNot, .{callFlag(s.p, "xq_maria_commit_due")});
+        _ = aux.emit(v, .AutoCommit, .{1});
+        aux.landHere(v, skip);
+    }
 }
 
 fn userVarText(s: *Parser, t: lexer.Token) Error![]const u8 {
@@ -325,21 +339,76 @@ pub fn emptyStatement(s: *Parser) Error!void {
 
 // ========================================================= transactions
 
+/// xq_maria_in_tx(): whether a transaction is open.
+pub fn inTxFunc(ctx: *dfunc.Context, _: []*dfunc.Mem) void {
+    api.resultInt64(ctx, @intFromBool(!api.contextDbHandle(ctx).auto_commit));
+}
+
+/// xq_maria_open_tx(): with autocommit off, the transaction the statement
+/// runs in stays open after it. Whether one is open.
+pub fn openTxFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
+    const db = api.contextDbHandle(ctx);
+    if (!db.xq.mariadb.autocommit) db.auto_commit = false;
+    inTxFunc(ctx, argv);
+}
+
+/// xq_maria_commit_due(): whether SET autocommit = 1 has a transaction to
+/// commit (State.commit_due), once.
+pub fn commitDueFunc(ctx: *dfunc.Context, _: []*dfunc.Mem) void {
+    const st = &api.contextDbHandle(ctx).xq.mariadb;
+    api.resultInt64(ctx, @intFromBool(st.commit_due));
+    st.commit_due = false;
+}
+
+/// A register with the result of the function `name` above.
+fn callFlag(p: *int.Parse, name: []const u8) aux.operand.Reg {
+    const def = callback.findFunction(p.db, name, 0, p.db.enc, false).?;
+    const r = p.newReg();
+    _ = aux.addFunctionCall(p, 0, .none, r, 0, def, .{});
+    return r;
+}
+
+/// The end of a statement that writes: with autocommit off, its
+/// transaction stays open. A function rather than OP_AutoCommit 0, which
+/// would end the statement before the rows of RETURNING. The foreign keys
+/// are checked first: a violation found once autocommit is off would leave
+/// the changes of the failed statement in the transaction.
+pub fn keepOpen(s: *Parser) Error!void {
+    if (s.p.explain != .none or s.p.n_err > 0) return;
+    const v = build.getVdbe(s.p) orelse return error.ParseFailed;
+    _ = aux.emit(v, .FkCheck, .{});
+    _ = callFlag(s.p, "xq_maria_open_tx");
+}
+
+/// COMMIT, ROLLBACK [AND CHAIN]: nothing without a transaction. With
+/// `chain` the next one begins at once.
+fn endTransaction(s: *Parser, rollback: bool, chain: bool) Error!void {
+    const v = build.getVdbe(s.p) orelse return error.ParseFailed;
+    const skip = aux.emit(v, .IfNot, .{callFlag(s.p, "xq_maria_in_tx")});
+    _ = aux.emit(v, .AutoCommit, .{ 1, rollback, chain });
+    aux.landHere(v, skip);
+}
+
+/// START TRANSACTION, BEGIN: an open transaction is committed first.
+fn beginTransaction(s: *Parser) Error!void {
+    try endTransaction(s, false, true);
+    return s.lowerStmt(.begin);
+}
+
 /// START TRANSACTION, BEGIN [WORK], COMMIT, ROLLBACK [TO SAVEPOINT],
 /// SAVEPOINT, RELEASE SAVEPOINT.
 pub fn transaction(s: *Parser) Error!void {
     if (try s.c.optKws(&.{ "START", "TRANSACTION" })) {
         while (!s.atStmtEnd()) s.c.skip(); // READ ONLY|WRITE, WITH CONSISTENT SNAPSHOT
-        return s.lowerStmt(.begin);
+        return beginTransaction(s);
     }
     if (s.c.eatKw("BEGIN")) {
         _ = s.c.eatKw("WORK");
-        return s.lowerStmt(.begin);
+        return beginTransaction(s);
     }
     if (s.c.eatKw("COMMIT")) {
         _ = s.c.eatKw("WORK");
-        try chainRelease(s);
-        return s.lowerStmt(.commit);
+        return endTransaction(s, false, try chainRelease(s));
     }
     if (s.c.eatKw("ROLLBACK")) {
         _ = s.c.eatKw("WORK");
@@ -348,15 +417,19 @@ pub fn transaction(s: *Parser) Error!void {
             const n = try s.nameOf(try s.name());
             return s.lowerStmt(.{ .rollback_to = n });
         }
-        try chainRelease(s);
-        return s.lowerStmt(.rollback);
+        return endTransaction(s, true, try chainRelease(s));
     }
     if (s.c.eatKw("SAVEPOINT")) {
         const n = try s.nameOf(try s.name());
         // Outside a transaction a savepoint ends with its statement in
-        // MariaDB; SQLite's would open a transaction.
-        if (s.p.db.auto_commit) return emptyStatement(s);
-        return s.lowerStmt(.{ .savepoint = n });
+        // MariaDB; SQLite's would open a transaction. With autocommit off
+        // the savepoint is one of the transaction it opens, which its
+        // RELEASE does not commit.
+        const v = build.getVdbe(s.p) orelse return error.ParseFailed;
+        const skip = aux.emit(v, .IfNot, .{callFlag(s.p, "xq_maria_open_tx")});
+        try s.lowerStmt(.{ .savepoint = n });
+        aux.landHere(v, skip);
+        return;
     }
     if (try s.c.optKws(&.{ "RELEASE", "SAVEPOINT" })) {
         const n = try s.nameOf(try s.name());
@@ -365,15 +438,18 @@ pub fn transaction(s: *Parser) Error!void {
     return s.c.syntaxError();
 }
 
-fn chainRelease(s: *Parser) Error!void {
+/// [AND [NO] CHAIN] [[NO] RELEASE]: whether AND CHAIN.
+fn chainRelease(s: *Parser) Error!bool {
+    var chain = false;
     if (s.c.eatKw("AND")) {
-        _ = s.c.eatKw("NO");
+        chain = !s.c.eatKw("NO");
         try s.c.expectKw("CHAIN");
     }
     if (s.c.isKw("NO") or s.c.isKw("RELEASE")) {
         _ = s.c.eatKw("NO");
         try s.c.expectKw("RELEASE");
     }
+    return chain;
 }
 
 // ================================================================= misc

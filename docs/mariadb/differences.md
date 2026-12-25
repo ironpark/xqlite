@@ -44,6 +44,7 @@ xqlite MariaDB 방언과 네이티브 MariaDB 11 / MySQL 8.0 간의 주요 동�
 1. **문자 집합 및 Collation**:
    - xqlite의 모든 데이터는 내부적으로 `UTF-8`로 인코딩됩니다. DDL에 명시된 `DEFAULT CHARSET=utf8mb4`나 `COLLATE=utf8mb4_general_ci` 구문은 호환성을 위해 오류 없이 수용됩니다. 대소문자 무시 비교(`utf8mb4_general_ci`)는 영문 ASCII 기준으로 동작합니다.
 2. **트랜잭션 DDL 주의**:
-   - 네이티브 MariaDB에서는 `CREATE TABLE`, `ALTER TABLE` 실행 시 직전 트랜잭션이 강제로 커밋(Implicit Commit)되지만, xqlite에서는 SQLite 코어 특성상 트랜잭션 안에서 DDL을 수행해도 롤백이 가능합니다.
+   - 네이티브 MariaDB에서는 `CREATE TABLE`, `ALTER TABLE` 실행 시 직전 트랜잭션이 강제로 커밋(Implicit Commit)되지만, xqlite에서는 SQLite 코어 특성상 트랜잭션 안에서 DDL을 수행해도 롤백이 가능합니다. `autocommit = 0`이어도 같습니다. 열린 트랜잭션이 있을 때 실행한 DDL은 `COMMIT`해야 남습니다.
+   - `autocommit = 0`에서 MariaDB(InnoDB)는 `SELECT`만 해도 트랜잭션을 열어 같은 스냅숏을 계속 읽지만, xqlite는 쓰는 문장에서 엽니다. 그 전의 `SELECT`는 각각 그때 커밋된 값을 읽습니다. 읽기만 하는 연결이 `COMMIT`하지 않아도 다른 연결의 쓰기를 막지 않습니다.
 3. **경고 확인**:
    - 엄격 모드가 꺼져 있을 때 발생하는 잘림(truncation)이나 변환 이슈는 `SHOW WARNINGS;` 문장으로 직전 8개까지 상세히 확인할 수 있습니다.

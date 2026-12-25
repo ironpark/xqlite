@@ -1,0 +1,392 @@
+-- xqt wire-diff pg: COPY between a table or a query and psql, against
+-- PostgreSQL 18 (see pg-wire-cases.txt for the format). The lines after a
+-- COPY ... FROM STDIN are its data, up to `\.`.
+CREATE TABLE o (a int, b text);
+CREATE TABLE n (a int NOT NULL CHECK (a < 10), b varchar(3) UNIQUE, c numeric(4,1), d date, e bytea, f int[], h bool DEFAULT true, i jsonb, j uuid, k interval, l float8, m time, o timestamptz);
+CREATE TABLE g (a int, b int GENERATED ALWAYS AS (a * 2) STORED, c int GENERATED ALWAYS AS IDENTITY);
+CREATE VIEW v AS SELECT 1 AS a;
+
+-- case: copy-text
+COPY n (a, b, c, d) FROM STDIN;
+1	x\ty	1.5	2024-05-06
+2	\N	\N	\N
+\.
+SELECT a, b, c, d, h FROM n ORDER BY a;
+COPY n TO STDOUT;
+COPY n (h, a) TO STDOUT WITH (HEADER);
+
+-- case: copy-csv
+COPY o FROM STDIN WITH (FORMAT csv, HEADER, NULL 'nil');
+a,b
+3,"q ""z"", 1"
+4,nil
+5,"nil"
+6,
+\.
+SELECT a, b, b IS NULL AS n FROM o ORDER BY a;
+COPY o TO STDOUT WITH CSV HEADER;
+COPY (SELECT b, a FROM o ORDER BY a DESC) TO STDOUT (FORMAT csv, DELIMITER ';', FORCE_QUOTE (a));
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE *, QUOTE '''', ESCAPE '\', NULL 'NULL');
+
+-- case: copy-csv-lines
+COPY o FROM STDIN (FORMAT csv);
+1,"a
+b"
+2,"x\n"
+3,\N
+\.
+COPY o TO STDOUT;
+COPY o TO STDOUT CSV;
+
+-- case: copy-types
+COPY n FROM STDIN;
+1	abc	123.45	2024-1-2	\\x00ff	{1,NULL,3}	f	{"a": [1, 2]}	a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11	1 day 02:00	1e10	12:34:56	2024-05-06 07:08:09+09
+\.
+COPY n TO STDOUT;
+COPY n TO STDOUT CSV;
+SELECT d + 1 AS d, f[3], i->'a' AS i, o AT TIME ZONE 'UTC' AS o FROM n;
+
+-- case: copy-escapes
+COPY o FROM STDIN;
+1	a\x41\101\tb\q\\
+2	x\
+y
+3	\r\v\b\f
+\.
+SELECT a, length(b) FROM o ORDER BY a;
+COPY o TO STDOUT;
+
+-- case: copy-query
+COPY (VALUES (1, 'a'), (2, NULL)) TO STDOUT;
+COPY (WITH x AS (SELECT 1 AS q) SELECT * FROM x) TO STDOUT (HEADER);
+COPY (TABLE o) TO STDOUT;
+COPY (SELECT 1 a, 2 a) TO STDOUT CSV HEADER;
+COPY (INSERT INTO o VALUES (9, 'z') RETURNING a, b) TO STDOUT;
+COPY (UPDATE o SET a = 1 RETURNING a) TO STDOUT;
+COPY (SELECT) TO STDOUT;
+TABLE o;
+
+-- case: copy-query-errors
+COPY (SELECT 1; SELECT 2) TO STDOUT;
+COPY (SELECT * FROM nope) TO STDOUT;
+COPY (SELECT zz FROM o) TO STDOUT;
+COPY (SELECT FROM WHERE) TO STDOUT;
+COPY (CREATE TABLE z(a int)) TO STDOUT;
+COPY (SELECT 1 INTO q) TO STDOUT;
+COPY (INSERT INTO o VALUES (9)) TO STDOUT;
+COPY (SELECT $1) TO STDOUT;
+COPY (SELECT 1) FROM STDIN;
+COPY (SELECT 1/0) TO STDOUT;
+
+-- case: copy-names
+COPY o TO STDOUT;
+COPY public.o TO STDOUT;
+COPY o TO STDIN;
+COPY s.o TO STDOUT;
+COPY nope TO STDOUT;
+COPY nope FROM STDIN;
+COPY o (zz) TO STDOUT;
+COPY o (a, a) TO STDOUT;
+COPY o () TO STDOUT;
+COPY g (b) TO STDOUT;
+COPY v TO STDOUT;
+COPY v FROM STDIN;
+COPY o;
+COPY o TO;
+COPY o TO STDOUT extra;
+COPY o TO STDOUT WHERE a > 1;
+PREPARE p AS COPY o TO STDOUT;
+EXPLAIN COPY o TO STDOUT;
+
+-- case: copy-options
+COPY o TO STDOUT (FORMAT foo);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, DELIMITER ';;');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (DELIMITER E'\n');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (DELIMITER 'a');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (DELIMITER '\');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT text, QUOTE 'x');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (foo 1);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORMAT csv);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT binary, DELIMITER ',');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT binary, NULL 'x');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT binary, HEADER);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (HEADER maybe);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (HEADER match);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, QUOTE 'ab');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, QUOTE ',');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, ESCAPE 'ab');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (ESCAPE 'x');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORCE_QUOTE (a));
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE (zz));
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE (a, a));
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE a);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORCE_NOT_NULL (a));
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, FORCE_NULL *);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORCE_NOT_NULL (a));
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (NULL E'a\nb');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (NULL E'a\tb');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT csv, NULL 'a"b');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (ENCODING 'nope');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FREEZE);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FREEZE maybe);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (ON_ERROR ignore);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (LOG_VERBOSITY foo);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (REJECT_LIMIT 3);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (DEFAULT 'x');
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (FORMAT);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT (DELIMITER);
+\echo :LAST_ERROR_SQLSTATE
+COPY o TO STDOUT ();
+\echo :LAST_ERROR_SQLSTATE
+
+-- case: copy-options-from
+COPY o FROM STDIN (FORMAT csv, FORCE_QUOTE (a));
+\echo :LAST_ERROR_SQLSTATE
+COPY o FROM STDIN (FORMAT foo);
+\echo :LAST_ERROR_SQLSTATE
+COPY o FROM STDIN (ON_ERROR foo);
+\echo :LAST_ERROR_SQLSTATE
+COPY o FROM STDIN (FORMAT csv, FORCE_NULL (zz));
+\echo :LAST_ERROR_SQLSTATE
+COPY o FROM STDIN (HEADER, HEADER);
+\echo :LAST_ERROR_SQLSTATE
+COPY o FROM STDIN (FREEZE maybe);
+\echo :LAST_ERROR_SQLSTATE
+COPY o(a) FROM STDIN (FORMAT csv, FORCE_NULL (b));
+
+-- case: copy-old-syntax
+INSERT INTO o VALUES (1, 'x'), (2, NULL);
+COPY o TO STDOUT CSV HEADER DELIMITER ';';
+COPY o TO STDOUT WITH CSV QUOTE AS '!' ESCAPE '?' FORCE QUOTE b;
+COPY o TO STDOUT WITH DELIMITER AS '|' NULL AS 'x';
+COPY o TO STDOUT DELIMITERS '|';
+COPY o TO STDOUT USING DELIMITERS ':' WITH NULL AS '';
+COPY o TO STDOUT WITH;
+COPY o TO STDOUT CSV CSV;
+COPY o TO STDOUT BINARY CSV;
+COPY o TO STDOUT CSV FORCE NOT NULL a;
+COPY o TO STDOUT ENCODING 'utf8';
+COPY o FROM STDIN CSV FORCE NOT NULL b;
+3,
+\.
+
+-- case: copy-bad-values
+COPY n(a) FROM STDIN;
+1
+\N
+\.
+COPY n(a) FROM STDIN;
+1
+12
+\.
+COPY n(a,b) FROM STDIN;
+1	abc
+2	abcd
+\.
+COPY n(a,c) FROM STDIN;
+1	12345
+\.
+COPY n(a,c) FROM STDIN;
+1	x
+\.
+COPY n(a,d) FROM STDIN;
+1	x
+\.
+COPY n(a,f) FROM STDIN;
+1	{1,x}
+\.
+COPY n(a,h) FROM STDIN;
+1	maybe
+\.
+COPY n(a,j) FROM STDIN;
+1	zz
+\.
+COPY n(a,k) FROM STDIN;
+1	zz
+\.
+COPY n(a,l) FROM STDIN;
+1	zz
+\.
+COPY n(a,m) FROM STDIN;
+1	zz
+\.
+COPY n(a,o) FROM STDIN;
+1	zz
+\.
+COPY n(a) FROM STDIN;
+99999999999
+\.
+COPY n(a) FROM STDIN;
+1.5
+\.
+COPY n(a) FROM STDIN;
+99999999999999999999
+\.
+COPY n(b, a) FROM STDIN CSV;
+x,""
+\.
+SELECT count(*) FROM n;
+
+-- case: copy-bad-lines
+COPY o FROM STDIN;
+1
+\.
+COPY o FROM STDIN;
+1	2	3
+\.
+COPY o FROM STDIN;
+1	2\.
+\.
+COPY o FROM STDIN;
+1	a\.b
+\.
+COPY o FROM STDIN;
+1	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy	2
+\.
+COPY o FROM STDIN (FORMAT csv);
+1,a"b"c
+2,"a""b",
+\.
+COPY o FROM STDIN (FORMAT csv);
+1,"a
+b"
+
+3,""
+\.
+COPY o FROM STDIN (FORMAT csv);
+1,"abc
+\.
+COPY o FROM STDIN (HEADER match);
+a	c
+\.
+COPY o FROM STDIN (HEADER match);
+a
+\.
+COPY o FROM STDIN (HEADER match);
+a	b
+5	6
+\.
+COPY o FROM STDIN (FORMAT csv, FORCE_NOT_NULL (b));
+7,
+\.
+COPY o FROM STDIN (FORMAT csv, FORCE_NULL (b));
+8,""
+\.
+COPY o FROM STDIN;
+9	1
+10	1
+\.
+COPY o FROM STDIN;
+\.
+COPY o(b) FROM STDIN;
+
+x
+\.
+SELECT a, b, b IS NULL AS n FROM o ORDER BY a, b;
+
+-- case: copy-transaction
+BEGIN;
+COPY o FROM STDIN;
+1	a
+\.
+SAVEPOINT s;
+COPY o FROM STDIN;
+2	b
+x	c
+\.
+SELECT 1;
+ROLLBACK TO s;
+COPY o FROM STDIN;
+3	d
+\.
+COMMIT;
+SELECT * FROM o ORDER BY a;
+BEGIN;
+TRUNCATE o;
+COPY o FROM STDIN (FREEZE);
+4	e
+\.
+ROLLBACK;
+SELECT count(*) FROM o;
+
+-- case: copy-generated
+COPY g FROM STDIN;
+1	5
+2	6
+\.
+SELECT * FROM g ORDER BY a;
+COPY g TO STDOUT;
+CREATE TABLE s (id serial PRIMARY KEY, t text DEFAULT 'd');
+COPY s (t) FROM STDIN;
+x
+y
+\.
+COPY s (id) FROM STDIN;
+7
+\.
+COPY s TO STDOUT;
+COPY s FROM STDIN;
+7	q
+\.
+
+-- case: copy-multi
+COPY (SELECT 1) TO STDOUT\; SELECT 2\; COPY (SELECT 3) TO STDOUT;
+COPY o FROM STDIN\; SELECT count(*) FROM o;
+1	a
+2	b
+\.
+
+-- case: copy-meta
+\copy o FROM PROGRAM 'printf "1,a\n2,b\n"' CSV
+\copy (SELECT * FROM o ORDER BY a DESC) TO STDOUT
+\copy o TO STDOUT WITH (HEADER)
+
+-- case: copy-foreign-key
+CREATE TABLE k (id int PRIMARY KEY, p int REFERENCES k);
+COPY k FROM STDIN;
+1	\N
+2	1
+\.
+COPY k FROM STDIN;
+5	9
+\.
+COPY k FROM STDIN;
+6	\N
+6	\N
+\.
+COPY k TO STDOUT;

@@ -214,7 +214,7 @@ psql "host=127.0.0.1 port=5432 user=app dbname=app sslmode=disable"
 mariadb -h 127.0.0.1 -P 3306 -u app -psecret --skip-ssl
 ```
 
-- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS와 COPY는 없습니다.
+- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, `COPY`(`STDIN`/`STDOUT`), trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS는 없습니다.
 - MySQL: `COM_QUERY`(여러 문장), 준비된 문장(이진 프로토콜), `KILL`, `mysql_native_password` 인증. SSL과 커서는 없습니다.
 - 기본으로 `127.0.0.1`에서 받습니다. `--host 0.0.0.0`, `--max-connections N`, `--user`, `--auth`(PostgreSQL의 인증 방법), `--database`는 `xqlite serve --help`에 있습니다. 자세한 것은 [서버](docs/server.md#xqlite-serve)에 있습니다.
 
@@ -280,7 +280,7 @@ zig-out/bin/xqt help                           # 모든 명령과 옵션
 - **엔진**: SQLite 3.54.1의 SQL(세이브포인트, WAL, 윈도우 함수, 가상 테이블, JSON, `ATTACH`, `VACUUM`, 백업 API ...). sqllogictest 전체(스크립트 622개, 테스트 5,939,879개)를 롤백 저널과 WAL 모드에서 통과합니다. SQLite의 TCL 테스트(`xqt tcl`)는 같은 하네스의 SQLite 3.54.1과 비교해 테스트 이름 200만여 개 중 84개가 xqlite에서만 실패합니다([기준선](docs/testing.md#기준선)).
 - **방언**: PostgreSQL, MariaDB, MSSQL, Oracle. PostgreSQL은 PostgreSQL 18의 기록과, 나머지는 실제 서버와 차등 비교합니다.
 - **인터페이스**: Zig API, sqlite3 호환 C ABI(`libxqlite3`), WebAssembly(WASI, 브라우저·Node), sqlite3용 확장(`libxqlite_ext`), `sqlite3` 호환 셸.
-- **서버**: PostgreSQL 프로토콜 v3와 MySQL 프로토콜(`xqlite serve`). TLS와 PostgreSQL의 COPY는 없습니다.
+- **서버**: PostgreSQL 프로토콜 v3와 MySQL 프로토콜(`xqlite serve`). TLS는 없습니다.
 - **없는 것**: Windows VFS, TDS(SQL Server 프로토콜), 방언의 저장 프로시저·트리거(PL/pgSQL, T-SQL, PL/SQL).
 
 ## 프로젝트 구조

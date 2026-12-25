@@ -118,6 +118,10 @@ pub fn statement(ps: *Parser) Error!bool {
         try setConstraints(ps);
         return true;
     }
+    if (isWord(ps, t, "copy")) {
+        try @import("copy.zig").statement(ps);
+        return true;
+    }
     if (isWord(ps, t, "lock")) {
         ir.stmt.command(ps.p.?, .{ .verb = .lock, .object = "TABLE" });
         try lock(ps);

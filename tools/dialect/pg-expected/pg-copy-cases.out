@@ -1,0 +1,583 @@
+# xqt wire-diff pg --record: what psql printed against PostgreSQL for each case of pg-copy-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+# client: psql (PostgreSQL) 18.7
+==== case 833aa0dd00077bbf copy-text
+COPY n (a, b, c, d) FROM STDIN;
+COPY 2
+SELECT a, b, c, d, h FROM n ORDER BY a;
+ a |     b     |  c  |     d      | h 
+---+-----------+-----+------------+---
+ 1 | x       y | 1.5 | 2024-05-06 | t
+ 2 |           |     |            | t
+(2 rows)
+
+COPY n TO STDOUT;
+1	x\ty	1.5	2024-05-06	\N	\N	t	\N	\N	\N	\N	\N	\N
+2	\N	\N	\N	\N	\N	t	\N	\N	\N	\N	\N	\N
+COPY n (h, a) TO STDOUT WITH (HEADER);
+h	a
+t	1
+t	2
+==== case 1e805c645d143408 copy-csv
+COPY o FROM STDIN WITH (FORMAT csv, HEADER, NULL 'nil');
+COPY 4
+SELECT a, b, b IS NULL AS n FROM o ORDER BY a;
+ a |    b     | n 
+---+----------+---
+ 3 | q "z", 1 | f
+ 4 |          | t
+ 5 | nil      | f
+ 6 |          | f
+(4 rows)
+
+COPY o TO STDOUT WITH CSV HEADER;
+a,b
+3,"q ""z"", 1"
+4,
+5,nil
+6,""
+COPY (SELECT b, a FROM o ORDER BY a DESC) TO STDOUT (FORMAT csv, DELIMITER ';', FORCE_QUOTE (a));
+"";"6"
+nil;"5"
+;"4"
+"q ""z"", 1";"3"
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE *, QUOTE '''', ESCAPE '\', NULL 'NULL');
+'3','q "z", 1'
+'4',NULL
+'5','nil'
+'6',''
+==== case ed851e0dd15993ba copy-csv-lines
+COPY o FROM STDIN (FORMAT csv);
+COPY 3
+COPY o TO STDOUT;
+1	a\nb
+2	x\\n
+3	\\N
+COPY o TO STDOUT CSV;
+1,"a
+b"
+2,x\n
+3,\N
+==== case 6ba66f15d637cb31 copy-types
+COPY n FROM STDIN;
+COPY 1
+COPY n TO STDOUT;
+1	abc	123.5	2024-01-02	\\x00ff	{1,NULL,3}	f	{"a": [1, 2]}	a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11	1 day 02:00:00	10000000000	12:34:56	2024-05-05 22:08:09+00
+COPY n TO STDOUT CSV;
+1,abc,123.5,2024-01-02,\x00ff,"{1,NULL,3}",f,"{""a"": [1, 2]}",a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11,1 day 02:00:00,10000000000,12:34:56,2024-05-05 22:08:09+00
+SELECT d + 1 AS d, f[3], i->'a' AS i, o AT TIME ZONE 'UTC' AS o FROM n;
+     d      | f |   i    |          o          
+------------+---+--------+---------------------
+ 2024-01-03 | 3 | [1, 2] | 2024-05-05 22:08:09
+(1 row)
+
+==== case 9881537b4698b3c7 copy-escapes
+COPY o FROM STDIN;
+COPY 3
+SELECT a, length(b) FROM o ORDER BY a;
+ a | length 
+---+--------
+ 1 |      7
+ 2 |      3
+ 3 |      4
+(3 rows)
+
+COPY o TO STDOUT;
+1	aAA\tbq\\
+2	x\ny
+3	\r\v\b\f
+==== case 85bcd1d13140c9c1 copy-query
+COPY (VALUES (1, 'a'), (2, NULL)) TO STDOUT;
+1	a
+2	\N
+COPY (WITH x AS (SELECT 1 AS q) SELECT * FROM x) TO STDOUT (HEADER);
+q
+1
+COPY (TABLE o) TO STDOUT;
+COPY (SELECT 1 a, 2 a) TO STDOUT CSV HEADER;
+a,a
+1,2
+COPY (INSERT INTO o VALUES (9, 'z') RETURNING a, b) TO STDOUT;
+9	z
+COPY (UPDATE o SET a = 1 RETURNING a) TO STDOUT;
+1
+COPY (SELECT) TO STDOUT;
+
+TABLE o;
+ a | b 
+---+---
+ 1 | z
+(1 row)
+
+==== case 34e79467bafc948c copy-query-errors
+COPY (SELECT 1; SELECT 2) TO STDOUT;
+ERROR:  syntax error at or near ";"
+LINE 1: COPY (SELECT 1; SELECT 2) TO STDOUT;
+                      ^
+COPY (SELECT * FROM nope) TO STDOUT;
+ERROR:  relation "nope" does not exist
+LINE 1: COPY (SELECT * FROM nope) TO STDOUT;
+                            ^
+COPY (SELECT zz FROM o) TO STDOUT;
+ERROR:  column "zz" does not exist
+LINE 1: COPY (SELECT zz FROM o) TO STDOUT;
+                     ^
+COPY (SELECT FROM WHERE) TO STDOUT;
+ERROR:  syntax error at or near "WHERE"
+LINE 1: COPY (SELECT FROM WHERE) TO STDOUT;
+                          ^
+COPY (CREATE TABLE z(a int)) TO STDOUT;
+ERROR:  syntax error at or near "CREATE"
+LINE 1: COPY (CREATE TABLE z(a int)) TO STDOUT;
+              ^
+COPY (SELECT 1 INTO q) TO STDOUT;
+ERROR:  COPY (SELECT INTO) is not supported
+COPY (INSERT INTO o VALUES (9)) TO STDOUT;
+ERROR:  COPY query must have a RETURNING clause
+COPY (SELECT $1) TO STDOUT;
+ERROR:  there is no parameter $1
+LINE 1: COPY (SELECT $1) TO STDOUT;
+                     ^
+COPY (SELECT 1) FROM STDIN;
+ERROR:  syntax error at or near "FROM"
+LINE 1: COPY (SELECT 1) FROM STDIN;
+                        ^
+==== case a662edd8eabc04c2 copy-names
+COPY o TO STDOUT;
+COPY public.o TO STDOUT;
+COPY o TO STDIN;
+COPY s.o TO STDOUT;
+ERROR:  schema "s" does not exist
+COPY nope TO STDOUT;
+ERROR:  relation "nope" does not exist
+COPY nope FROM STDIN;
+ERROR:  relation "nope" does not exist
+==== case 0aa903f80256183d copy-options
+COPY o TO STDOUT (FORMAT foo);
+ERROR:  COPY format "foo" not recognized
+LINE 1: COPY o TO STDOUT (FORMAT foo);
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT csv, DELIMITER ';;');
+ERROR:  COPY delimiter must be a single one-byte character
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (DELIMITER E'\n');
+ERROR:  COPY delimiter cannot be newline or carriage return
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (DELIMITER 'a');
+ERROR:  COPY delimiter cannot be "a"
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (DELIMITER '\');
+ERROR:  COPY delimiter cannot be "\"
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT text, QUOTE 'x');
+ERROR:  COPY QUOTE requires CSV mode
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (foo 1);
+ERROR:  option "foo" not recognized
+LINE 1: COPY o TO STDOUT (foo 1);
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (FORMAT csv, FORMAT csv);
+ERROR:  conflicting or redundant options
+LINE 1: COPY o TO STDOUT (FORMAT csv, FORMAT csv);
+                                      ^
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (FORMAT binary, DELIMITER ',');
+ERROR:  cannot specify DELIMITER in BINARY mode
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (FORMAT binary, NULL 'x');
+ERROR:  cannot specify NULL in BINARY mode
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (FORMAT binary, HEADER);
+ERROR:  cannot specify HEADER in BINARY mode
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (HEADER maybe);
+ERROR:  header requires a Boolean value or "match"
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (HEADER match);
+ERROR:  cannot use "match" with HEADER in COPY TO
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (FORMAT csv, QUOTE 'ab');
+ERROR:  COPY quote must be a single one-byte character
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (FORMAT csv, QUOTE ',');
+ERROR:  COPY delimiter and quote must be different
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT csv, ESCAPE 'ab');
+ERROR:  COPY escape must be a single one-byte character
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (ESCAPE 'x');
+ERROR:  COPY ESCAPE requires CSV mode
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (FORCE_QUOTE (a));
+ERROR:  COPY FORCE_QUOTE requires CSV mode
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE (zz));
+ERROR:  column "zz" of relation "o" does not exist
+\echo :LAST_ERROR_SQLSTATE
+42703
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE (a, a));
+ERROR:  column "a" specified more than once
+\echo :LAST_ERROR_SQLSTATE
+42701
+COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE a);
+ERROR:  argument to option "force_quote" must be a list of column names
+LINE 1: COPY o TO STDOUT (FORMAT csv, FORCE_QUOTE a);
+                                      ^
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT csv, FORCE_NOT_NULL (a));
+ERROR:  COPY FORCE_NOT_NULL cannot be used with COPY TO
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT csv, FORCE_NULL *);
+ERROR:  COPY FORCE_NULL cannot be used with COPY TO
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORCE_NOT_NULL (a));
+ERROR:  COPY FORCE_NOT_NULL requires CSV mode
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (NULL E'a\nb');
+ERROR:  COPY null representation cannot use newline or carriage return
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (NULL E'a\tb');
+ERROR:  COPY delimiter character must not appear in the NULL specification
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FORMAT csv, NULL 'a"b');
+ERROR:  CSV quote character must not appear in the NULL specification
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (ENCODING 'nope');
+ERROR:  argument to option "encoding" must be a valid encoding name
+LINE 1: COPY o TO STDOUT (ENCODING 'nope');
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FREEZE);
+ERROR:  COPY FREEZE cannot be used with COPY TO
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (FREEZE maybe);
+ERROR:  freeze requires a Boolean value
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (ON_ERROR ignore);
+ERROR:  COPY ON_ERROR cannot be used with COPY TO
+LINE 1: COPY o TO STDOUT (ON_ERROR ignore);
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (LOG_VERBOSITY foo);
+ERROR:  COPY LOG_VERBOSITY "foo" not recognized
+LINE 1: COPY o TO STDOUT (LOG_VERBOSITY foo);
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (REJECT_LIMIT 3);
+ERROR:  COPY REJECT_LIMIT requires ON_ERROR to be set to IGNORE
+\echo :LAST_ERROR_SQLSTATE
+22023
+COPY o TO STDOUT (DEFAULT 'x');
+ERROR:  COPY DEFAULT cannot be used with COPY TO
+\echo :LAST_ERROR_SQLSTATE
+0A000
+COPY o TO STDOUT (FORMAT);
+ERROR:  format requires a parameter
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT (DELIMITER);
+ERROR:  delimiter requires a parameter
+\echo :LAST_ERROR_SQLSTATE
+42601
+COPY o TO STDOUT ();
+ERROR:  syntax error at or near ")"
+LINE 1: COPY o TO STDOUT ();
+                          ^
+\echo :LAST_ERROR_SQLSTATE
+42601
+==== case 21cbb98234fa78c1 copy-options-from
+COPY o FROM STDIN (FORMAT csv, FORCE_QUOTE (a));
+ERROR:  COPY FORCE_QUOTE cannot be used with COPY FROM
+==== case f7282fbef2d1a6b8 copy-old-syntax
+INSERT INTO o VALUES (1, 'x'), (2, NULL);
+INSERT 0 2
+COPY o TO STDOUT CSV HEADER DELIMITER ';';
+a;b
+1;x
+2;
+COPY o TO STDOUT WITH CSV QUOTE AS '!' ESCAPE '?' FORCE QUOTE b;
+1,!x!
+2,
+COPY o TO STDOUT WITH DELIMITER AS '|' NULL AS 'x';
+1|x
+2|x
+COPY o TO STDOUT DELIMITERS '|';
+1|x
+2|\N
+COPY o TO STDOUT USING DELIMITERS ':' WITH NULL AS '';
+1:x
+2:
+COPY o TO STDOUT WITH;
+1	x
+2	\N
+COPY o TO STDOUT CSV CSV;
+ERROR:  conflicting or redundant options
+LINE 1: COPY o TO STDOUT CSV CSV;
+                             ^
+COPY o TO STDOUT BINARY CSV;
+ERROR:  conflicting or redundant options
+LINE 1: COPY o TO STDOUT BINARY CSV;
+                                ^
+COPY o TO STDOUT CSV FORCE NOT NULL a;
+ERROR:  COPY FORCE_NOT_NULL cannot be used with COPY TO
+COPY o TO STDOUT ENCODING 'utf8';
+1	x
+2	\N
+COPY o FROM STDIN CSV FORCE NOT NULL b;
+COPY 1
+==== case 50c82b606b3c4d37 copy-bad-values
+COPY n(a) FROM STDIN;
+ERROR:  null value in column "a" of relation "n" violates not-null constraint
+DETAIL:  Failing row contains (null, null, null, null, null, null, t, null, null, null, null, null, null).
+CONTEXT:  COPY n, line 2: "\N"
+COPY n(a) FROM STDIN;
+ERROR:  new row for relation "n" violates check constraint "n_a_check"
+DETAIL:  Failing row contains (12, null, null, null, null, null, t, null, null, null, null, null, null).
+CONTEXT:  COPY n, line 2: "12"
+COPY n(a,b) FROM STDIN;
+ERROR:  value too long for type character varying(3)
+CONTEXT:  COPY n, line 2, column b: "abcd"
+COPY n(a,c) FROM STDIN;
+ERROR:  numeric field overflow
+DETAIL:  A field with precision 4, scale 1 must round to an absolute value less than 10^3.
+CONTEXT:  COPY n, line 1, column c: "12345"
+COPY n(a,c) FROM STDIN;
+ERROR:  invalid input syntax for type numeric: "x"
+CONTEXT:  COPY n, line 1, column c: "x"
+COPY n(a,d) FROM STDIN;
+ERROR:  invalid input syntax for type date: "x"
+CONTEXT:  COPY n, line 1, column d: "x"
+COPY n(a,f) FROM STDIN;
+ERROR:  invalid input syntax for type integer: "x"
+CONTEXT:  COPY n, line 1, column f: "{1,x}"
+COPY n(a,h) FROM STDIN;
+ERROR:  invalid input syntax for type boolean: "maybe"
+CONTEXT:  COPY n, line 1, column h: "maybe"
+COPY n(a,j) FROM STDIN;
+ERROR:  invalid input syntax for type uuid: "zz"
+CONTEXT:  COPY n, line 1, column j: "zz"
+COPY n(a,k) FROM STDIN;
+ERROR:  invalid input syntax for type interval: "zz"
+CONTEXT:  COPY n, line 1, column k: "zz"
+COPY n(a,l) FROM STDIN;
+ERROR:  invalid input syntax for type double precision: "zz"
+CONTEXT:  COPY n, line 1, column l: "zz"
+COPY n(a,m) FROM STDIN;
+ERROR:  invalid input syntax for type time: "zz"
+CONTEXT:  COPY n, line 1, column m: "zz"
+COPY n(a,o) FROM STDIN;
+ERROR:  invalid input syntax for type timestamp with time zone: "zz"
+CONTEXT:  COPY n, line 1, column o: "zz"
+COPY n(a) FROM STDIN;
+ERROR:  value "99999999999" is out of range for type integer
+CONTEXT:  COPY n, line 1, column a: "99999999999"
+COPY n(a) FROM STDIN;
+ERROR:  invalid input syntax for type integer: "1.5"
+CONTEXT:  COPY n, line 1, column a: "1.5"
+COPY n(a) FROM STDIN;
+ERROR:  value "99999999999999999999" is out of range for type integer
+CONTEXT:  COPY n, line 1, column a: "99999999999999999999"
+COPY n(b, a) FROM STDIN CSV;
+ERROR:  invalid input syntax for type integer: ""
+CONTEXT:  COPY n, line 1, column a: ""
+SELECT count(*) FROM n;
+ count 
+-------
+     0
+(1 row)
+
+==== case 1c9bd7ad92978ac8 copy-bad-lines
+COPY o FROM STDIN;
+ERROR:  missing data for column "b"
+CONTEXT:  COPY o, line 1: "1"
+COPY o FROM STDIN;
+ERROR:  extra data after last expected column
+CONTEXT:  COPY o, line 1: "1	2	3"
+COPY o FROM STDIN;
+ERROR:  end-of-copy marker is not alone on its line
+CONTEXT:  COPY o, line 1
+COPY o FROM STDIN;
+ERROR:  end-of-copy marker is not alone on its line
+CONTEXT:  COPY o, line 1
+COPY o FROM STDIN;
+ERROR:  extra data after last expected column
+CONTEXT:  COPY o, line 1: "1	yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy..."
+COPY o FROM STDIN (FORMAT csv);
+ERROR:  extra data after last expected column
+CONTEXT:  COPY o, line 2: "2,"a""b","
+COPY o FROM STDIN (FORMAT csv);
+ERROR:  missing data for column "b"
+CONTEXT:  COPY o, line 2: ""
+COPY o FROM STDIN (FORMAT csv);
+ERROR:  unterminated CSV quoted field
+CONTEXT:  COPY o, line 1: "1,"abc
+"
+COPY o FROM STDIN (HEADER match);
+ERROR:  column name mismatch in header line field 2: got "c", expected "b"
+CONTEXT:  COPY o, line 1: "a	c"
+COPY o FROM STDIN (HEADER match);
+ERROR:  wrong number of fields in header line: got 1, expected 2
+CONTEXT:  COPY o, line 1: "a"
+COPY o FROM STDIN (HEADER match);
+COPY 1
+COPY o FROM STDIN (FORMAT csv, FORCE_NOT_NULL (b));
+COPY 1
+COPY o FROM STDIN (FORMAT csv, FORCE_NULL (b));
+COPY 1
+COPY o FROM STDIN;
+COPY 2
+COPY o FROM STDIN;
+COPY 0
+COPY o(b) FROM STDIN;
+COPY 2
+SELECT a, b, b IS NULL AS n FROM o ORDER BY a, b;
+ a  | b | n 
+----+---+---
+  5 | 6 | f
+  7 |   | f
+  8 |   | t
+  9 | 1 | f
+ 10 | 1 | f
+    |   | f
+    | x | f
+(7 rows)
+
+==== case 82bbf2e10a736c28 copy-transaction
+BEGIN;
+BEGIN
+COPY o FROM STDIN;
+COPY 1
+SAVEPOINT s;
+SAVEPOINT
+COPY o FROM STDIN;
+ERROR:  invalid input syntax for type integer: "x"
+CONTEXT:  COPY o, line 2, column a: "x"
+SELECT 1;
+ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK TO s;
+ROLLBACK
+COPY o FROM STDIN;
+COPY 1
+COMMIT;
+COMMIT
+SELECT * FROM o ORDER BY a;
+ a | b 
+---+---
+ 1 | a
+ 3 | d
+(2 rows)
+
+BEGIN;
+BEGIN
+TRUNCATE o;
+TRUNCATE TABLE
+COPY o FROM STDIN (FREEZE);
+COPY 1
+ROLLBACK;
+ROLLBACK
+SELECT count(*) FROM o;
+ count 
+-------
+     2
+(1 row)
+
+==== case e09716d022a2c46a copy-generated
+COPY g FROM STDIN;
+COPY 2
+SELECT * FROM g ORDER BY a;
+ a | b | c 
+---+---+---
+ 1 | 2 | 5
+ 2 | 4 | 6
+(2 rows)
+
+COPY g TO STDOUT;
+1	5
+2	6
+CREATE TABLE s (id serial PRIMARY KEY, t text DEFAULT 'd');
+CREATE TABLE
+COPY s (t) FROM STDIN;
+COPY 2
+COPY s (id) FROM STDIN;
+COPY 1
+COPY s TO STDOUT;
+1	x
+2	y
+7	d
+COPY s FROM STDIN;
+ERROR:  duplicate key value violates unique constraint "s_pkey"
+DETAIL:  Key (id)=(7) already exists.
+CONTEXT:  COPY s, line 1
+==== case 31faf66101fe02c6 copy-multi
+COPY (SELECT 1) TO STDOUT\; SELECT 2\; COPY (SELECT 3) TO STDOUT;
+1
+ ?column? 
+----------
+        2
+(1 row)
+
+3
+COPY o FROM STDIN\; SELECT count(*) FROM o;
+COPY 2
+ count 
+-------
+     2
+(1 row)
+
+==== case 2b075d40497addf5 copy-meta
+\copy o FROM PROGRAM 'printf "1,a\n2,b\n"' CSV
+COPY 2
+\copy (SELECT * FROM o ORDER BY a DESC) TO STDOUT
+2	b
+1	a
+\copy o TO STDOUT WITH (HEADER)
+a	b
+1	a
+2	b
+==== case 0a169f6fbaf9f880 copy-foreign-key
+CREATE TABLE k (id int PRIMARY KEY, p int REFERENCES k);
+CREATE TABLE
+COPY k FROM STDIN;
+COPY 2
+COPY k FROM STDIN;
+ERROR:  insert or update on table "k" violates foreign key constraint "k_p_fkey"
+DETAIL:  Key (p)=(9) is not present in table "k".
+COPY k FROM STDIN;
+ERROR:  duplicate key value violates unique constraint "k_pkey"
+DETAIL:  Key (id)=(6) already exists.
+CONTEXT:  COPY k, line 2
+COPY k TO STDOUT;
+1	\N
+2	1

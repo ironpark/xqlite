@@ -55,6 +55,9 @@ pub const State = struct {
     /// patterns that are no constant), and what releases them.
     regex_cache: ?*anyopaque = null,
     regex_cache_free: ?*const fn (gpa: std.mem.Allocator, p: *anyopaque) void = null,
+    /// The connection's owner carries the data of COPY FROM STDIN and TO
+    /// STDOUT (Db.carryCopies()).
+    carries_copies: bool = false,
     /// The statements of PREPARE (a *commands.Statements), and what
     /// releases them.
     prepared: ?*anyopaque = null,

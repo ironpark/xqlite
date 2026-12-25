@@ -6,6 +6,8 @@ const xqlite = @import("xqlite");
 const pg_types = xqlite.pg_types;
 const server = @import("../root.zig");
 const wire = @import("wire.zig");
+const errors = @import("../errors.zig");
+const copy_data = @import("copy.zig");
 const values = @import("values.zig");
 const auth = @import("auth.zig");
 const pg = @import("root.zig");
@@ -241,6 +243,7 @@ fn startup(b: *Backend) !bool {
     // application_name, search_path as PostgreSQL 18), which the startup
     // packet may have set.
     try b.reportSettings();
+    b.session.db.carryCopies();
     const t = b.c.ticket();
     try b.out.begin('K');
     try b.out.int(u32, t.id);
@@ -440,7 +443,8 @@ fn loop(b: *Backend) !void {
                 try b.readyForQuery();
                 continue;
             },
-            // Copy messages outside a copy are ignored, as PostgreSQL does.
+            // Copy messages outside a copy (the rest of one that failed)
+            // are ignored, as PostgreSQL does.
             'd', 'c', 'f' => continue,
             else => {
                 try b.fatal("08P01", "invalid frontend message type {d}", .{m.type});
@@ -466,9 +470,9 @@ fn reportSettings(b: *Backend) !void {
     for (&b.reported, xqlite.Db.reported_settings, 0..) |*last, name, i| {
         const now = db.reportedSetting(i);
         if (last.*) |z| if (std.mem.eql(u8, z, now)) continue;
-        const copy = try b.gpa.dupe(u8, now);
+        const kept = try b.gpa.dupe(u8, now);
         if (last.*) |z| b.gpa.free(z);
-        last.* = copy;
+        last.* = kept;
         try b.parameterStatus(name, now);
     }
 }
@@ -541,6 +545,11 @@ const SimpleSink = struct {
         try s.b.commandComplete(c);
     }
 
+    pub fn copy(s: *SimpleSink, stmt: *xqlite.Stmt) !?u64 {
+        s.any = true;
+        return s.b.copy(stmt);
+    }
+
     pub fn failed(s: *SimpleSink, f: Session.Failure) !void {
         s.any = true;
         try s.b.failure(f);
@@ -574,6 +583,13 @@ const ExtendedSink = struct {
 
     pub fn complete(s: *ExtendedSink, c: Session.Complete) !void {
         try s.b.commandComplete(c);
+    }
+
+    pub fn copy(s: *ExtendedSink, stmt: *xqlite.Stmt) !?u64 {
+        return try s.b.copy(stmt) orelse {
+            try s.b.skipToSync();
+            return null;
+        };
     }
 
     pub fn failed(s: *ExtendedSink, f: Session.Failure) !void {
@@ -855,6 +871,336 @@ fn destroyPortal(b: *Backend, p: *Portal) void {
     b.gpa.destroy(p);
 }
 
+// ==================================================================== COPY
+
+/// Carry the data of a COPY (Session's sink.copy()): the rows copied, or
+/// null for a failure, reported.
+fn copy(b: *Backend, stmt: *xqlite.Stmt) !?u64 {
+    const c = stmt.copy().?;
+    var arena: std.heap.ArenaAllocator = .init(b.gpa);
+    defer arena.deinit();
+    return if (c.from) b.copyIn(stmt, c, arena.allocator()) else b.copyOut(stmt, c, arena.allocator());
+}
+
+/// CopyInResponse or CopyOutResponse: every column in the one format.
+fn copyResponse(b: *Backend, t: u8, c: *const xqlite.Copy, n: usize) !void {
+    const format = @intFromBool(c.format == .binary);
+    try b.out.begin(t);
+    try b.out.int(u8, format);
+    try b.out.int(i16, @intCast(n));
+    for (0..n) |_| try b.out.int(i16, format);
+    try b.out.end();
+}
+
+/// COPY ... TO STDOUT: the rows of `stmt`, a CopyData each.
+fn copyOut(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.Allocator) !?u64 {
+    var more = stmt.step() catch return b.copyFailed(null);
+    const cols = try b.session.describe(a, stmt, more);
+    const force = try a.alloc(bool, cols.len);
+    @memset(force, c.force_quote_all);
+    for (c.force_quote) |name| {
+        for (cols, force) |col, *f| {
+            if (!std.mem.eql(u8, col.name, name)) continue;
+            f.* = true;
+            break;
+        } else return b.copyError("42703", .{ .message = try std.fmt.allocPrint(a, "column \"{s}\" does not exist", .{name}) });
+    }
+    const oids = try a.alloc(Oid, cols.len);
+    for (oids, cols) |*o, col| {
+        o.* = pg_types.ofType(col.type);
+        if (c.format == .binary and !values.binaryOut(o.*)) return b.copyError("0A000", .{
+            .message = try std.fmt.allocPrint(a, "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, typeName(o.*) }),
+        });
+    }
+    try b.copyResponse('H', c, cols.len);
+    // Values are written as DataRow's: a length, then the text.
+    var field: wire.Out = .{ .gpa = b.gpa, .w = b.out.w, .settings = b.session.db.displaySettings() };
+    defer field.deinit();
+    b.out.settings = field.settings;
+    const only = cols.len == 1;
+    if (c.format != .binary and c.header != .none) {
+        try b.out.begin('d');
+        for (cols, 0..) |col, i| {
+            if (i > 0) try b.out.int(u8, c.delimiter);
+            try copy_data.writeField(b.gpa, &b.out.buf, c, col.name, false, only);
+        }
+        try b.out.int(u8, '\n');
+        try b.out.end();
+    }
+    var rows: u64 = 0;
+    while (more) : (more = stmt.step() catch return b.copyFailed(null)) {
+        try b.out.begin('d');
+        if (c.format == .binary) {
+            if (rows == 0) try b.copyHeader();
+            try b.out.int(i16, @intCast(cols.len));
+        }
+        for (cols, oids, force, 0..) |col, o, f, i| {
+            const v = stmt.column(xqlite.Value, i) catch return error.OutOfMemory;
+            if (c.format == .binary) {
+                if (v == .null) try b.out.int(i32, -1) else values.writeBinary(&b.out, o, col.type, v) catch |err| switch (err) {
+                    error.Unencodable => {
+                        b.out.abandon();
+                        return b.copyError("22P03", .{ .message = "a value of the result cannot be sent in the binary format of its column's type" });
+                    },
+                    else => |e| return e,
+                };
+                continue;
+            }
+            if (i > 0) try b.out.int(u8, c.delimiter);
+            field.abandon();
+            if (v != .null) try values.writeText(&field, col.type, v);
+            try copy_data.writeField(b.gpa, &b.out.buf, c, if (v == .null) null else field.buf.items[4..], f, only);
+        }
+        if (c.format != .binary) try b.out.int(u8, '\n');
+        try b.out.end();
+        rows += 1;
+    }
+    if (c.format == .binary) {
+        try b.out.begin('d');
+        if (rows == 0) try b.copyHeader();
+        try b.out.int(i16, -1);
+        try b.out.end();
+    }
+    try b.out.empty('c');
+    return rows;
+}
+
+/// The header of the binary format: no flags, no extension.
+fn copyHeader(b: *Backend) !void {
+    try b.out.bytes(copy_data.signature);
+    try b.out.int(i32, 0);
+    try b.out.int(i32, 0);
+}
+
+/// COPY ... FROM STDIN: `stmt` run for each line of the client's data.
+fn copyIn(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.Allocator) !?u64 {
+    const n = c.columns.len;
+    const types = try a.alloc(?xqlite.types.Type, n);
+    const oids = try a.alloc(Oid, n);
+    for (types, oids, 1..) |*t, *o, i| {
+        t.* = stmt.parameterType(i);
+        o.* = if (t.*) |x| pg_types.ofType(x) else pg_types.oid.text;
+    }
+    try b.copyResponse('G', c, n);
+    try b.flush();
+
+    var message: std.ArrayList(u8) = .empty;
+    defer message.deinit(b.gpa);
+    var lines: copy_data.Lines = .init(b.gpa, c);
+    defer lines.in.deinit();
+    var tuples: copy_data.Tuples = .{ .in = .{ .gpa = b.gpa } };
+    defer tuples.in.deinit();
+    // What a row needs, freed after it.
+    var row_arena: std.heap.ArenaAllocator = .init(b.gpa);
+    defer row_arena.deinit();
+    var rows: u64 = 0;
+    var header = c.header;
+    while (true) {
+        _ = row_arena.reset(.retain_capacity);
+        const ra = row_arena.allocator();
+        var at: CopyPlace = .{ .copy = c };
+        var fields: std.ArrayList(?[]const u8) = .empty;
+        const read: ?[]const ?[]const u8 = if (c.format == .binary) blk: {
+            const r = tuples.next(ra, n);
+            at.line = tuples.number;
+            break :blk r catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.NeedMore => {
+                    if (try b.copyReceive(&tuples.in, &message)) |why| return b.copyStopped(ra, why, at);
+                    continue;
+                },
+                error.BadData => return b.copyProblem(ra, tuples.problem, at),
+            };
+        } else blk: {
+            const r = lines.next();
+            at.line = lines.number;
+            const line = r catch |err| switch (err) {
+                error.NeedMore => {
+                    if (try b.copyReceive(&lines.in, &message)) |why| {
+                        if (lines.scan == 0) at.line += 1;
+                        return b.copyStopped(ra, why, at);
+                    }
+                    continue;
+                },
+                error.BadData => return b.copyProblem(ra, lines.problem, at),
+            } orelse break :blk null;
+            at.text = line;
+            const skip = header == .line;
+            if (skip) {
+                header = .none;
+                continue;
+            }
+            if (n > 0 or line.len > 0) copy_data.fields(ra, c, line, &fields) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Unterminated => return b.copyProblem(ra, .{ .message = "unterminated CSV quoted field" }, at),
+            };
+            const f = fields.items;
+            if (header == .match) {
+                header = .none;
+                if (try headerProblem(ra, c, f)) |m| return b.copyProblem(ra, .{ .message = m }, at);
+                continue;
+            }
+            if (f.len > n) return b.copyProblem(ra, .{ .message = "extra data after last expected column" }, at);
+            if (f.len < n) return b.copyProblem(ra, .{ .message = try std.fmt.allocPrint(ra, "missing data for column \"{s}\"", .{c.columns[f.len].name}) }, at);
+            for (c.columns, f) |col, *x| {
+                if (x.* == null) {
+                    if (col.force_not_null) x.* = c.null_text;
+                } else if (col.force_null and std.mem.eql(u8, x.*.?, c.null_text)) x.* = null;
+            }
+            break :blk f;
+        };
+        const row = read orelse break;
+        for (row, types, oids, c.columns, 1..) |z, t, o, col, i| {
+            const v: xqlite.Value = if (z) |x| (if (c.format == .binary) values.decodeBinary(ra, o, x) else values.decodeText(ra, t, x)) catch |err| {
+                at.column = col.name;
+                at.value = x;
+                const what: struct { *const [5]u8, []const u8 } = switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.InvalidText => .{ "22P02", try std.fmt.allocPrint(ra, "invalid input syntax for type {s}: \"{s}\"", .{ typeName(o), x }) },
+                    error.OutOfRange => .{ "22003", try std.fmt.allocPrint(ra, "value \"{s}\" is out of range for type {s}", .{ x, typeName(o) }) },
+                    error.InvalidBinary => .{ "22P03", "incorrect binary data format" },
+                    error.UnsupportedBinary => .{ "0A000", try std.fmt.allocPrint(ra, "the binary format is not supported for type {s}", .{typeName(o)}) },
+                };
+                return b.copyError(what[0], .{ .message = what[1], .context = try at.context(ra) });
+            } else .null;
+            stmt.bindAt(i, v) catch return error.OutOfMemory;
+        }
+        _ = stmt.step() catch return b.copyRowFailed(ra, stmt, row, types, oids, &at);
+        rows += @intCast(@max(b.session.db.changes(), 0));
+        stmt.reset();
+    }
+    return rows;
+}
+
+/// Where in the data a COPY is, for the CONTEXT of an error.
+const CopyPlace = struct {
+    copy: *const xqlite.Copy,
+    line: u64 = 0,
+    /// The line, once it is read.
+    text: ?[]const u8 = null,
+    column: ?[]const u8 = null,
+    value: []const u8 = "",
+
+    fn context(p: *const CopyPlace, a: std.mem.Allocator) ![]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        try out.print(a, "COPY {s}, line {d}", .{ p.copy.relation, p.line });
+        if (p.column) |c| try out.print(a, ", column {s}", .{c});
+        if (p.copy.format != .binary) if (if (p.column != null) p.value else p.text) |z| {
+            // As much as PostgreSQL quotes, not cut within a character.
+            var n = @min(z.len, 100);
+            while (n < z.len and n > 0 and z[n] & 0xc0 == 0x80) n -= 1;
+            try out.print(a, ": \"{s}{s}\"", .{ z[0..n], if (n < z.len) "..." else "" });
+        };
+        return out.items;
+    }
+};
+
+/// What is wrong with the names of a header line (HEADER match), if
+/// anything is.
+fn headerProblem(a: std.mem.Allocator, c: *const xqlite.Copy, f: []const ?[]const u8) !?[]const u8 {
+    if (f.len != c.columns.len) return try std.fmt.allocPrint(a, "wrong number of fields in header line: got {d}, expected {d}", .{ f.len, c.columns.len });
+    for (f, c.columns, 1..) |x, col, i| {
+        const z = x orelse return try std.fmt.allocPrint(a, "column name mismatch in header line field {d}: got null value (\"{s}\"), expected \"{s}\"", .{ i, c.null_text, col.name });
+        if (!std.mem.eql(u8, z, col.name)) return try std.fmt.allocPrint(a, "column name mismatch in header line field {d}: got \"{s}\", expected \"{s}\"", .{ i, z, col.name });
+    }
+    return null;
+}
+
+/// The client's next CopyData into `in`, or its CopyDone; the reason of a
+/// CopyFail (in `buf`).
+fn copyReceive(b: *Backend, in: *copy_data.Input, buf: *std.ArrayList(u8)) !?[]const u8 {
+    while (true) {
+        const m = try wire.read(b.c.in(), b.gpa, buf, false, wire.max_message);
+        switch (m.type) {
+            'd' => try in.add(m.body),
+            'c' => in.done = true,
+            'f' => {
+                var body: Body = .{ .rest = m.body };
+                return body.string() catch m.body;
+            },
+            // Flush and Sync are ignored.
+            'H', 'S' => continue,
+            else => {
+                try b.fatal("08P01", "unexpected message type 0x{X:0>2} during COPY from stdin", .{m.type});
+                return error.EndOfStream;
+            },
+        }
+        return null;
+    }
+}
+
+fn copyStopped(b: *Backend, a: std.mem.Allocator, why: []const u8, at: CopyPlace) !?u64 {
+    return b.copyError("57014", .{ .message = try std.fmt.allocPrint(a, "COPY from stdin failed: {s}", .{why}), .context = try at.context(a) });
+}
+
+fn copyProblem(b: *Backend, a: std.mem.Allocator, p: copy_data.Problem, at: CopyPlace) !?u64 {
+    return b.copyError(p.sqlstate, .{ .message = p.message, .hint = p.hint, .context = try at.context(a) });
+}
+
+/// Report the INSERT of a row that failed: the column, if it is a value
+/// of it that is not of its type, else the line.
+fn copyRowFailed(b: *Backend, a: std.mem.Allocator, stmt: *xqlite.Stmt, row: []const ?[]const u8, types: []const ?xqlite.types.Type, oids: []const Oid, at: *CopyPlace) !?u64 {
+    const db = &b.session.db;
+    const info = db.lastError() orelse return b.copyFailed(try at.context(a));
+    const state = errors.sqlstate(info.code, info.sqlstate);
+    // PostgreSQL enters rows in the indexes, and checks foreign keys, when
+    // it has read more lines than the one at fault.
+    if (std.mem.eql(u8, &state, "23503")) return b.copyFailed(null);
+    if (std.mem.eql(u8, &state, "23505")) at.text = null;
+    if (info.code == .interrupt or !std.mem.eql(u8, state[0..2], "22")) return b.copyFailed(try at.context(a));
+    // Other statements replace the connection's error.
+    const e = xqlite.ErrorInfo.splitFields(try a.dupe(u8, info.message), info.fields_at);
+    stmt.reset();
+    for (at.copy.columns, row, types, oids) |col, z, t, o| {
+        const x = z orelse continue;
+        if (!try b.rejects(a, t, o, x, at.copy.format == .binary, &state)) continue;
+        at.column = col.name;
+        at.value = x;
+        break;
+    }
+    const place = try at.context(a);
+    return b.copyError(&state, .{
+        .message = e.message,
+        .detail = e.detail,
+        .hint = e.hint,
+        .context = if (e.context) |x| try std.fmt.allocPrint(a, "{s}\n{s}", .{ x, place }) else place,
+    });
+}
+
+/// Whether `z` is no value of type `t`, of OID `o`: too long (22001, which a
+/// cast would cut), or the cast fails.
+fn rejects(b: *Backend, a: std.mem.Allocator, t: ?xqlite.types.Type, o: Oid, z: []const u8, binary: bool, state: *const [5]u8) !bool {
+    if (std.mem.eql(u8, state, "22001")) {
+        const n = (t orelse return false).length orelse return false;
+        return (std.unicode.utf8CountCodepoints(z) catch z.len) > n;
+    }
+    const v = (if (binary) values.decodeBinary(a, o, z) else values.decodeText(a, t, z)) catch return false;
+    const digits = if (t) |x| if (x.logical == .numeric) x.precision else null else null;
+    const sql = if (digits) |p|
+        try std.fmt.allocPrint(a, "SELECT CAST($1 AS numeric({d}, {d}))", .{ p, t.?.scale orelse 0 })
+    else
+        try std.fmt.allocPrint(a, "SELECT CAST($1 AS {s})", .{typeName(o)});
+    var st = b.session.db.prepare(sql) catch return false;
+    defer st.finalize();
+    st.bindAt(1, v) catch return false;
+    _ = st.step() catch return true;
+    return false;
+}
+
+/// Report the connection's error, of a COPY, as its failure.
+fn copyFailed(b: *Backend, context: ?[]const u8) !?u64 {
+    b.out.abandon();
+    const info = b.session.db.lastError() orelse return b.copyError("XX000", .{ .message = "unknown error" });
+    var f: xqlite.ErrorInfo.Fields = if (info.code == .interrupt) .{ .message = "canceling statement due to user request" } else xqlite.ErrorInfo.splitFields(info.message, info.fields_at);
+    if (f.context == null) f.context = context;
+    return b.copyError(&errors.sqlstate(info.code, info.sqlstate), f);
+}
+
+fn copyError(b: *Backend, state: *const [5]u8, f: xqlite.ErrorInfo.Fields) !?u64 {
+    try b.errorFields("ERROR", state, f, null);
+    return null;
+}
+
 // ================================================================ messages
 
 fn rowDescription(b: *Backend, cols: []const Column, binary: ?[]const bool) !void {
@@ -911,6 +1257,7 @@ fn commandComplete(b: *Backend, c: Session.Complete) !void {
         .move => try b.out.print("MOVE {d}", .{c.changes}),
         .close => try b.out.print("CLOSE CURSOR{s}", .{if (c.command.object.len > 0) " ALL" else ""}),
         .lock => try b.out.print("LOCK TABLE", .{}),
+        .copy => try b.out.print("COPY {d}", .{c.rows}),
         else => try b.out.print("{f}", .{c.command}),
     }
     try b.out.string("");
@@ -920,10 +1267,6 @@ fn commandComplete(b: *Backend, c: Session.Complete) !void {
 fn failure(b: *Backend, f: Session.Failure) !void {
     // PostgreSQL's position counts characters from 1.
     const pos: ?usize = if (f.offset) |o| if (o <= b.query.len) (std.unicode.utf8CountCodepoints(b.query[0..o]) catch o) + 1 else null else null;
-    if (f.offset) |o| if (o + 5 <= b.query.len and std.ascii.eqlIgnoreCase(b.query[o..][0..4], "copy") and std.ascii.isWhitespace(b.query[o + 4])) {
-        // COPY, which the dialect does not parse.
-        return b.errorResponse("ERROR", "0A000", "COPY is not supported by this server", pos);
-    };
     // The message's DETAIL, HINT and CONTEXT are fields of their own.
     const fields: xqlite.ErrorInfo.Fields = if (f.code == .interrupt) .{ .message = "canceling statement due to user request" } else xqlite.ErrorInfo.splitFields(f.message, f.fields_at);
     try b.errorFields("ERROR", &f.sqlstate, fields, pos);

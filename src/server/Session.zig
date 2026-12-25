@@ -10,6 +10,10 @@
 //!     complete(Complete)        each statement that ran
 //!     failed(Failure)           the statement that failed; the script
 //!                               stops there
+//!     copy(*Stmt) ?u64          optional, for a session whose database
+//!                               has Db.carryCopies(): carry the data of
+//!                               PostgreSQL's COPY and return the rows
+//!                               copied (null: it failed, reported)
 //!     notice(Notice)            optional (a sink without a pub notice()
 //!                               gets none):
 //!                               a notice or warning of a statement
@@ -193,11 +197,21 @@ pub fn run(s: *Session, sql: []const u8, sink: anytype) !void {
         var stmt = (it.next() catch return s.fail(sink, at)) orelse return s.sync(sink);
         defer stmt.finalize();
         const cmd = stmt.command();
-        // A single statement needs no transaction of its own.
-        switch (try s.enter(cmd, !onlyTrivia(it.rest), sink)) {
+        // A single statement needs no transaction of its own, but a COPY,
+        // which runs once for each line.
+        const alone = onlyTrivia(it.rest);
+        switch (try s.enter(cmd, !alone or stmt.copy() != null, sink)) {
             .run => {},
             .done => continue,
             .failed => return,
+        }
+        if (stmt.copy() != null) {
+            switch (try s.runCopy(&stmt, cmd, alone, sink)) {
+                .complete => s.after(cmd),
+                .failed => return s.fail(sink, null),
+                .reported => return,
+            }
+            continue;
         }
         if (!try s.runOne(&stmt, cmd, sink)) return s.fail(sink, at);
         s.after(cmd);
@@ -340,6 +354,26 @@ fn statementNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void 
     for (stmt.notices()) |n| try s.notice(sink, n);
 }
 
+/// Run a COPY: its data is the protocol's to carry, by sink.copy(), which
+/// returns the rows copied, or null for a failure it reported.
+fn runCopy(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, alone: bool, sink: anytype) !enum { complete, failed, reported } {
+    if (comptime !std.meta.hasMethod(@TypeOf(sink), "copy")) unreachable; // Db.carryCopies()
+    if (comptime std.meta.hasMethod(@TypeOf(sink), "copy")) {
+        const n: u64 = try sink.copy(stmt) orelse {
+            s.markFailed();
+            return .reported;
+        };
+        // Its own transaction ends before it is reported complete.
+        if (alone and s.implicit) {
+            stmt.reset();
+            s.db.commit() catch return .failed;
+            s.implicit = false;
+        }
+        try sink.complete(.{ .command = cmd, .rows = n, .changes = n, .last_insert_id = s.db.lastInsertRowid() });
+    }
+    return .complete;
+}
+
 /// Run one statement: false if it failed (its error in the connection).
 fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) !bool {
     var rows: u64 = 0;
@@ -376,6 +410,8 @@ fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) 
 /// (`SELECT;`) has its rows.
 fn hasResult(stmt: *const xqlite.Stmt, cmd: command.Command) bool {
     return (stmt.columnCount() > 0 or stmt.queryOfNoColumns()) and switch (cmd.verb) {
+        // (A COPY's rows are its data.)
+        .copy => false,
         .set, .reset, .declare, .move, .close, .prepare, .deallocate, .discard, .lock => false,
         // (Queries of the steps a dialect makes of them.)
         .create, .alter, .drop, .truncate, .comment => false,
@@ -402,7 +438,7 @@ fn fail(s: *Session, sink: anytype, at: ?usize) !void {
 /// The result columns of `stmt`, allocated with `a`. With `has_row`, the
 /// statement is on its first row, which gives the types of the
 /// expressions the statement does not know; else they are `.unknown`.
-fn describe(s: *Session, a: Allocator, stmt: *xqlite.Stmt, has_row: bool) ![]Column {
+pub fn describe(s: *Session, a: Allocator, stmt: *xqlite.Stmt, has_row: bool) ![]Column {
     const cols = try a.alloc(Column, stmt.columnCount());
     for (cols, 0..) |*c, i| {
         const declared = try s.type_cache.ofStmt(stmt, i);
@@ -453,7 +489,8 @@ pub const Prepared = struct {
     };
 
     pub fn parameterCount(p: *const Prepared) usize {
-        return if (p.stmt) |*st| st.parameterCount() else 0;
+        // (Those of a COPY are the fields of its lines.)
+        return if (p.stmt) |*st| (if (st.copy() != null) 0 else st.parameterCount()) else 0;
     }
 
     /// The type the statement gives parameter `i` (1-based), if it knows
@@ -503,6 +540,18 @@ pub const Prepared = struct {
                 .done => return .complete,
                 .failed => return .failed,
             }
+            if (st.copy() != null) switch (try s.runCopy(st, p.command, false, sink)) {
+                .complete => {
+                    p.reset();
+                    s.after(p.command);
+                    return .complete;
+                },
+                .failed => return p.failed(sink),
+                .reported => {
+                    p.reset();
+                    return .failed;
+                },
+            };
             p.running = true;
             has_row = st.step() catch return p.failed(sink);
             try s.statementNotices(st, sink);

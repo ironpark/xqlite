@@ -38,6 +38,7 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 - **갱신할 수 있는 뷰**: 뷰에 대한 `INSERT`·`UPDATE`·`DELETE`는 지원하지 않습니다(`cannot modify v because it is a view`). `MERGE`는 자동으로 갱신할 수 있는 뷰에 씁니다([지원 기능](features.md#22-dml-데이터-조작어)). `WITH [LOCAL | CASCADED] CHECK OPTION`도 지원하지 않습니다.
 - **`DECLARE BINARY`의 일부 타입**: 이진 커서의 `FETCH`는 와이어 서버가 이진 형식을 아는 타입만 이진으로 보내고, 나머지(`inet` ...)는 텍스트로 보냅니다(PostgreSQL은 모든 열이 이진).
 
+- **`COPY`의 일부**: 서버의 파일·프로그램과 `WHERE`, `ON_ERROR ignore`, `DEFAULT`는 지원하지 않고(`0A000`), 외래 키를 줄마다 검사합니다([서버의 COPY](../server.md#copy)).
 
 ### 2.2 고급 스키마 및 관리 기능
 - **파티셔닝 (Table Partitioning)**: `PARTITION BY RANGE / LIST / HASH` 구문은 지원되지 않습니다.

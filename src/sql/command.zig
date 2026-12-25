@@ -54,6 +54,7 @@ pub const Verb = enum {
     deallocate,
     discard,
     lock,
+    copy,
     other,
 };
 

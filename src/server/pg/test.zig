@@ -247,7 +247,19 @@ const Client = struct {
                     try c.log.print(gpa, "Z {c}\n", .{body[0]});
                     return c.log.items;
                 },
-                '1', '2', '3', 'n', 's', 'I' => try c.log.append(gpa, t),
+                // CopyInResponse waits for data; CopyOutResponse.
+                'G', 'H' => {
+                    try c.log.print(gpa, "{c} {d}:{d}\n", .{ t, body[0], std.mem.readInt(u16, body[1..3], .big) });
+                    if (t == 'G') return c.log.items;
+                    continue;
+                },
+                'd' => {
+                    const text = for (body) |ch| {
+                        if (ch != '\n' and ch != '\t' and (ch < 0x20 or ch > 0x7e)) break false;
+                    } else true;
+                    if (text) try c.log.print(gpa, "d {f}", .{std.zig.fmtString(body)}) else try c.log.print(gpa, "d 0x{x}", .{body});
+                },
+                '1', '2', '3', 'n', 's', 'I', 'c' => try c.log.append(gpa, t),
                 else => try c.log.print(gpa, "? {c}", .{t}),
             }
             try c.log.append(gpa, '\n');
@@ -288,6 +300,18 @@ const Client = struct {
         c.msg.clearRetainingCapacity();
         try c.str(sql);
         try c.send('Q');
+        return c.answer();
+    }
+
+    fn copyData(c: *Client, data: []const u8) !void {
+        c.msg.clearRetainingCapacity();
+        try c.msg.appendSlice(gpa, data);
+        try c.send('d');
+    }
+
+    fn copyDone(c: *Client) ![]const u8 {
+        c.msg.clearRetainingCapacity();
+        try c.send('c');
         return c.answer();
     }
 
@@ -467,9 +491,8 @@ test "pg: startup, simple queries, errors, transactions" {
     try testing.expectEqualStrings("T count:20\nD 3\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM fruit"));
     // Nor has DDL one: the steps of ADD FOREIGN KEY are queries.
     try testing.expectEqualStrings("C CREATE TABLE\nC CREATE TABLE\nC ALTER TABLE\nC DROP TABLE\nZ I\n", try c.query("CREATE TABLE fa (id int PRIMARY KEY); CREATE TABLE fb (a int); ALTER TABLE fb ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES fa (id); DROP TABLE fb, fa"));
-    // SET has no result (the dialect runs set_config()); COPY is refused.
+    // SET has no result (the dialect runs set_config()).
     try testing.expectEqualStrings("C SET\nT application_name:25\nD pgtest2\nC SHOW\nS application_name pgtest2\nZ I\n", try c.query("SET application_name = 'pgtest2'; SHOW application_name"));
-    try testing.expectEqualStrings("E 0A000 COPY is not supported by this server @1\nZ I\n", try c.query("COPY fruit TO STDOUT"));
     // DETAIL, HINT and CONTEXT are fields of their own (D, H, W), cut
     // where the engine wrote them: a quoted value is no field.
     try testing.expectEqualStrings("E 22P02 invalid input syntax for type json @8 D:The input string ended unexpectedly. W:JSON data, line 1: {\nZ I\n", try c.query("SELECT '{'::jsonb"));
@@ -794,6 +817,63 @@ test "pg: dates and times on the wire" {
         const out = try c.sync();
         try testing.expect(std.mem.indexOf(u8, out, "22P03") != null);
     }
+    try c.terminate();
+}
+
+test "pg: COPY" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "gina", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE t (a int PRIMARY KEY, b text)");
+    // The data in messages cut anywhere, a script around the COPY.
+    try testing.expectEqualStrings("T ?column?:23\nD 1\nC SELECT 1\nG 0:2\n", try c.query("SELECT 1; COPY t FROM STDIN; SELECT count(*) FROM t"));
+    for ([_][]const u8{ "1\tx", "\\ty\n2", "\t\\", "N\n" }) |d| try c.copyData(d);
+    try testing.expectEqualStrings("C COPY 2\nT count:20\nD 2\nC SELECT 1\nZ I\n", try c.copyDone());
+    try testing.expectEqualStrings("H 0:2\nd 1\\tx\\\\ty\\n\nd 2\\t\\\\N\\n\nc\nC COPY 2\nZ I\n", try c.query("COPY t TO STDOUT"));
+    // A failure takes back the lines before it, and what is sent after it
+    // is ignored.
+    try testing.expectEqualStrings("G 0:2\n", try c.query("COPY t FROM STDIN"));
+    try c.copyData("3\tz\nx\tz\n");
+    try testing.expectEqualStrings("E 22P02 invalid input syntax for type integer: \"x\" W:COPY t, line 2, column a: \"x\"\nZ I\n", try c.answer());
+    try c.copyData("4\tz\n");
+    c.msg.clearRetainingCapacity();
+    try c.send('c');
+    try testing.expectEqualStrings("T count:20\nD 2\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM t"));
+    // The client gives up.
+    _ = try c.query("COPY t FROM STDIN");
+    try c.copyData("5\tz\n");
+    c.msg.clearRetainingCapacity();
+    try c.str("no more");
+    try c.send('f');
+    try testing.expectEqualStrings("E 57014 COPY from stdin failed: no more W:COPY t, line 2\nZ I\n", try c.answer());
+    // Binary, by the extended protocol: no parameters, no columns.
+    const header = "PGCOPY\n\xff\r\n\x00" ++ "\x00\x00\x00\x00" ++ "\x00\x00\x00\x00";
+    try c.parse("", "COPY t FROM STDIN (FORMAT binary)", &.{});
+    try c.describe('S', "");
+    try c.bind("", "", &.{}, &.{});
+    try c.execute("", 0);
+    c.msg.clearRetainingCapacity();
+    try c.send('H');
+    try testing.expectEqualStrings("1\nt\nn\n2\nG 1:2\n", try c.answer());
+    try c.copyData(header ++ "\x00\x02\x00\x00\x00\x04\x00\x00\x00\x07\x00\x00\x00\x02hi" ++ "\xff\xff");
+    c.msg.clearRetainingCapacity();
+    try c.send('c');
+    try testing.expectEqualStrings("C COPY 1\nZ I\n", try c.sync());
+    try testing.expectEqualStrings("H 1:2\nd 0x5047434f50590aff0d0a00000000000000000000020000000400000007000000026869\nd 0xffff\nc\nC COPY 1\nZ I\n", try c.query("COPY (SELECT * FROM t WHERE a = 7) TO STDOUT BINARY"));
+    try testing.expectEqualStrings("G 1:2\n", try c.query("COPY t FROM STDIN BINARY"));
+    try c.copyData("not the format, and long enough");
+    try testing.expectEqualStrings("E 22P04 COPY file signature not recognized W:COPY t, line 0\nZ I\n", try c.answer());
+    // In a transaction, a failed COPY fails it.
+    _ = try c.query("BEGIN");
+    _ = try c.query("COPY t FROM STDIN");
+    try c.copyData("1\tagain\n");
+    try testing.expectEqualStrings("E 23505 duplicate key value violates unique constraint \"t_pkey\" D:Key (a)=(1) already exists. W:COPY t, line 1\nZ E\n", try c.answer());
+    try testing.expectEqualStrings("C ROLLBACK\nZ I\n", try c.query("COMMIT"));
     try c.terminate();
 }
 

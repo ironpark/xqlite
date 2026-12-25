@@ -678,6 +678,13 @@ pub fn setJournalMode(db: *Db, mode: JournalMode) Error!void {
     }
 }
 
+/// The caller carries the data of PostgreSQL's COPY FROM STDIN and COPY
+/// TO STDOUT (Stmt.copy()), as the wire server does; without this, those
+/// statements do not compile.
+pub fn carryCopies(db: *Db) void {
+    db.conn.h.xq.postgres.carries_copies = true;
+}
+
 /// What the connection's session changes in the text of values
 /// (display.text()): PostgreSQL's IntervalStyle as `SET` left it.
 pub fn displaySettings(db: *const Db) @import("display.zig").Settings {

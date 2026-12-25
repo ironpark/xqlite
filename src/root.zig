@@ -64,6 +64,8 @@ pub const varint = @import("xqlite_storage").varint;
 pub const simd = @import("xqlite_base").simd;
 /// What a statement is (Stmt.command()).
 pub const command = @import("sql/command.zig");
+/// What PostgreSQL's COPY copies and how (Stmt.copy()).
+pub const Copy = @import("sql/copy.zig").Copy;
 /// The scanners of the dialects' lexers (pkg/sql/lexer), which the wire
 /// servers' scan of statement text uses too (src/server/command.zig).
 pub const sqllex = @import("sql/lexer");

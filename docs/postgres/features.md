@@ -123,6 +123,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 
 ### 2.4 트랜잭션과 세션
 
+- **`COPY {table [(columns)] | (query)} {FROM STDIN | TO STDOUT} [options]`**: 와이어 서버의 연결에서 텍스트, CSV, 이진 형식을 주고받습니다([서버의 COPY](../server.md#copy)). 내장 API와 셸에서는 `0A000`입니다.
 - **`COMMIT AND CHAIN`**, **`ROLLBACK AND CHAIN`**: 끝낸 자리에서 새 트랜잭션을 엽니다(`OP_AutoCommit`의 P3, PostgreSQL 방언만 씀). 트랜잭션 밖이면 `25P01: COMMIT AND CHAIN can only be used in transaction blocks`. `AND NO CHAIN`은 그냥 끝냅니다.
 - **`SET LOCAL name {TO | =} value`**, `set_config(name, value, true)`: 트랜잭션이 끝날 때까지만입니다. 트랜잭션 밖의 `SET LOCAL`은 아무것도 하지 않고 `WARNING: SET LOCAL can only be used in transaction blocks`입니다. `SET`도 PostgreSQL처럼 트랜잭션을 따릅니다: 롤백되면 트랜잭션 전의 값으로 돌아가고, 커밋되면 마지막 `SET`의 값이 남습니다(그 뒤의 `SET LOCAL`은 남지 않음). `RESET ALL`도 같습니다. 세이브포인트로 되돌리는 것은 설정을 되돌리지 않습니다.
 - **`PREPARE name [(type, ...)] AS statement`**, **`EXECUTE name [(arg, ...)]`**, **`DEALLOCATE [PREPARE] {name | ALL}`**: 문장의 텍스트를 세션에 두고(`src/dialect/postgres/commands.zig`), `EXECUTE`가 `$n`을 인자(`PREPARE`가 타입을 주었으면 그 타입으로 캐스트)로 바꾼 문장을 컴파일합니다. 계획을 한 번 세워 두지는 않으므로 `EXECUTE`마다 컴파일합니다. 오류: 같은 이름(`42P05`), 없는 이름(`26000`), 인자 수(`42601`, DETAIL `Expected 1 parameters but got 0.`; 매개변수가 없는 문장은 인자를 무시함). 와이어 서버의 태그는 실행한 문장의 것입니다(`INSERT 0 1`, `SELECT 2`).

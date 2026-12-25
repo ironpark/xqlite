@@ -397,6 +397,12 @@ pub fn command(v: *const Vm) @import("../sql/command.zig").Command {
     return v.xq_command;
 }
 
+/// What PostgreSQL's COPY copies and how (sql/copy.zig); null for any
+/// other statement.
+pub fn copyOf(v: *const Vm) ?*const @import("../sql/copy.zig").Copy {
+    return v.xq_copy;
+}
+
 /// sqlite3_stmt_readonly().
 pub fn stmtReadonly(v: *const Vm) bool {
     return v.read_only;

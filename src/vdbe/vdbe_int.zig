@@ -788,6 +788,8 @@ pub const Vdbe = struct {
     /// xqlite: what the statement is (Parse.xq_command), which a protocol
     /// reports when it completes (engine.command()).
     xq_command: @import("../sql/command.zig").Command = .{ .verb = .other },
+    /// xqlite: PostgreSQL's COPY (Parse.xq_copy), in the program's memory.
+    xq_copy: ?*const @import("../sql/copy.zig").Copy = null,
     /// Parse.xq_exact_numeric of the statement.
     xq_exact_numeric: bool = false,
     /// Parse.xq_values_coroutine of the statement.

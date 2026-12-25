@@ -487,6 +487,14 @@ pub fn command(s: *const Stmt) @import("../sql/command.zig").Command {
     return engine.command(s.vm);
 }
 
+/// What PostgreSQL's COPY copies, and in which format; null for any other
+/// statement. The statement is the query whose rows go out, or an INSERT
+/// of one row whose parameters are a line's fields, to run for each line
+/// (Db.carryCopies()). Valid while the statement is.
+pub fn copy(s: *const Stmt) ?*const @import("../sql/copy.zig").Copy {
+    return engine.copyOf(s.vm);
+}
+
 /// Whether the statement makes no direct change to the database
 /// (sqlite3_stmt_readonly()).
 pub fn isReadOnly(s: *const Stmt) bool {

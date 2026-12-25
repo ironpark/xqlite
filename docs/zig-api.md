@@ -419,6 +419,7 @@ db.loadExtension("./regex0", null) catch |err| {
 | `sqlite3_table_column_metadata`의 NOT NULL·PRIMARY KEY·AUTOINCREMENT | `Db.columnConstraints(database, table, column)`, `Stmt.columnConstraints(i)` (`ColumnConstraints`: 그 밖에 UNIQUE 인덱스, 인덱스의 첫 열인지. 메모리의 스키마만 읽음) |
 | (`Vdbe.changeCntOn`) | `Stmt.countsChanges()` |
 | (문장의 종류) | `Stmt.command()` (`xqlite.command.Command`: 동사, DDL의 객체 종류. 방언이 파싱하며 기록한 것이라 `/* x */ WITH ... DELETE`도 `delete`) |
+| (PostgreSQL의 COPY) | `Db.carryCopies()`(이 연결의 주인이 `COPY`의 데이터를 나름), `Stmt.copy()` (`xqlite.Copy`: 방향, 형식, 옵션, 열) |
 | (PostgreSQL의 NOTICE) | `Stmt.notices()` (문장이 실행될 때마다 알리는 것: `Notice`의 수준, SQLSTATE, `fields`(`ErrorFields`: 메시지, `DETAIL`, `HINT`, `CONTEXT`). SQLite 방언은 늘 비어 있음, [NOTICE](postgres/differences.md)), `Db.noticeLevel()` (클라이언트에 보낼 가장 낮은 수준: `client_min_messages`) |
 | `PRAGMA schema_version` (파일을 읽지 않음) | `Db.schemaVersion(name)` |
 | `sqlite3_reset` / `sqlite3_finalize` | `Stmt.reset()` / `Stmt.finalize()` |

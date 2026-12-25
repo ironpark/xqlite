@@ -85,8 +85,8 @@ pub const usage =
     \\
     \\  Runs each case with psql against `xqlite serve --pg` (a server and
     \\  database per case) and compares psql's output with what it printed
-    \\  against PostgreSQL. Default cases: tools/dialect/pg-wire-cases.txt and
-    \\  tools/dialect/pg-client-cases.txt.
+    \\  against PostgreSQL. Default cases: tools/dialect/pg-wire-cases.txt,
+    \\  pg-client-cases.txt and pg-copy-cases.txt.
     \\
     \\  (default)   against the recording (tools/dialect/pg-expected/NAME.out
     \\              for NAME.txt): no server, psql 18 of the host or of
@@ -112,7 +112,7 @@ pub const usage =
     \\
 ;
 
-const default_files = [_][]const u8{ "tools/dialect/pg-wire-cases.txt", "tools/dialect/pg-client-cases.txt" };
+const default_files = [_][]const u8{ "tools/dialect/pg-wire-cases.txt", "tools/dialect/pg-client-cases.txt", "tools/dialect/pg-copy-cases.txt" };
 const container = "podman run -d --name xq-pg -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine";
 const live_exec = "podman exec -i xq-pg";
 /// psql for a replay, when the host has no psql 18.

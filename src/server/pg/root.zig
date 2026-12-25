@@ -67,6 +67,7 @@ test {
     _ = auth;
     _ = values;
     _ = wire;
+    _ = @import("copy.zig");
     _ = Backend;
     _ = @import("test.zig");
 }

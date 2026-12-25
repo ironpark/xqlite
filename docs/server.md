@@ -45,7 +45,8 @@
 | `command.zig` | 컴파일 전에 문장 텍스트로 정하는 명령(실패한 트랜잭션에서) |
 | `test.zig` | 루프백 TCP 위의 테스트용 줄 프로토콜 |
 | `pg/root.zig` | PostgreSQL 프로토콜의 `Protocol`, `Config`(인증, 데이터베이스 이름, `server_version`) |
-| `pg/Backend.zig` | 한 PostgreSQL 클라이언트: startup, 인증, 단순 질의, 확장 질의(문장과 포털) |
+| `pg/Backend.zig` | 한 PostgreSQL 클라이언트: startup, 인증, 단순 질의, 확장 질의(문장과 포털), `COPY`의 데이터 주고받기 |
+| `pg/copy.zig` | `COPY`의 텍스트·CSV 줄 읽기와 쓰기, 이진 형식의 틀 |
 | `pg/wire.zig` | 메시지 틀: 타입 바이트, 길이, 본문. 읽기와 쓰기 |
 | `pg/values.zig` | `types.Logical` → 타입 OID·typlen·typmod, 값의 텍스트·이진 형식, 매개변수 읽기 |
 | `pg/auth.zig` | cleartext, MD5, SCRAM-SHA-256 |
@@ -165,7 +166,7 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 ### 단순 질의
 
 - `Query`의 텍스트는 스크립트입니다(`Session.run()`): 문장마다 `RowDescription`, `DataRow`, `CommandComplete`. 문장이 실패하면 `ErrorResponse`를 보내고 나머지는 돌리지 않으며, 암묵적 트랜잭션이면 앞의 문장도 롤백됩니다. 문장이 없으면 `EmptyQueryResponse`. 끝에 `ReadyForQuery`.
-- 명령 태그: `SELECT n`(VALUES도, `CREATE TABLE ... AS`·`SELECT ... INTO`는 넣은 행 수: PostgreSQL 방언의 CREATE TABLE AS는 `Hooks.count_create_as`로 행을 `changes()`에 셈), `INSERT 0 n`, `UPDATE n`, `DELETE n`, `MERGE n`, `TRUNCATE TABLE`, `CALL`, 커서의 `DECLARE CURSOR`, `FETCH n`(보낸 행 수), `MOVE n`(지나간 행 수: 방언이 문장의 `changes()`로 셈), `CLOSE CURSOR`, `CLOSE CURSOR ALL`, `LOCK TABLE`, `EXECUTE`는 그것이 실행한 문장의 태그, 나머지는 명령 분류의 단어(`CREATE TABLE`, `BEGIN`, `SET`, `RESET`, `COMMENT` ...). `SET`, `RESET`, `DECLARE`, `MOVE`, `CLOSE`, `PREPARE`, `DEALLOCATE`, `DISCARD`, `LOCK`과 DDL은 행을 보내지 않습니다.
+- 명령 태그: `SELECT n`(VALUES도, `CREATE TABLE ... AS`·`SELECT ... INTO`는 넣은 행 수: PostgreSQL 방언의 CREATE TABLE AS는 `Hooks.count_create_as`로 행을 `changes()`에 셈), `INSERT 0 n`, `UPDATE n`, `DELETE n`, `MERGE n`, `TRUNCATE TABLE`, `CALL`, 커서의 `DECLARE CURSOR`, `FETCH n`(보낸 행 수), `MOVE n`(지나간 행 수: 방언이 문장의 `changes()`로 셈), `CLOSE CURSOR`, `CLOSE CURSOR ALL`, `LOCK TABLE`, `COPY n`, `EXECUTE`는 그것이 실행한 문장의 태그, 나머지는 명령 분류의 단어(`CREATE TABLE`, `BEGIN`, `SET`, `RESET`, `COMMENT` ...). `SET`, `RESET`, `DECLARE`, `MOVE`, `CLOSE`, `PREPARE`, `DEALLOCATE`, `DISCARD`, `LOCK`과 DDL은 행을 보내지 않습니다.
 - 이진 커서(`DECLARE ... BINARY CURSOR`)의 `FETCH`는 단순 질의에서도 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1, 이진 형식이 있는 타입만). 방언이 그 문장에 `Stmt.binaryRows()`를 세우고 세션이 `Column.binary`로 넘깁니다. 이진으로 보낼 수 없는 값은 `22P03`입니다.
 - `ErrorResponse`: `S`/`V`(ERROR, FATAL), `C`(SQLSTATE), `M`, 메시지가 그 줄을 가지면 `D`(DETAIL), `H`(HINT), `W`(CONTEXT)(엔진이 적은 자리에서 자름, [PostgreSQL 호환](postgres/differences.md)), 오프셋을 알면 `P`(질의 텍스트에서 1부터 센 문자 위치). 취소된 문장은 PostgreSQL처럼 "canceling statement due to user request"(`57014`). `NoticeResponse`는 세션의 경고(트랜잭션 밖의 `COMMIT`: `WARNING`)와 문장의 알림(`IF EXISTS`·`IF NOT EXISTS`가 건너뛴 것, `DROP SCHEMA ... CASCADE`가 함께 지운 것: `NOTICE`, [PostgreSQL 호환](postgres/differences.md))이고, `S`/`V`, `C`, `M`, 있으면 `D`, `H`, `W`입니다. 문장의 알림은 그 문장의 `CommandComplete` 앞에 나가고(확장 질의는 `Execute`마다), `SET client_min_messages = warning`이면 `NOTICE`를, `error`면 `WARNING`도 보내지 않습니다.
 - 단순 질의는 이름 없는 문장과 포털을 지웁니다.
@@ -181,6 +182,15 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 - 암묵적 트랜잭션: 트랜잭션 밖의 `Execute`들은 세션의 암묵적 트랜잭션에서 돌고 `Sync`에서 커밋됩니다(`Session.sync()`). 실패하면 그 앞의 실행도 롤백됩니다. 포털은 트랜잭션이 끝날 때 없어집니다: 트랜잭션 밖이면 `Sync`마다, `BEGIN` 안이면 `COMMIT`/`ROLLBACK`까지 삽니다(PostgreSQL의 holdable이 아닌 포털).
 - 같은 문장의 포털이 둘 이상 동시에 있으면 두 번째부터는 문장을 다시 준비합니다. 문장을 닫아도 그 포털은 계속 실행할 수 있습니다.
 
+### COPY
+
+`COPY {테이블 [(열)] | (질의)} {FROM STDIN | TO STDOUT} [옵션]`을 단순 질의와 확장 질의에서 받습니다. psql의 `\copy`, psycopg의 `cursor.copy()`, asyncpg의 `copy_records_to_table()`이 이것을 씁니다.
+
+- 방언(`src/dialect/postgres/copy.zig`)은 문장을 행이 나갈 질의나, 한 줄의 필드를 매개변수로 받는 `INSERT` 하나로 컴파일하고 형식과 옵션을 `Stmt.copy()`에 남깁니다. 서버는 `CopyInResponse`/`CopyOutResponse` 뒤에 `CopyData`를 읽어 줄마다 그 `INSERT`를 실행하거나, 행마다 `CopyData`를 보냅니다. 데이터를 나르는 것은 연결의 주인이므로 `Db.carryCopies()`를 부른 연결에서만 컴파일됩니다(그 밖에는 `0A000`).
+- 형식: 텍스트, `csv`, `binary`. 옵션: `FORMAT`, `DELIMITER`, `NULL`, `HEADER [match]`, `QUOTE`, `ESCAPE`, `FORCE_QUOTE`, `FORCE_NOT_NULL`, `FORCE_NULL`, `ENCODING`(UTF8), `FREEZE`(효과 없음), `ON_ERROR stop`, `LOG_VERBOSITY`, 그리고 9.0 이전의 문법(`COPY t FROM STDIN CSV HEADER`). 옵션의 검사와 오류는 PostgreSQL의 것입니다.
+- `COPY FROM` 하나는 통째로 성공하거나 실패합니다. 트랜잭션 밖이면 서버가 연 트랜잭션에서 돌고 커밋한 뒤에 `COPY n`을 보냅니다. 오류의 `CONTEXT`는 PostgreSQL처럼 줄과 열을 알립니다(`COPY t, line 2, column a: "x"`). 값의 오류를 `INSERT`가 낼 때는 그 줄의 값을 열의 타입으로 하나씩 캐스트해 보고 열을 찾습니다. `CopyFail`은 `57014`입니다. 실패한 뒤에 오는 `CopyData`/`CopyDone`은 버립니다.
+- PostgreSQL과 다른 점: 서버의 파일과 프로그램(`COPY t FROM '/file'`, `PROGRAM`), `COPY FROM ... WHERE`, `ON_ERROR ignore`, `DEFAULT`는 `0A000`입니다. 외래 키는 줄마다 검사하므로, 자기 테이블을 참조하는 행은 참조되는 행 뒤에 와야 합니다(PostgreSQL은 `COPY`가 끝날 때 검사).
+
 ### 값과 타입
 
 - 열의 타입 OID: `boolean` 16, `int1`/`int2` 21, `int4` 23, `int8` 20, `float4` 700, `float8` 701, `numeric` 1700, `text` 25, `varchar` 1043, `char` 1042(`bpchar`), `bytes` 17(`bytea`), `date` 1082, `time` 1083, `time_tz` 1266, `timestamp` 1114, `timestamp_tz` 1184, `interval` 1186, `uuid` 2950, `json` 114, `jsonb` 3802, 모름은 `text` 25. 배열은 원소 타입의 배열 OID입니다(`pg_type.typarray`: `bool[]` 1000, `int2[]` 1005, `int4[]` 1007, `text[]` 1009, `varchar[]` 1015, `int8[]` 1016, `float8[]` 1022, `numeric[]` 1231, `jsonb[]` 3807 ...; 원소 타입을 모르는 배열(`name[]`)은 `text[]`). typmod(배열은 원소의 것): `varchar(n)`/`char(n)`은 n+4, `numeric(p,s)`는 ((p<<16)|s)+4, 시각·타임스탬프는 소수 자릿수, 그 밖은 -1. 테이블 OID와 열 번호는 0입니다.
@@ -194,7 +204,7 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 ### PostgreSQL과 다른 점
 
 - TLS, GSSAPI, 채널 바인딩이 없습니다. 비밀번호는 서버에 하나입니다(사용자별 비밀번호, `pg_hba.conf` 같은 규칙 없음).
-- `COPY`는 지원하지 않습니다: 방언이 파싱하지 못하고, 서버는 그 오류를 `0A000` "COPY is not supported by this server"로 바꿔 보냅니다. CopyData/CopyDone/CopyFail은 PostgreSQL처럼 무시합니다. 함수 호출 프로토콜(`FunctionCall`)은 `0A000`입니다.
+- `COPY`는 클라이언트와만 주고받습니다([COPY](#copy)). 함수 호출 프로토콜(`FunctionCall`)은 `0A000`입니다.
 - 동작에 쓰지 않는 설정(`SET client_encoding`, `DateStyle`, `TimeZone` ...)은 바뀌어도 `ParameterStatus`로 다시 알리지 않습니다. 시작할 때의 값은 늘 UTF8, ISO, UTC입니다.
 - 실행 전의 열 타입(`Describe`)은 문장이 매긴 타입입니다. 문장이 모르는 식(SQLite 테이블의 열을 쓰는 식, 규칙이 없는 함수)은 `text`로 알리고, 단순 질의에서는 첫 행의 값으로 정합니다.
 - 단순 질의의 문장이 하나뿐이면 암묵적 트랜잭션을 열지 않습니다(SQLite의 자동 커밋과 같음).
@@ -226,7 +236,7 @@ podman run --rm postgres:16-alpine psql "host=host.containers.internal port=1543
 ```
 
 - 메타 명령: `\d`, `\dt`, `\di`, `\dv`, `\ds`, `\dn`, `\df`, `\dT`, `\l`, `\du`, `\dt+`의 출력이 PostgreSQL 16과 같은 모양입니다(스키마·이름·종류·소유자, `\dt+`의 Persistence·Access method·Description). `\d 테이블`(열·타입·기본값·`generated always as identity`, 인덱스, CHECK, 외래 키, Referenced by), `\d 뷰`, `\d 인덱스`, `\d 시퀀스`(Owned by)는 PostgreSQL 16의 출력과 같았습니다. psql이 함께 보내는 정책 질의의 `array(...)`·`= any(...)`, 발행 질의의 배열 첨자, `\d+ 테이블`의 `unnest()`도 방언이 읽습니다([PostgreSQL 호환](postgres/features.md#32-배열-연산자)).
-- 여러 문장(`\;`), 오류와 위치(`LINE 1: ... ^`), `BEGIN`/실패/`25P02`/`ROLLBACK`, 트랜잭션 밖 `COMMIT`의 경고, `\gdesc`(Parse/Describe와 `format_type()`), `\bind ... \g`(확장 질의), `bytea`·`jsonb`·`numeric(10,2)`·`timestamptz`의 값, `SET`/`SHOW`, `COPY`의 오류, `timeout -s INT`로 보낸 psql의 취소 요청, SCRAM-SHA-256(`sslmode=prefer channel_binding=prefer` 포함)·MD5·틀린 비밀번호·없는 사용자.
+- 여러 문장(`\;`), 오류와 위치(`LINE 1: ... ^`), `BEGIN`/실패/`25P02`/`ROLLBACK`, 트랜잭션 밖 `COMMIT`의 경고, `\gdesc`(Parse/Describe와 `format_type()`), `\bind ... \g`(확장 질의), `bytea`·`jsonb`·`numeric(10,2)`·`timestamptz`의 값, `SET`/`SHOW`, `COPY`와 `\copy`, `timeout -s INT`로 보낸 psql의 취소 요청, SCRAM-SHA-256(`sslmode=prefer channel_binding=prefer` 포함)·MD5·틀린 비밀번호·없는 사용자.
 
 ## 테스트
 
@@ -378,7 +388,7 @@ podman run --rm mariadb:11 mariadb-admin -h host.containers.internal -P 33061 -u
 
 ## 다음 단계
 
-1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`(방언의 파싱부터).
+1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`의 `WHERE`·`ON_ERROR ignore`·`DEFAULT`.
 2. **방언의 타입 서술자**: 선언 타입 텍스트를 프로토콜 중립 타입으로 바꾸는 방언 훅. 각 방언의 타입 enum 위의 망라적 switch라서 `types.zig`의 이름 표가 필요 없어지고, `UNSIGNED`, `enum`, `year`, `xml`, 배열 같은 것도 다룹니다.
 3. TDS.
 4. MySQL 프로토콜의 나머지: `caching_sha2_password`(MySQL 8 클라이언트의 기본)와 SSL, 세션 추적(`USE`의 현재 데이터베이스, 시스템 변수), `COM_STMT_FETCH` 커서, `COM_CHANGE_USER`.

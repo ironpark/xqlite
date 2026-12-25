@@ -2122,6 +2122,8 @@ pub const Parse = struct {
     /// parsed it recorded it first (ir.stmt.command()).
     /// Vdbe.xq_command at makeReady().
     xq_command: @import("command.zig").Command = .{ .verb = .other },
+    /// xqlite: PostgreSQL's COPY (copy.zig), in the parse's memory.
+    xq_copy: ?*const @import("copy.zig").Copy = null,
     /// xqlite: the notices of the statement (util.notice()), in the
     /// arena; Vdbe.xq_notices at makeReady().
     xq_notices: std.ArrayList(Notice) = .empty,

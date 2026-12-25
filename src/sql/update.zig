@@ -456,6 +456,10 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
         }
     }
 
+    // xqlite: the functions the values of the dialect's types go through
+    // (none in SQLite's dialect).
+    const stores = if (is_view) null else typing.storeFunctions(p, t) catch return build.oomFault(p);
+
     // The new rowid.
     if (chng_rowid) {
         if (n_change_from == 0) {
@@ -463,6 +467,15 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
         } else {
             _ = aux.emit(v, .Column, .{ eph_cur, i_rowid_expr, new_rowid });
         }
+        if (stores) |f| if (t.i_pkey >= 0) if (f[@intCast(t.i_pkey)]) |st| {
+            const x = rowid_expr.?;
+            // As the other columns' below.
+            const known = n_change_from == 0 or typing.typeOf(db, x.xq_type).logical != .unknown;
+            if (if (known) st.pick(db, x) else st.untyped()) |sv| {
+                if (n_change_from == 0 and (typing.readStoredLiteral(p, sv, x) catch return build.oomFault(p))) return;
+                insert.codeStore(p, sv, new_rowid);
+            }
+        };
         _ = aux.emit(v, .MustBeInt, .{new_rowid});
         main_mod.mayAbort(p);
     }
@@ -485,9 +498,6 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
     // The new content, from reg_new.
     const newmask = trigger.triggerColmask(p, trig, changes, true, int.TRIGGER_BEFORE, t, on_error);
     {
-        // xqlite: the functions the values of the dialect's types go
-        // through (none in SQLite's dialect).
-        const stores = if (is_view) null else typing.storeFunctions(p, t) catch return build.oomFault(p);
         var k = reg_new;
         for (t.cols, 0..) |c, i| {
             defer k = k.at(1);

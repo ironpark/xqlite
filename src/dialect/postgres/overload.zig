@@ -110,6 +110,7 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
             return try numeric.numericCase(c, e) or b;
         },
         TK.COLUMN => numeric.numericColumn(c, e),
+        TK.INTEGER, TK.FLOAT => numeric.exactLiteral(c, e),
         else => false,
     };
 }
@@ -188,6 +189,7 @@ fn arith(c: *Ctx, e: *Expr) Error!bool {
     var operands: [2]*Expr = undefined;
     operands[0] = e.left orelse return false;
     // -1.5: a literal (a number until a numeric's operator reads it).
+    if (op == .neg and try numeric.minInt64(c, operands[0])) return true;
     if (op == .neg and numeric.numericLiteral(operands[0])) return false;
     // -x of a double precision or real: x * -1.0, its sign flipped (-0
     // of 0, float8um()), where SQLite's 0 - x keeps 0.

@@ -617,12 +617,30 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
         .default_values, .values => null,
     };
 
+    // xqlite: the functions the values of the dialect's types go through
+    // (none in SQLite's dialect).
+    const stores = if (is_view) null else typing.storeFunctions(p, t) catch return build.oomFault(p);
+    // The INTEGER PRIMARY KEY's, of the value the row gives it.
+    const rowid_store: ?typing.Conv = blk: {
+        const f = stores orelse break :blk null;
+        const ipk = map.ipk orelse break :blk null;
+        const st = f[@intCast(t.i_pkey)] orelse break :blk null;
+        break :blk switch (source) {
+            .temp_table => |tt| try st.pickColumn(p, tt.select, @intCast(ipk)),
+            .coroutine => |co| try st.pickColumn(p, co.select, @intCast(ipk)),
+            .values => |l| sv: {
+                const x = l.at(ipk).expr.?;
+                const sv = st.pick(db, x) orelse break :sv null;
+                if (typing.readStoredLiteral(p, sv, x) catch return build.oomFault(p)) return;
+                break :sv sv;
+            },
+            .default_values => null,
+        };
+    };
+
     // The ordinary columns, in storage order from row.data(). The rowid
     // and the generated columns come after.
     {
-        // xqlite: the functions the values of the dialect's types go
-        // through (none in SQLite's dialect).
-        const stores = if (is_view) null else typing.storeFunctions(p, t) catch return build.oomFault(p);
         var n_hidden: i32 = 0;
         var store_reg = row.data();
         for (t.cols, 0..) |*c, ii| {
@@ -712,6 +730,7 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
             const addr1 = aux.emit(v, .NotNull, .{cols_reg});
             _ = aux.emit(v, .Integer, .{ -1, cols_reg });
             aux.landHere(v, addr1);
+            if (rowid_store) |sv| codeStore(p, sv, cols_reg);
             _ = aux.emit(v, .MustBeInt, .{cols_reg});
             main_mod.mayAbort(p);
         } else {
@@ -760,6 +779,7 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
                     const addr1 = aux.here(v);
                     _ = aux.emit(v, .IsNull, .{ rowid, addr1.plus(2) });
                 }
+                if (rowid_store) |sv| codeStore(p, sv, rowid);
                 _ = aux.emit(v, .MustBeInt, .{rowid});
                 main_mod.mayAbort(p);
             }

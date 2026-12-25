@@ -1887,6 +1887,26 @@ test "pg: numeric columns store keys, in index order" {
     try c.expectRows("SELECT xq_dec_text(v) FROM n WHERE id = 8", "2.5\n");
 }
 
+test "pg: numeric literals of more digits than a double keeps" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE a (k int, v numeric(20,2), f float8, b bigint, w numeric[])");
+    try c.exec("INSERT INTO a (k, v) VALUES (1, 12345678901234567.89)");
+    try c.exec("INSERT INTO a (k, v) VALUES (2, -12345678901234567.89), (3, 1.5); INSERT INTO a (k, v) SELECT 4, 1234567890123456.78");
+    try c.expectRows("SELECT v::text FROM a ORDER BY k", "12345678901234567.89\n-12345678901234567.89\n1.50\n1234567890123456.78\n");
+    try c.exec("UPDATE a SET v = 98765432109876543.21, f = 0.12345678901234567, b = -9223372036854775808, w = ARRAY[12345678901234567.89] WHERE k = 1");
+    try c.expectRows("SELECT v::text, f = 0.12345678901234567::float8, b, w FROM a WHERE k = 1", "98765432109876543.21|1|-9223372036854775808|{12345678901234567.89}\n");
+    try c.expectRows("SELECT concat(12345678901234567.89), concat(-0.1234567890123456789), concat(1e20)", "12345678901234567.89|-0.1234567890123456789|100000000000000000000\n");
+    // The least bigint is one: a comparison with it uses the index.
+    try c.exec("CREATE TABLE m (k bigint PRIMARY KEY); INSERT INTO m VALUES (-9223372036854775808), (1)");
+    try c.expectRows("EXPLAIN SELECT * FROM m WHERE k = -9223372036854775808", "2|0|33|SEARCH m USING INTEGER PRIMARY KEY (rowid=?)\n");
+    try c.exec("CREATE VIEW mv AS SELECT k, -9223372036854775808 AS x, 9223372036854775808 AS y FROM m WHERE k = -9223372036854775808");
+    try c.expectRows("SELECT concat(k), concat(x), concat(y) FROM mv", "-9223372036854775808|-9223372036854775808|9223372036854775808\n");
+    // One a double keeps stays a number.
+    try c.expectRows("SELECT typeof(123456789012345), typeof(1.5), typeof(1234567890123.45)", "integer|real|real\n");
+}
+
 test "pg: numeric columns of numbers (made before numerics were keys) keep numbers" {
     var c: Conn = undefined;
     try openPg(&c);

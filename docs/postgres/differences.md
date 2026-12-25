@@ -33,7 +33,7 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 다음 기능들은 현재 xqlite PostgreSQL 방언에서 지원되지 않습니다.
 
 ### 2.1 프로그래밍 및 절차적 언어
-- **PL/pgSQL**: `CREATE FUNCTION ... AS $$ ... $$ LANGUAGE plpgsql` 형태의 절차형 함수 및 트리거 작성은 지원하지 않습니다. (단, 단순 표현식 기반 SQL 함수나 `DO $$ ... $$` 익명 블록의 기본 실행은 일부 지원)
+- **PL/pgSQL**: `CREATE FUNCTION ... AS $$ ... $$ LANGUAGE plpgsql` 형태의 절차형 함수 및 트리거 작성은 지원하지 않습니다. `DO $$ ... $$` 익명 블록도 구문 오류입니다.
 - **트리거 (Triggers)**: `CREATE TRIGGER`는 지원하지 않습니다(PostgreSQL 형식도 SQLite 형식도 `CREATE TRIGGER is not supported`). 그래서 `INSTEAD OF` 트리거로 쓰는 뷰도 없습니다.
 - **갱신할 수 있는 뷰**: 뷰에 대한 `INSERT`·`UPDATE`·`DELETE`는 지원하지 않습니다(`cannot modify v because it is a view`). `MERGE`는 자동으로 갱신할 수 있는 뷰에 씁니다([지원 기능](features.md#22-dml-데이터-조작어)). `WITH [LOCAL | CASCADED] CHECK OPTION`도 지원하지 않습니다.
 - **`DECLARE BINARY`의 일부 타입**: 이진 커서의 `FETCH`는 와이어 서버가 이진 형식을 아는 타입만 이진으로 보내고, 나머지(`date`, `timestamp` ...)는 텍스트로 보냅니다(PostgreSQL은 모든 열이 이진).
@@ -41,7 +41,7 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 ### 2.2 고급 스키마 및 관리 기능
 - **파티셔닝 (Table Partitioning)**: `PARTITION BY RANGE / LIST / HASH` 구문은 지원되지 않습니다.
 - **테이블스페이스 (Tablespaces)**: `CREATE TABLESPACE` 및 물리적 디스크 경로 지정은 지원되지 않습니다 (SQLite 단일 파일 DB 특성).
-- **역할 및 권한 (Roles & Privileges)**: `CREATE ROLE`, `GRANT`, `REVOKE` 문장은 구문 파싱 단계에서 무시되거나 허용되지 않으며, 파일 시스템 기반 권한을 따릅니다.
+- **역할 및 권한 (Roles & Privileges)**: `CREATE ROLE`, `GRANT`, `REVOKE` 문장은 구문 오류입니다. 접근 권한은 데이터베이스 파일의 권한을 따릅니다.
 - **도메인 및 사용자 정의 타입 (UDT)**: `CREATE DOMAIN`과 복합·범위 타입(`CREATE TYPE ... AS (...)`, `AS RANGE`)은 지원되지 않습니다. 열거형(`CREATE TYPE ... AS ENUM`)은 지원하지만, 값은 레이블의 순서가 아니라 텍스트 순서로 비교·정렬되고 타입은 `public`에만 둡니다. `pg_type`·`pg_enum`에는 나오지 않습니다.
 - **`inet`·`cidr`의 순서**: 텍스트 순서로 비교·정렬합니다(PostgreSQL은 주소족, 주소 순서). `<<`, `>>` 같은 포함 연산자는 없습니다.
 - **구체화된 뷰 (Materialized Views)**: `CREATE MATERIALIZED VIEW` 및 `REFRESH MATERIALIZED VIEW`는 지원되지 않습니다.

@@ -3,8 +3,9 @@
 //!
 //! A numeric is pkg/decimal's key (a BLOB in the order of the numbers,
 //! maybe with its display scale after it) where it comes from a column of
-//! keys or a function of decimal_sql.zig (xq_dec_add() ...), and a SQLite
-//! number where it comes from a literal (1.50 is the double 1.5, typed of
+//! keys, a function of decimal_sql.zig (xq_dec_add() ...) or a literal of
+//! more digits than a double keeps (exactLiteral()), and a SQLite number
+//! where it comes from a shorter literal (1.50 is the double 1.5, typed of
 //! scale 2) or a numeric column of a table made before numerics were keys.
 //! The functions of keys read numbers too, so:
 //!  - an operator of the numeric rows of operators.zig is its function
@@ -140,6 +141,37 @@ pub fn numericLiteral(e: *const Expr) bool {
     if (e.op == TK.UMINUS) return if (e.left) |l| l.op != TK.UMINUS and numericLiteral(l) else false;
     if (e.op == TK.FLOAT) return e.useUToken();
     return e.op == TK.INTEGER and e.useUToken() and typing.intLiteral(e) == null;
+}
+
+/// The significant digits every decimal keeps in a double.
+const double_digits = 15;
+
+/// Numeric literal `e` of more digits than a double keeps made its key
+/// (xq_dec('12345678901234567.89')), what `'...'::numeric` is, wherever it
+/// stands: stored, selected, an element of an array. A shorter one stays a
+/// number, which is its value exactly once read back; whether it changed.
+pub fn exactLiteral(c: *Ctx, e: *Expr) Error!bool {
+    if (!numericLiteral(e)) return false;
+    const d = typing.decimalLiteral(e) orelse return false;
+    if (d.precision() <= double_digits) return false;
+    try literalCall(c, e, "xq_dec");
+    return true;
+}
+
+/// Make `x`, the operand of a minus, the literal 9223372036854775808
+/// again if exactLiteral() made it a key: negated it is the least bigint,
+/// a number, which a bigint column stores and finds by its index. In
+/// place, so that a view's text (ddltype.zig) has the literal too;
+/// whether it was one.
+pub fn minInt64(c: *Ctx, x: *Expr) Error!bool {
+    if (!isCall(x) or !calls(x, "xq_dec") or args(x).len != 1) return false;
+    const z = args(x)[0].expr.?;
+    if (z.op != TK.STRING or !std.mem.eql(u8, z.token(), "9223372036854775808")) return false;
+    const m = try expr_mod.expr(c.p.arena, TK.INTEGER, z.token());
+    m.xq_type = typing.plain(.numeric);
+    m.w = x.w;
+    x.* = m.*;
+    return true;
 }
 
 /// Make `x` a call of `name` with `x` (as it was) and `extra`, in place:

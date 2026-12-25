@@ -256,7 +256,7 @@ Help: https://docs.oracle.com/error-help/db/ora-00001/
 INSERT INTO p VALUES (2, 'a', 1)
 *
 ERROR at line 1:
-ORA-00001: unique constraint (XQ.SYS_C008959) violated on table XQ.P columns (CODE)
+ORA-00001: unique constraint (XQ.SYS_C008953) violated on table XQ.P columns (CODE)
 ORA-03301: (ORA-00001 details) row with column values (CODE:'a') already exists
 Help: https://docs.oracle.com/error-help/db/ora-00001/ 
 
@@ -264,7 +264,7 @@ Help: https://docs.oracle.com/error-help/db/ora-00001/
 INSERT INTO p VALUES (3, 'c', 0)
 *
 ERROR at line 1:
-ORA-02290: check constraint (XQ.SYS_C008956) violated
+ORA-02290: check constraint (XQ.SYS_C008950) violated
 Help: https://docs.oracle.com/error-help/db/ora-02290/ 
 
 
@@ -1005,7 +1005,7 @@ s|2
 INSERT INTO c VALUES (2, 'bad', NULL)
 *
 ERROR at line 1:
-ORA-02290: check constraint (XQ.SYS_C008966) violated
+ORA-02290: check constraint (XQ.SYS_C008973) violated
 Help: https://docs.oracle.com/error-help/db/ora-02290/ 
 
 
@@ -1336,7 +1336,7 @@ Help: https://docs.oracle.com/error-help/db/ora-01435/
 
 CS
 XQ_U1
-==== case 24534782746ee1e5 schema: another user's tables in queries, GRANT
+==== case cfcae03a00c8e115 schema: another user's tables in queries, GRANT
 NAME|N
 a|10
 NAME
@@ -1348,3 +1348,29 @@ a|10
 b|200
 NAME|N
 b|200
+==== case 51fda0da71ad12b0 a foreign key violation leaves nothing in the transaction
+DELETE FROM fp
+*
+ERROR at line 1:
+ORA-02292: integrity constraint (XQ.FC_FK) violated - child record found
+Help: https://docs.oracle.com/error-help/db/ora-02292/ 
+
+
+N
+1
+INSERT INTO fc SELECT 5, 99 FROM dual
+*
+ERROR at line 1:
+ORA-02291: integrity constraint (XQ.FC_FK) violated - parent key not found
+Help: https://docs.oracle.com/error-help/db/ora-02291/ 
+
+
+UPDATE fc SET pid = 77
+*
+ERROR at line 1:
+ORA-02291: integrity constraint (XQ.FC_FK) violated - parent key not found
+Help: https://docs.oracle.com/error-help/db/ora-02291/ 
+
+
+ID|PID
+1|1

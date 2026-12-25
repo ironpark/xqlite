@@ -126,11 +126,14 @@ fn fail(p: *int.Parse, sql: [:0]const u8, msg: []const u8) lower.Error {
 
 /// The code that keeps a transaction open after a DML statement run in
 /// autocommit mode: if xq_ora_autocommit() then OP_AutoCommit 0 (which
-/// ends the statement, leaving its changes in the transaction).
+/// ends the statement, leaving its changes in the transaction). The
+/// foreign keys are checked first: a violation found once autocommit is
+/// off would leave the changes of the failed statement in it.
 fn implicitTransaction(p: *int.Parse) void {
     if (p.explain != .none or p.n_err > 0) return;
     const v = build.getVdbe(p) orelse return;
     const r = autocommitRegister(p) orelse return;
+    _ = aux.emit(v, .FkCheck, .{});
     const skip = aux.emit(v, .IfNot, .{r});
     _ = aux.emit(v, .AutoCommit, .{});
     aux.landHere(v, skip);

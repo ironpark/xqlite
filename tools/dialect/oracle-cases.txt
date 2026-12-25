@@ -764,3 +764,17 @@ INSERT INTO loc SELECT id, id * 100 FROM xq_u1.t WHERE id = 2;
 SELECT t.name, l.n FROM xq_u1.t t, loc l WHERE l.id = t.id ORDER BY t.name;
 SELECT t.name, l.n FROM xq_u1.t t, loc l WHERE l.id (+) = t.id AND t.id > 1;
 REVOKE INSERT ON xq_u1.t FROM xq_u2;
+
+-- case: a foreign key violation leaves nothing in the transaction
+CREATE TABLE fp (id NUMBER PRIMARY KEY);
+CREATE TABLE fc (id NUMBER, pid NUMBER, CONSTRAINT fc_fk FOREIGN KEY (pid) REFERENCES fp (id));
+INSERT INTO fp VALUES (1);
+INSERT INTO fc VALUES (1, 1);
+COMMIT;
+DELETE FROM fp;
+COMMIT;
+SELECT count(*) AS n FROM fp;
+INSERT INTO fc SELECT 5, 99 FROM dual;
+UPDATE fc SET pid = 77;
+COMMIT;
+SELECT id, pid FROM fc;

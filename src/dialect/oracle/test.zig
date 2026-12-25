@@ -286,6 +286,12 @@ test "oracle: transactions start with the first DML" {
     try c.expectRows("SELECT count(*) FROM x", "1\n");
     try c.exec("INSERT INTO x VALUES (3); SAVEPOINT a; INSERT INTO x VALUES (4); ROLLBACK TO SAVEPOINT a; COMMIT");
     try c.expectRows("SELECT id FROM x ORDER BY id", "1\n3\n");
+    // A foreign key violated by the statement that would open the
+    // transaction leaves nothing in it.
+    try c.exec("CREATE TABLE fp (id NUMBER PRIMARY KEY); CREATE TABLE fc (pid NUMBER REFERENCES fp (id)); INSERT INTO fp VALUES (1); INSERT INTO fc VALUES (1); COMMIT");
+    try c.expectError("DELETE FROM fp", "ORA-02292: integrity constraint (MAIN.SYS_C_FC_PID) violated - child record found");
+    try c.exec("COMMIT");
+    try c.expectRows("SELECT count(*) FROM fp", "1\n");
     // COMMIT and ROLLBACK without a transaction do nothing.
     try c.exec("COMMIT; ROLLBACK; COMMIT WORK");
     // A statement prepared without a transaction runs in one.

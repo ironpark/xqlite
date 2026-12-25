@@ -277,6 +277,18 @@ pub fn parseTimestamp(z: []const u8, tz: bool) Error!i64 {
     return checkTimestamp(if (tz) try dt.utc() else try dt.local());
 }
 
+/// The text of a time with time zone, HH:MM[:SS[.f]] and an offset: its
+/// microseconds and the offset (seconds east of UTC, 0 without one).
+pub fn parseTimeTz(z: []const u8) Error!struct { i64, i64 } {
+    var s: Scanner = .{ .z = std.mem.trim(u8, z, " \t\r\n") };
+    const t = try timeOfDay(&s);
+    s.spaces();
+    const off = try offset(&s) orelse 0;
+    s.spaces();
+    if (!s.atEnd()) return error.Syntax;
+    return .{ t, off };
+}
+
 /// The text of a time: HH:MM[:SS[.f]] (an offset is ignored), or a
 /// timestamp's time of day.
 pub fn parseTime(z_in: []const u8) Error!i64 {
@@ -642,6 +654,18 @@ pub fn formatTimestamp(t: i64, buf: *Buf) []const u8 {
 pub fn formatTime(t: i64, buf: *Buf) []const u8 {
     var o: Out = .{ .buf = buf };
     putTime(&o, @intCast(@mod(t, usecs_per_day)));
+    return o.slice();
+}
+
+/// A time with time zone's text: the time and its offset (seconds east of
+/// UTC), `01:02:03+09`, `+05:30`.
+pub fn formatTimeTz(t: i64, east: i64, buf: *Buf) []const u8 {
+    var o: Out = .{ .buf = buf };
+    if (t == usecs_per_day) o.print("24:00:00", .{}) else putTime(&o, @intCast(@mod(t, usecs_per_day)));
+    const s = @abs(east);
+    o.print("{c}{d:0>2}", .{ @as(u8, if (east < 0) '-' else '+'), s / 3600 });
+    if (s % 3600 != 0) o.print(":{d:0>2}", .{s / 60 % 60});
+    if (s % 60 != 0) o.print(":{d:0>2}", .{s % 60});
     return o.slice();
 }
 

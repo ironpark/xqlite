@@ -327,7 +327,7 @@ pub fn castPlan(ty: TypeName) Error!CastPlan {
     if (eql(u8, n, "date")) return .{ .func = "xq_pg_date" };
     if (eql(u8, n, "interval")) return .{ .interval = intervalTypmod(ty) };
     if (eql(u8, n, "time without time zone")) return .{ .func = "xq_pg_time" };
-    if (eql(u8, n, "time with time zone")) return .{ .func = "time" };
+    if (eql(u8, n, "time with time zone")) return .{ .func = "xq_pg_timetz" };
     if (eql(u8, n, "timestamp without time zone")) return .{ .func = "xq_pg_timestamp" };
     if (eql(u8, n, "timestamp with time zone")) return .{ .func = "xq_pg_timestamptz" };
     // json is checked and kept as written, jsonb normalized (json.zig).

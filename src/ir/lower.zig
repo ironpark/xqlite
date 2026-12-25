@@ -300,18 +300,20 @@ pub const Lowerer = struct {
             .binary => |b| if (b.op == .@"and" or b.op == .@"or") typing.boolean else typing.unknown,
             .collate => if (x.op == TK.COLLATE and x.left != null) x.left.?.xq_type else typing.unknown,
             .func => |f| if (f.result_type_id != typing.unknown) f.result_type_id else if (f.result_type.len > 0) typing.intern(db, d, f.result_type) else typing.unknown,
-            .cast => |c| if (c.target_type.len == 0)
-                typing.unknown
-            else switch (c.mode) {
-                // A scale the spelling leaves out (PostgreSQL's numeric).
-                .round => |sc| if (std.mem.indexOfScalar(u8, c.target_type, '(') == null and sc > 0)
-                    typing.intern(db, d, try std.fmt.allocPrint(l.arena(), "{s}(38,{d})", .{ c.target_type, sc }))
-                else
-                    typing.intern(db, d, c.target_type),
-                else => typing.intern(db, d, c.target_type),
-            },
+            .cast => |c| l.castType(c),
             else => typing.unknown,
         };
+    }
+
+    /// The type a cast is to, as the frontend spells it.
+    fn castType(l: *Lowerer, c: tree.Cast) Error!typing.TypeId {
+        const db = l.p.db;
+        const d = db.xq.lang.dialect;
+        if (c.target_type.len == 0) return typing.unknown;
+        // A scale the spelling leaves out (PostgreSQL's numeric).
+        if (c.mode == .round and c.mode.round > 0 and std.mem.indexOfScalar(u8, c.target_type, '(') == null)
+            return typing.intern(db, d, try std.fmt.allocPrint(l.arena(), "{s}(38,{d})", .{ c.target_type, c.mode.round }));
+        return typing.intern(db, d, c.target_type);
     }
 
     fn exprNode(l: *Lowerer, e: *const tree.Expr) Error!*IrExpr {
@@ -521,6 +523,7 @@ pub const Lowerer = struct {
     fn cast(l: *Lowerer, c: tree.Cast) Error!*IrExpr {
         const p = l.p;
         const x = try l.expr(c.e);
+        if (x.op == TK.VARIABLE and p.db.xq.lang.dialect != .sqlite) try typing.castParam(p, x, try l.castType(c));
         switch (c.mode) {
             .affinity => |t| return ir.expr.cast(p, x, Token.init(t)),
             .func => |f| {

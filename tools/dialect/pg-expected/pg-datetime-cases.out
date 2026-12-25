@@ -1,0 +1,99 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-datetime-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 8af782e2cf52b398 a literal met by a date or a time is read as its type
+?column?|?column?|?column?|?column?|?column?
+t|t|t|t|f
+(1 row)
+?column?|?column?|?column?|?column?|?column?
+t|t|t|t|t
+(1 row)
+?column?|?column?|?column?|?column?|?column?
+t|t|f|t|t
+(1 row)
+?column?|?column?
+t|f
+(1 row)
+?column?|?column?|?column?
+t|f|t
+(1 row)
+k
+2
+(1 row)
+==== case 99887b20590e4f8d a literal that is no date fails the statement
+ERROR:  invalid input syntax for type date: "yesterdayish"
+LINE 1: SELECT * FROM a WHERE d = 'yesterdayish';
+                                  ^
+ERROR:  date/time field value out of range: "2024-02-30"
+LINE 1: SELECT * FROM a WHERE d = '2024-02-30';
+                                  ^
+ERROR:  invalid input syntax for type timestamp with time zone: "x"
+LINE 1: SELECT * FROM a WHERE tz > 'x';
+                                   ^
+ERROR:  invalid input syntax for type date: "x"
+LINE 1: SELECT * FROM a WHERE d IN ('2024-01-01', 'x');
+                                                  ^
+ERROR:  invalid input syntax for type time with time zone: "x"
+LINE 1: SELECT 'x'::timetz;
+               ^
+ERROR:  date/time field value out of range: "25:00+09"
+LINE 1: SELECT '25:00+09'::timetz;
+               ^
+==== case 79356e97711724eb parameters of a prepared statement
+k
+1
+(1 row)
+k
+1
+(1 row)
+k
+2
+(1 row)
+==== case 341d263451143675 a date met by a timestamp is its midnight
+?column?|?column?|?column?|?column?|?column?|?column?|?column?
+t|t|f|t|t|t|t
+(1 row)
+count
+1
+(1 row)
+==== case 4e56693f8e93f0da a value of another type is stored as the column's
+d|ts|tz|t
+2024-05-06|2024-05-06 00:00:00|2024-05-06 00:00:00+00|07:08:00
+2024-05-06|2024-05-06 00:00:00|2024-05-06 00:00:00+00|07:08:09.5
+(2 rows)
+?column?|?column?
+t|t
+t|t
+(2 rows)
+==== case b10f68904f9c3d30 time with time zone
+timetz|timetz|timetz|timetz|timetz|timetz
+01:02:03+05:30|01:02:03.5-08|01:02:03+09|06:00:00+00|01:02:00+00|24:00:00+00
+(1 row)
+z|z
+01:02:03+09|01:02:03+09
+10:00:00-03:30|10:00:00-03:30
+(2 rows)
+ERROR:  invalid input syntax for type time with time zone: "noon"
+LINE 1: INSERT INTO a VALUES ('noon');
+                              ^
+==== case 6384f0fce05e974e views and CHECK read their literals the same
+ERROR:  new row for relation "a" violates check constraint "a_d_check"
+DETAIL:  Failing row contains (2023-12-31, null).
+a|b|c|e
+t|t|t|t
+(1 row)
+d
+2024-05-06
+(1 row)
+==== case 6a898fe9355250b8 the types of arrays of names and OIDs
+pg_typeof|pg_typeof|pg_typeof|pg_typeof
+name[]|oid[]|name[]|name[]
+(1 row)
+pg_typeof|pg_typeof
+int2vector|oidvector
+(1 row)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof
+text|boolean|name|bigint
+(1 row)
+pg_table_is_visible|has_table_privilege
+t|t
+(1 row)

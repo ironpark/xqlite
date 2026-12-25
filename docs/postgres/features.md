@@ -16,7 +16,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 | **임의 정밀도** | `numeric[(p, s)]`<br>`decimal[(p, s)]` | `REAL` 또는 내부 인코딩 | 최대 정밀도와 스케일을 지원하며 정확한 사칙연산과 반올림을 수행합니다. |
 | **불리언** | `boolean` / `bool` | `INTEGER` (0 또는 1) | 리터럴 `true`/`false`, `'t'`/`'f'`, `'yes'`/`'no'`, `'1'`/`'0'`을 지원합니다. 텍스트로 바꾸면 PostgreSQL과 같습니다: 캐스트(`b::text`, `b::varchar(n)`), `\|\|`, `text` 열에 저장은 `true`/`false`(`xq_pg_bool_text()`), `concat()`·`concat_ws()`·`format()`은 출력 함수의 `t`/`f`(`xq_pg_bool_out()`). |
 | **문자열** | `text`<br>`varchar(n)` / `character varying(n)`<br>`char(n)` / `character(n)` | `TEXT` | `varchar(n)`은 최대 길이 n을 검사하며, `char(n)`은 후행 공백 패딩 규칙을 따릅니다. |
-| **날짜 및 시간** | `date`<br>`time [without time zone]`<br>`timetz` / `time with time zone`<br>`timestamp [without time zone]`<br>`timestamptz` / `timestamp with time zone` | `TEXT` | ISO-8601 및 PostgreSQL 표준 형식 문자열로 저장됩니다. `now()`, `CURRENT_TIMESTAMP`, `clock_timestamp()`를 지원합니다. |
+| **날짜 및 시간** | `date`<br>`time [without time zone]`<br>`timetz` / `time with time zone`<br>`timestamp [without time zone]`<br>`timestamptz` / `timestamp with time zone` | `TEXT` | ISO-8601 및 PostgreSQL 표준 형식 문자열로 저장됩니다. 비교·`IN`·`BETWEEN`의 리터럴과 매개변수는 상대의 타입으로 읽고(`ts = '2024-05-06T07:08:09'`), `date`와 `timestamp`를 비교하면 `date`는 그날 0시입니다. 다른 날짜 타입의 열에 저장하면 그 타입으로 바꿉니다. `timetz`는 시차를 간직하지만(`07:08:09+09`), 순서는 텍스트 순서입니다. `now()`, `CURRENT_TIMESTAMP`, `clock_timestamp()`를 지원합니다. |
 | **시간 간격** | `interval [fields]` | 내부 인코딩 | 월(months), 일(days), 마이크로초(microseconds)로 구성된 정밀 간격을 지원합니다. |
 | **고유 식별자** | `uuid` | 16바이트 `BLOB` | 표준 36자 하이픈 형식 텍스트와 16바이트 BLOB 간 자동 변환됩니다. `gen_random_uuid()` (v4) 및 `uuidv7()`을 지원합니다. |
 | **JSON** | `json`<br>`jsonb` | 정규화 텍스트 / `jsonb` 바이너리 | `json`은 텍스트 보존형, `jsonb`는 공백 제거 및 키 정렬이 적용된 바이너리/정규화 표현입니다. |
@@ -33,7 +33,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 
 - **`CREATE TABLE`**
   - 열 제약: `PRIMARY KEY`, `UNIQUE`, `NOT NULL`, `CHECK (expr)`, `DEFAULT expr`
-    - 정수 하나의 `PRIMARY KEY`는 SQLite의 `INTEGER PRIMARY KEY`(rowid)입니다. 그 열을 빼고 넣으면 `DEFAULT`가 있으면 그 값(`id int PRIMARY KEY DEFAULT 99`, 겹치면 `23505`), 없으면 새 rowid입니다(SQLite는 `DEFAULT`를 보지 않고 새 rowid).
+    - 정수 하나의 `PRIMARY KEY`는 SQLite의 `INTEGER PRIMARY KEY`(rowid)입니다. 그 열을 빼고 넣으면 `DEFAULT`가 있으면 그 값(`id int PRIMARY KEY DEFAULT 99`, 겹치면 `23505`), 없으면 새 rowid입니다(SQLite는 `DEFAULT`를 보지 않고 새 rowid). `NULL`을 직접 넣어도 새 rowid입니다(PostgreSQL은 `23502`).
   - 외래 키: `REFERENCES tbl(col) [ON DELETE {CASCADE | SET NULL | RESTRICT}]`
   - 정체성 열: `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`
   - 생성 열: `GENERATED ALWAYS AS (expr) STORED`
@@ -115,7 +115,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 - **`FETCH [direction] [FROM | IN] name`**, **`MOVE [direction] [FROM | IN] name`**: `NEXT`, `PRIOR`, `FIRST`, `LAST`, `ABSOLUTE n`, `RELATIVE n`, `n`, `ALL`, `FORWARD [n | ALL]`, `BACKWARD [n | ALL]`. 첫 행 앞, 행 위, 마지막 행 뒤의 위치와 행 수는 PostgreSQL의 `DoPortalRunFetch()`·`PortalRunSelect()`를 그대로 따릅니다(`FETCH 0`, `MOVE BACKWARD ALL`, 음수 개수 ...). `FETCH`는 준비해 두고 여러 번 실행해도 실행할 때마다 커서를 움직입니다. `MOVE`는 행을 내지 않고, 지나간 행 수가 문장의 `changes()`입니다(와이어 서버의 `MOVE n`).
   - 없는 커서는 `34000: cursor "x" does not exist`, `NO SCROLL` 커서를 뒤로 움직이면 `55000: cursor can only scan forward`(HINT도 같음).
   - `SCROLL`도 `NO SCROLL`도 없으면 PostgreSQL처럼 계획이 뒤로 갈 수 있을 때만 뒤로 갑니다. xqlite는 계획 대신 질의의 꼴로 정합니다: 집계, 윈도우, 조인, 집합 연산, `FROM` 없는 질의, 한 행의 `VALUES`, `FOR UPDATE`는 뒤로 가지 못하고, `GROUP BY`·`DISTINCT`·`IN (SELECT ...)`는 `ORDER BY`가 있을 때만 갑니다. `pg_cursors.is_scrollable`도 이것입니다.
-- **`DECLARE name BINARY CURSOR ...`**: 와이어 서버의 단순 질의로 `FETCH`하면 PostgreSQL처럼 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1). 와이어 서버가 이진 형식을 모르는 타입(`date`, `timestamp` ...)의 열은 텍스트(형식 코드 0)입니다. 확장 질의의 `FETCH`는 `Bind`의 결과 형식을 따르고, 내장 API의 결과는 그대로입니다. `pg_cursors.is_binary`가 참입니다.
+- **`DECLARE name BINARY CURSOR ...`**: 와이어 서버의 단순 질의로 `FETCH`하면 PostgreSQL처럼 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1). 와이어 서버가 이진 형식을 모르는 타입(`inet` ...)의 열은 텍스트(형식 코드 0)입니다. 확장 질의의 `FETCH`는 `Bind`의 결과 형식을 따르고, 내장 API의 결과는 그대로입니다. `pg_cursors.is_binary`가 참입니다.
 - **`CLOSE name`**, **`CLOSE ALL`**.
 - **`UPDATE ... WHERE CURRENT OF name`**, **`DELETE ... WHERE CURRENT OF name`**: 커서가 테이블 하나를 그대로 훑는 질의일 때(조인, 집계, `DISTINCT`, 집합 연산이 없고, `ORDER BY`는 `FOR UPDATE`/`FOR SHARE`와 함께일 때만: PostgreSQL의 "simply updatable scan") 커서가 선 행입니다. `DECLARE`가 행마다 `rowid`를 함께 기억합니다. 그렇지 않으면 `24000: cursor "c" is not a simply updatable scan of table "t"`, 행 위에 있지 않으면 `24000: cursor "c" is not positioned on a row`.
 - **`pg_cursors`** 뷰: `name`, `statement`, `is_holdable`, `is_binary`, `is_scrollable`, `creation_time`.

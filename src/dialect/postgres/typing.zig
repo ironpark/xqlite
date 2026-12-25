@@ -50,6 +50,7 @@ pub const rules: typing.Rules = .{
     .exact_types = repr.exact_types,
     .unknown_strings = true,
     .literal_input = true,
+    .cast_params = true,
     .overload = overload.overload,
     .unify = overload.unify,
     .order_collation = overload.orderCollation,
@@ -109,8 +110,16 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
         if (t.logical == .float4) numbers.setUnion(.initMany(&.{ .int1, .int2, .int4, .int8, .float8 }));
         return .{ .typed = .{ .types = numbers, .conv = conv }, .needed = conv };
     }
+    // A date or a time of another type (a date into a timestamp column:
+    // its midnight; a timestamptz into a date column).
+    if (moments.contains(t.logical)) {
+        const conv: typing.Conv = .{ .def = store(t, storage).? };
+        return .{ .typed = .{ .types = moments.differenceWith(.initOne(t.logical)), .conv = conv }, .needed = conv };
+    }
     return s;
 }
+
+const moments: std.EnumSet(Logical) = .initMany(&.{ .date, .time, .time_tz, .timestamp, .timestamp_tz });
 
 fn storeOf(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
     if (integer.storeColumn(t)) |s| return s;
@@ -147,6 +156,7 @@ fn store(t: Type, storage: int.COLTYPE) ?*const int.FuncDef {
         // a timestamptz is kept in UTC, '2024-02-30' is an error.
         .date => datetime.cast_date,
         .time => datetime.cast_time,
+        .time_tz => datetime.cast_timetz,
         .timestamp => datetime.cast_timestamp,
         .timestamp_tz => datetime.cast_timestamptz,
         // Read as the elements' type reads them, written canonical.
@@ -272,6 +282,7 @@ const overload = @import("overload.zig");
 fn spell(t: Type, buf: *[64]u8) []const u8 {
     if (t.logical == .array) {
         if (t.element == .unknown or t.element == .array) return "text[]";
+        if (t.vector) return if (t.oid) "oidvector" else "int2vector";
         var eb: [64]u8 = undefined;
         const z = spell(t.elementType(), &eb);
         return std.fmt.bufPrint(buf, "{s}[]", .{z}) catch "text[]";
@@ -280,6 +291,7 @@ fn spell(t: Type, buf: *[64]u8) []const u8 {
         // An operator's numeric has no typmod.
         .numeric => "numeric",
         .int1 => "smallint",
+        .int4 => if (t.oid) "oid" else "integer",
         .varchar => if (t.length) |n| std.fmt.bufPrint(buf, "character varying({d})", .{n}) catch "character varying" else "character varying",
         .char => if (t.length) |n| std.fmt.bufPrint(buf, "character({d})", .{n}) catch "character" else "character",
         else => typing.plainName(t.logical),
@@ -533,6 +545,62 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "current_setting", Ret{ .named = "text" } },
     .{ "set_config", Ret{ .named = "text" } },
     .{ "format_type", Ret{ .named = "text" } },
+    // The catalog's (catalog_funcs.zig).
+    .{ "pg_get_indexdef", Ret{ .named = "text" } },
+    .{ "pg_get_constraintdef", Ret{ .named = "text" } },
+    .{ "pg_get_viewdef", Ret{ .named = "text" } },
+    .{ "pg_get_serial_sequence", Ret{ .named = "text" } },
+    .{ "obj_description", Ret{ .named = "text" } },
+    .{ "col_description", Ret{ .named = "text" } },
+    .{ "shobj_description", Ret{ .named = "text" } },
+    .{ "pg_get_functiondef", Ret{ .named = "text" } },
+    .{ "pg_get_triggerdef", Ret{ .named = "text" } },
+    .{ "pg_get_ruledef", Ret{ .named = "text" } },
+    .{ "pg_get_partkeydef", Ret{ .named = "text" } },
+    .{ "pg_get_partition_constraintdef", Ret{ .named = "text" } },
+    .{ "pg_get_statisticsobjdef_columns", Ret{ .named = "text" } },
+    .{ "pg_get_function_result", Ret{ .named = "text" } },
+    .{ "pg_get_function_arguments", Ret{ .named = "text" } },
+    .{ "pg_get_function_identity_arguments", Ret{ .named = "text" } },
+    .{ "pg_size_pretty", Ret{ .named = "text" } },
+    .{ "pg_get_expr", Ret{ .named = "text" } },
+    .{ "quote_ident", Ret{ .named = "text" } },
+    .{ "quote_literal", Ret{ .named = "text" } },
+    .{ "quote_nullable", Ret{ .named = "text" } },
+    .{ "pg_get_userbyid", Ret{ .named = "name" } },
+    .{ "pg_encoding_to_char", Ret{ .named = "name" } },
+    .{ "pg_table_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_type_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_function_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_collation_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_opclass_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_opfamily_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_operator_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_conversion_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_statistics_obj_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_ts_config_is_visible", Ret{ .named = "boolean" } },
+    .{ "pg_relation_is_publishable", Ret{ .named = "boolean" } },
+    .{ "pg_is_in_recovery", Ret{ .named = "boolean" } },
+    .{ "has_table_privilege", Ret{ .named = "boolean" } },
+    .{ "has_schema_privilege", Ret{ .named = "boolean" } },
+    .{ "has_database_privilege", Ret{ .named = "boolean" } },
+    .{ "has_column_privilege", Ret{ .named = "boolean" } },
+    .{ "has_any_column_privilege", Ret{ .named = "boolean" } },
+    .{ "has_sequence_privilege", Ret{ .named = "boolean" } },
+    .{ "has_function_privilege", Ret{ .named = "boolean" } },
+    .{ "has_type_privilege", Ret{ .named = "boolean" } },
+    .{ "has_tablespace_privilege", Ret{ .named = "boolean" } },
+    .{ "has_language_privilege", Ret{ .named = "boolean" } },
+    .{ "has_foreign_data_wrapper_privilege", Ret{ .named = "boolean" } },
+    .{ "has_server_privilege", Ret{ .named = "boolean" } },
+    .{ "pg_has_role", Ret{ .named = "boolean" } },
+    .{ "pg_backend_pid", Ret{ .named = "integer" } },
+    .{ "pg_char_to_encoding", Ret{ .named = "integer" } },
+    .{ "pg_table_size", Ret{ .named = "bigint" } },
+    .{ "pg_relation_size", Ret{ .named = "bigint" } },
+    .{ "pg_total_relation_size", Ret{ .named = "bigint" } },
+    .{ "pg_indexes_size", Ret{ .named = "bigint" } },
+    .{ "pg_database_size", Ret{ .named = "bigint" } },
     .{ "gen_random_uuid", Ret{ .named = "uuid" } },
     // uuid (uuid.zig).
     .{ "uuidv4", Ret{ .named = "uuid" } },
@@ -577,6 +645,7 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "isfinite", Ret{ .named = "boolean" } },
     .{ "xq_pg_date", Ret{ .named = "date" } },
     .{ "xq_pg_time", Ret{ .named = "time without time zone" } },
+    .{ "xq_pg_timetz", Ret{ .named = "time with time zone" } },
     .{ "xq_pg_timestamp", Ret{ .named = "timestamp without time zone" } },
     .{ "xq_pg_timestamptz", Ret{ .named = "timestamp with time zone" } },
     // JSON (jfuncs.zig).
@@ -772,7 +841,11 @@ fn arrayOf(comptime i: usize) *const fn (c: *Ctx, args: []const Operand) Oom!Typ
 fn arrayOfType(c: *Ctx, o: Operand) Oom!TypeId {
     if (o.e.op == TK.STRING) return c.named("text[]");
     const t = o.type;
-    if (t.logical == .unknown) return unknown;
+    if (t.logical == .unknown) {
+        // A type of a name of its own (name, an enum): name[].
+        const z = typing.spelling(c.p.db, o.id) orelse return unknown;
+        return c.named(try std.fmt.allocPrint(c.p.arena, "{s}[]", .{z}));
+    }
     // An array of arrays is an array of a dimension more.
     if (t.logical == .array) return o.id;
     return c.make(t.arrayOf());

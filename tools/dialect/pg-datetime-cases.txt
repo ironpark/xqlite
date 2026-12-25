@@ -1,0 +1,78 @@
+-- Differential cases of PostgreSQL's dates and times (xqt dialect-diff pg
+-- tools/dialect/pg-datetime-cases.txt), in the format of pg-cases.txt:
+-- each case starts with a "-- case:" line and runs on an empty database,
+-- in PostgreSQL (psql, unaligned, with headers) and in `xqlite sql` with
+-- `.dialect postgres`; the rows, column names and error messages (the
+-- "ERROR:" line) must be the same. The expected output is PostgreSQL 18's.
+-- What a comparison reads its literals as, and what a column stores of a
+-- value of another type. The session's time zone is UTC.
+
+-- case: a literal met by a date or a time is read as its type
+CREATE TABLE a (k int, d date, t time, z timetz, ts timestamp, tz timestamptz);
+INSERT INTO a VALUES (1, '2024-05-06', '01:02:03.0045', '01:02:03+09', '2024-05-06 07:08:00', '2024-05-06 07:08:09+00');
+SELECT tz = '2024-05-06 07:08:09+00', tz = '2024-05-06 16:08:09+09', tz = '2024-05-06T07:08:09Z', '2024-05-06 16:08:09+09' = tz, tz <> '2024-05-06 07:08:09' FROM a;
+SELECT t = '01:02:03.004500', ts = '2024-05-06 07:08', ts = '2024-05-06T07:08:00', d = '2024-5-6', z = '01:02:03+09:00' FROM a;
+SELECT d IN ('2024-5-6'), d IN ('2024-5-1', '2024-5-6'), d NOT IN ('2024-5-6', '2024-5-7'), d BETWEEN '2024-5-1' AND '2024-5-9', '2024-5-6' IN (d) FROM a;
+SELECT tz BETWEEN '2024-05-06 16:08+09' AND '2024-05-06 16:09+09', tz IS DISTINCT FROM '2024-05-06 16:08:09+09' FROM a;
+SELECT (tz, k) <= ('2024-05-06 16:08:09+09', 1), (tz, k) < ('2024-05-06 16:08:09+09', 1), (d, k) = ('2024-5-6', 1) FROM a;
+UPDATE a SET k = 2 WHERE tz = '2024-05-06 16:08:09+09';
+DELETE FROM a WHERE d >= '2024-5-7';
+SELECT k FROM a;
+
+-- case: a literal that is no date fails the statement
+CREATE TABLE a (d date, tz timestamptz, z timetz);
+SELECT * FROM a WHERE d = 'yesterdayish';
+SELECT * FROM a WHERE d = '2024-02-30';
+SELECT * FROM a WHERE tz > 'x';
+SELECT * FROM a WHERE d IN ('2024-01-01', 'x');
+SELECT 'x'::timetz;
+SELECT '25:00+09'::timetz;
+
+-- case: parameters of a prepared statement
+CREATE TABLE a (k int, tz timestamptz, d date);
+INSERT INTO a VALUES (1, '2024-05-06 07:08:09+00', '2024-05-06'), (2, '2024-05-07 00:00:00+00', '2024-05-07');
+PREPARE p AS SELECT k FROM a WHERE tz = $1;
+EXECUTE p('2024-05-06 16:08:09+09');
+PREPARE q AS SELECT k FROM a WHERE d BETWEEN $1 AND $2 ORDER BY k;
+EXECUTE q('2024-5-1', '2024-5-6');
+PREPARE r AS SELECT k FROM a WHERE (tz, k) > ($1, $2) ORDER BY k;
+EXECUTE r('2024-05-06 16:08:09+09', 1);
+
+-- case: a date met by a timestamp is its midnight
+CREATE TABLE a (d date, ts timestamp, tz timestamptz);
+INSERT INTO a VALUES ('2024-05-06', '2024-05-06', '2024-05-06');
+SELECT d = ts, ts = d, d < ts, d = tz, ts = tz, d IN (ts), d BETWEEN ts AND ts FROM a;
+SELECT count(*) FROM a x JOIN a y ON x.d = y.ts;
+
+-- case: a value of another type is stored as the column's
+CREATE TABLE s (d date, ts timestamp, tz timestamptz);
+INSERT INTO s VALUES ('2024-05-06', '2024-05-06 07:08:09.5', '2024-05-06 07:08:09+09');
+CREATE TABLE a (d date, ts timestamp, tz timestamptz, t time);
+INSERT INTO a SELECT ts, d, d, ts FROM s;
+INSERT INTO a (d, ts, tz, t) VALUES ('2024-05-06 07:08'::timestamp, '2024-05-06'::date, '2024-05-06'::date, '2024-05-06 07:08+00'::timestamptz);
+UPDATE a SET tz = d WHERE t = '07:08';
+SELECT * FROM a ORDER BY t;
+SELECT ts = '2024-05-06', tz = '2024-05-06' FROM a;
+
+-- case: time with time zone
+SELECT '01:02:03+05:30'::timetz, '01:02:03.50-08'::timetz, '1:2:3 +09:00'::timetz, '2024-05-06 07:00+01'::timestamptz::timetz, '01:02'::timetz, '24:00:00+00'::timetz;
+CREATE TABLE a (z timetz);
+INSERT INTO a VALUES ('01:02:03 +09:00'), ('10:00-03:30');
+SELECT z, z::text FROM a ORDER BY z::text;
+INSERT INTO a VALUES ('noon');
+
+-- case: views and CHECK read their literals the same
+CREATE TABLE a (d date CHECK (d > '2024-1-1'), tz timestamptz);
+INSERT INTO a VALUES ('2024-05-06', '2024-05-06 07:08:09+00');
+INSERT INTO a VALUES ('2023-12-31', NULL);
+CREATE VIEW v AS SELECT d = '2024-5-6' AS a, d IN ('2024-5-6') AS b, d IN ('2024-5-1', '2024-5-6') AS c, d BETWEEN '2024-5-1' AND '2024-5-9' AS e FROM a WHERE tz >= '2024-05-06 16:08+09';
+SELECT * FROM v;
+CREATE INDEX ai ON a (d) WHERE tz > '2024-01-01 09:00+09';
+SELECT d FROM a WHERE d = '2024-5-6' AND tz > '2024-01-01 09:00+09';
+
+-- case: the types of arrays of names and OIDs
+CREATE TABLE a (k int);
+SELECT pg_typeof(ARRAY(SELECT relname FROM pg_class)), pg_typeof(array_agg(oid)), pg_typeof(array_agg(relname)), pg_typeof(coalesce(array_agg(relname), '{}')) FROM pg_class;
+SELECT pg_typeof(indkey), pg_typeof(indclass) FROM pg_index LIMIT 1;
+SELECT pg_typeof(pg_get_indexdef(0)), pg_typeof(pg_table_is_visible(0)), pg_typeof(pg_get_userbyid(10)), pg_typeof(pg_relation_size('a'));
+SELECT pg_table_is_visible('a'::regclass), has_table_privilege('a', 'select');

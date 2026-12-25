@@ -170,12 +170,12 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 
 ### 확장 질의
 
-- `Parse`: 이름 있는 문장과 이름 없는 문장(새 `Parse`가 바꿈), 클라이언트가 준 매개변수 타입 OID(0이면 문장이 매긴 타입, 그것도 없으면 `text`). 이미 있는 이름은 `42P05`. 매개변수 OID는 값을 읽는 데만 씁니다(엔진의 매개변수 타입에는 아직 반영하지 않음, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)).
-- `Bind`: 포털(이름 없는 것은 새 `Bind`가 바꿈). 매개변수는 텍스트 형식, 또는 이진 형식의 `bool`, `int2`, `int4`, `int8`, `float4`, `float8`, `numeric`(NBASE 10000), `bytea`, `text`/`varchar`/`bpchar`/`name`/`json`, `jsonb`, `uuid`와 그 배열(`int4[]` ...: 차원, 하한, 원소마다 그 타입의 이진 형식; 그 밖은 `0A000`). 텍스트 값은 매개변수의 타입으로 읽습니다: 정수, 실수, 불리언(`t`, `yes`, `on`, `1` ...), `bytea`(`\x` 16진수나 escape 형식)는 그 값으로, 나머지(`numeric`, 날짜·시각 ...)는 텍스트 그대로 바인딩하고 문장이 읽습니다(저장 함수, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)). 읽을 수 없으면 `22P02`. 결과 형식 코드는 텍스트와, 이진 매개변수와 같은 타입의 이진 형식입니다. 이진으로 보낼 수 없는 열(날짜·시각 ...)을 이진으로 달라고 하면 `Bind`가 `0A000`으로 실패합니다.
+- `Parse`: 이름 있는 문장과 이름 없는 문장(새 `Parse`가 바꿈), 클라이언트가 준 매개변수 타입 OID(0이면 문장이 매긴 타입, 그것도 없으면 `text`). 이미 있는 이름은 `42P05`. 캐스트한 매개변수(`$1::date`)는 그 타입입니다. 클라이언트가 준 OID는 값을 읽는 데만 씁니다(엔진의 매개변수 타입에는 아직 반영하지 않음, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)).
+- `Bind`: 포털(이름 없는 것은 새 `Bind`가 바꿈). 매개변수는 텍스트 형식, 또는 이진 형식의 `bool`, `int2`, `int4`, `int8`, `float4`, `float8`, `numeric`(NBASE 10000), `bytea`, `text`/`varchar`/`bpchar`/`name`/`json`, `jsonb`, `uuid`, `oid`, `date`(2000-01-01부터의 일), `time`·`timestamp`·`timestamptz`(마이크로초), `timetz`(마이크로초와 서쪽으로 센 초), `interval`과 그 배열(`int4[]` ...: 차원, 하한, 원소마다 그 타입의 이진 형식; 그 밖은 `0A000`). 텍스트 값은 매개변수의 타입으로 읽습니다: 정수, 실수, 불리언(`t`, `yes`, `on`, `1` ...), `bytea`(`\x` 16진수나 escape 형식)는 그 값으로, 나머지(`numeric`, 날짜·시각 ...)는 텍스트 그대로 바인딩하고 문장이 읽습니다(저장 함수, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)). 읽을 수 없으면 `22P02`, 정수가 타입의 범위를 넘으면 `22003`. 결과 형식 코드는 텍스트와, 이진 매개변수와 같은 타입의 이진 형식입니다. 이진으로 보낼 수 없는 열(`inet` ...)을 이진으로 달라고 하면 `Bind`가 `0A000`으로 실패합니다.
 - `Describe`: 문장(`S`)은 `ParameterDescription`과 `RowDescription`(또는 `NoData`), 포털(`P`)은 그 형식 코드의 `RowDescription`. 프로토콜의 포털이 아닌 이름이면 그 이름의 커서(`DECLARE`)를 설명합니다: PostgreSQL에서 커서는 포털이고, psycopg 3는 서버 쪽 커서를 `DECLARE` 뒤에 이렇게 설명합니다(`FETCH FORWARD 0 FROM name`을 준비해 그 열을 보냄). 실행 전의 타입입니다([준비된 문장](#준비된-문장)): 식의 타입을 문장이 모르면 `text`입니다. FROM의 `generate_series()`, `unnest()`, `generate_subscripts()`, `_pg_expandarray()`의 열과 select 목록의 `unnest()`는 PostgreSQL처럼 인자의 타입을 따릅니다(`postgres/srftype.zig`).
 - 열이 없는 질의(`SELECT;`, `SELECT FROM t`)는 PostgreSQL처럼 필드가 없는 `RowDescription`, 값이 없는 `DataRow`를 행마다 보냅니다(`Stmt.queryOfNoColumns()`).
 - `Execute`: 행 수 제한이 있으면 그만큼 보내고 `PortalSuspended`, 다음 `Execute`가 이어 갑니다. 끝난 포털을 다시 실행하면 행 없이 `CommandComplete`. 실패한 트랜잭션의 규칙(`Session.admit()`)은 실행할 때 봅니다(`Bind`는 받음).
-- `Close`, `Flush`, `Sync`. 확장 질의 메시지가 실패하면 `ErrorResponse`를 보내고 `Sync`까지 메시지(단순 질의 포함, PostgreSQL과 같음)를 버립니다.
+- `Close`, `Flush`, `Sync`. 확장 질의 메시지가 실패하면 `ErrorResponse`를 바로 내보내고(asyncpg는 `Sync` 대신 `Flush`를 보내고 오류를 기다림) `Sync`까지 메시지(단순 질의 포함, PostgreSQL과 같음)를 버립니다.
 - 암묵적 트랜잭션: 트랜잭션 밖의 `Execute`들은 세션의 암묵적 트랜잭션에서 돌고 `Sync`에서 커밋됩니다(`Session.sync()`). 실패하면 그 앞의 실행도 롤백됩니다. 포털은 트랜잭션이 끝날 때 없어집니다: 트랜잭션 밖이면 `Sync`마다, `BEGIN` 안이면 `COMMIT`/`ROLLBACK`까지 삽니다(PostgreSQL의 holdable이 아닌 포털).
 - 같은 문장의 포털이 둘 이상 동시에 있으면 두 번째부터는 문장을 다시 준비합니다. 문장을 닫아도 그 포털은 계속 실행할 수 있습니다.
 
@@ -186,7 +186,7 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 - 배열의 값은 PostgreSQL의 텍스트(`{1,2}`, `{t,NULL}`, `[0:1]={1,2}`)이고 텍스트 형식은 그대로, 이진 형식은 그 텍스트를 읽어 원소마다 원소 타입의 이진 형식으로 씁니다. 이진으로 받은 배열 매개변수는 같은 텍스트가 되어 바인딩됩니다.
 - 이진 형식의 값은 열의 타입으로 바꿉니다(SQLite는 어느 열에나 어느 값이든 저장하므로). 바꿀 수 없으면(정수 열의 `'abc'`) 그 `Execute`가 `22P03`으로 실패합니다.
 - `pg_catalog.format_type(oid, typmod)`는 PostgreSQL 방언의 함수입니다(이 OID들의 이름). psql의 `\gdesc`가 씁니다.
-- 방언의 시스템 카탈로그(`pg_type`, `pg_attribute.atttypid` ...)도 같은 OID를 씁니다(둘 다 `src/sql/pg_types.zig`의 `ofType()`·`typeMod()`이고, 배열 타입이 카탈로그의 `pg_type.typarray`와 같은지 테스트가 봄). 카탈로그의 `oid` 열은 `int4`(23)로 알립니다(PostgreSQL은 `oid` 26; 값은 2^31 아래라 텍스트·이진 형식이 같음). [PostgreSQL 호환](postgres/features.md#42-시스템-카탈로그-및-뷰).
+- 방언의 시스템 카탈로그(`pg_type`, `pg_attribute.atttypid` ...)도 같은 OID를 씁니다(둘 다 `src/sql/pg_types.zig`의 `ofType()`·`typeMod()`이고, 배열 타입이 카탈로그의 `pg_type.typarray`와 같은지 테스트가 봄). 카탈로그의 `oid` 열은 `oid` 26, `int2vector`·`oidvector` 열은 22·30입니다. [PostgreSQL 호환](postgres/features.md#42-시스템-카탈로그-및-뷰).
 - 세션은 `generate_series()`(셸과 같은 `ext/series.zig`)를 등록합니다. psql의 `\d`가 씁니다.
 
 ### PostgreSQL과 다른 점
@@ -376,7 +376,7 @@ podman run --rm mariadb:11 mariadb-admin -h host.containers.internal -P 33061 -u
 
 ## 다음 단계
 
-1. **pgwire 다듬기**: 드라이버(pgjdbc, psycopg, pgx, node-postgres)로 검증, `numeric`·날짜·시각의 이진 형식, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`(방언의 파싱부터).
+1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`(방언의 파싱부터).
 2. **문장의 종류를 엔진이 기록**: `Parse`에 동사와 객체 종류를 두고 빌더 진입점이 기본값을, 방언 프론트엔드가 다르게 낮추는 문장(`SET`, `SHOW`, `TRUNCATE`, `MERGE` ...)을 덮어써 `Stmt.command()`로 내보냅니다. 명령 태그가 첫 소비자입니다.
 3. **방언의 타입 서술자**: 선언 타입 텍스트를 프로토콜 중립 타입으로 바꾸는 방언 훅. 각 방언의 타입 enum 위의 망라적 switch라서 `types.zig`의 이름 표가 필요 없어지고, `UNSIGNED`, `enum`, `year`, `xml`, 배열 같은 것도 다룹니다.
 4. TDS.

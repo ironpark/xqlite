@@ -36,7 +36,8 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 - **PL/pgSQL**: `CREATE FUNCTION ... AS $$ ... $$ LANGUAGE plpgsql` 형태의 절차형 함수 및 트리거 작성은 지원하지 않습니다. `DO $$ ... $$` 익명 블록도 구문 오류입니다.
 - **트리거 (Triggers)**: `CREATE TRIGGER`는 지원하지 않습니다(PostgreSQL 형식도 SQLite 형식도 `CREATE TRIGGER is not supported`). 그래서 `INSTEAD OF` 트리거로 쓰는 뷰도 없습니다.
 - **갱신할 수 있는 뷰**: 뷰에 대한 `INSERT`·`UPDATE`·`DELETE`는 지원하지 않습니다(`cannot modify v because it is a view`). `MERGE`는 자동으로 갱신할 수 있는 뷰에 씁니다([지원 기능](features.md#22-dml-데이터-조작어)). `WITH [LOCAL | CASCADED] CHECK OPTION`도 지원하지 않습니다.
-- **`DECLARE BINARY`의 일부 타입**: 이진 커서의 `FETCH`는 와이어 서버가 이진 형식을 아는 타입만 이진으로 보내고, 나머지(`date`, `timestamp` ...)는 텍스트로 보냅니다(PostgreSQL은 모든 열이 이진).
+- **`DECLARE BINARY`의 일부 타입**: 이진 커서의 `FETCH`는 와이어 서버가 이진 형식을 아는 타입만 이진으로 보내고, 나머지(`inet` ...)는 텍스트로 보냅니다(PostgreSQL은 모든 열이 이진).
+
 
 ### 2.2 고급 스키마 및 관리 기능
 - **파티셔닝 (Table Partitioning)**: `PARTITION BY RANGE / LIST / HASH` 구문은 지원되지 않습니다.

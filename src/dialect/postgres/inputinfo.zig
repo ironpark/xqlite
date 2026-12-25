@@ -117,8 +117,7 @@ fn resolve(ctx: *Context, a: Allocator, type_text: []const u8) ?Check {
     const eql = std.mem.eql;
     const db = api.contextDbHandle(ctx);
     return switch (plan) {
-        // timetz is SQLite's time(), which reads anything.
-        .func => |name| if (eql(u8, name, "time")) .any else if (callback.findFunction(db, name, 1, vi.ENC.UTF8, false)) |def| .{ .call = def } else .any,
+        .func => |name| if (callback.findFunction(db, name, 1, vi.ENC.UTF8, false)) |def| .{ .call = def } else .any,
         .numeric => |pm| .{ .numeric = pm },
         .interval => |typmod| if (callback.findFunction(db, "xq_pg_iv_in", 2, vi.ENC.UTF8, false)) |def| .{ .interval = .{ .def = def, .typmod = typmod } } else .any,
         .truncate => |n| .{ .truncate = .{ .n = n, .name = if (eql(u8, ty.name, "character")) "character" else "character varying" } },

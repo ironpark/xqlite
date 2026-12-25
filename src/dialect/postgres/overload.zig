@@ -83,6 +83,7 @@ const logical = operand.logical;
 const nameOf = operand.nameOf;
 const isCall = operand.isCall;
 const calls = operand.calls;
+const dtcompare = @import("dtcompare.zig");
 const args = operand.args;
 const int32 = operand.int32;
 const typeOfExpr = operand.typeOfExpr;
@@ -99,10 +100,10 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
         TK.PLUS, TK.STAR, TK.SLASH, TK.REM, TK.UMINUS, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => arith(c, e),
         TK.EQ, TK.NE, TK.LT, TK.LE, TK.GT, TK.GE, TK.IS, TK.ISNOT => compare(c, e),
         TK.FUNCTION, TK.AGG_FUNCTION => call(c, e),
-        TK.IN => try boolList(c, e) or try repr.list(c, e),
+        TK.IN => try boolList(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
         TK.BETWEEN => {
             const b = try boolBetween(c, e);
-            return try repr.list(c, e) or b;
+            return try dtcompare.list(c, e) or try repr.list(c, e) or b;
         },
         TK.CAST => try textCast(c, e) or try repr.cast(c, e),
         TK.CASE => {
@@ -330,6 +331,7 @@ fn compare(c: *Ctx, e: *Expr) Error!bool {
     if (logical(c, l) == .boolean and try boolLiteral(c, r)) return true;
     if (logical(c, r) == .boolean and try boolLiteral(c, l)) return true;
     if (try uuid.uuidCompare(c, e)) return true;
+    if (try dtcompare.compare(c, e)) return true;
     // A number against a string literal: the literal read as the number's
     // type (int4in(), float8in()), not compared as text (`10 > '7'`).
     // A choice by type, as an exact numeric is (Parse.xq_exact_numeric):

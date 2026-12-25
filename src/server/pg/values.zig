@@ -55,7 +55,7 @@ const floatText = xqlite.display.floatText;
 pub fn binaryOut(o: Oid) bool {
     if (elementOf(o)) |e| return binaryOut(e);
     return switch (o) {
-        oid.bool, oid.int2, oid.int4, oid.int8, oid.float4, oid.float8, oid.bytea, oid.uuid, oid.jsonb, oid.interval, oid.numeric => true,
+        oid.bool, oid.int2, oid.int4, oid.int8, oid.oid, oid.float4, oid.float8, oid.bytea, oid.uuid, oid.jsonb, oid.interval, oid.numeric, oid.date, oid.time, oid.timetz, oid.timestamp, oid.timestamptz => true,
         else => textual(o),
     };
 }
@@ -92,6 +92,7 @@ pub fn writeBinary(o: *Out, o_id: Oid, t: Type, v: Value) !void {
         },
         oid.int2 => try writeInt(o, i16, v),
         oid.int4 => try writeInt(o, i32, v),
+        oid.oid => try writeInt(o, u32, v),
         oid.int8 => try writeInt(o, i64, v),
         oid.float4, oid.float8 => {
             const f: f64 = switch (v) {
@@ -141,6 +142,11 @@ const forms = [_]Form{
     .{ .oid = oid.uuid, .send = uuid_form.send, .recv = uuid_form.recv },
     .{ .oid = oid.interval, .send = interval_form.send, .recv = interval_form.recv },
     .{ .oid = oid.jsonb, .send = jsonb_form.send, .recv = jsonb_form.recv },
+    .{ .oid = oid.date, .send = Moment(.date).send, .recv = Moment(.date).recv },
+    .{ .oid = oid.time, .send = Moment(.time).send, .recv = Moment(.time).recv },
+    .{ .oid = oid.timetz, .send = Moment(.time_tz).send, .recv = Moment(.time_tz).recv },
+    .{ .oid = oid.timestamp, .send = Moment(.timestamp).send, .recv = Moment(.timestamp).recv },
+    .{ .oid = oid.timestamptz, .send = Moment(.timestamp_tz).send, .recv = Moment(.timestamp_tz).recv },
 };
 
 fn formOf(o: Oid) ?*const Form {
@@ -199,6 +205,83 @@ const interval_form = struct {
         return .{ .text = try a.dupe(u8, z) };
     }
 };
+
+/// Dates and times, which every dialect stores as text: PostgreSQL's
+/// date_send() (int32 days from 2000-01-01), time_send() (int64
+/// microseconds), timetz_send() (and int32 seconds west of UTC) and
+/// timestamp[tz]_send() (int64 microseconds from 2000-01-01, in UTC); the
+/// ends of the range are the infinities.
+fn Moment(comptime kind: types.Logical) type {
+    const dt = repr.datetime;
+    // 2000-01-01 from 1970-01-01.
+    const epoch_days = 10957;
+    const epoch_us = epoch_days * dt.usecs_per_day;
+    const Int = if (kind == .date) i32 else i64;
+    const max = std.math.maxInt(Int);
+    const min = std.math.minInt(Int);
+    const infinite = kind == .date or kind == .timestamp or kind == .timestamp_tz;
+    const size = @as(usize, @sizeOf(Int)) + if (kind == .time_tz) 4 else 0;
+    return struct {
+        fn send(o: *Out, t: Type, v: Value) error{ OutOfMemory, Unencodable }!void {
+            _ = t;
+            const z = std.mem.trim(u8, switch (v) {
+                .text => |z| z,
+                else => return error.Unencodable,
+            }, " ");
+            var west: i32 = 0;
+            const n: Int = if (infinite and std.ascii.eqlIgnoreCase(z, "infinity"))
+                max
+            else if (infinite and std.ascii.eqlIgnoreCase(z, "-infinity"))
+                min
+            else
+                valueOf(z, &west) catch return error.Unencodable;
+            try o.int(i32, size);
+            try o.int(Int, n);
+            if (kind == .time_tz) try o.int(i32, west);
+        }
+
+        fn valueOf(z: []const u8, west: *i32) !Int {
+            switch (kind) {
+                .date => return std.math.cast(i32, try dt.parseDate(z) - epoch_days) orelse error.DateRange,
+                .time => return dt.parseTime(z),
+                .time_tz => {
+                    const us, const east = try dt.parseTimeTz(z);
+                    west.* = @intCast(-east);
+                    return us;
+                },
+                else => return std.math.sub(i64, try dt.parseTimestamp(z, kind == .timestamp_tz), epoch_us),
+            }
+        }
+
+        /// The text, which the statement reads as its input.
+        fn recv(a: std.mem.Allocator, b: []const u8) DecodeError!Value {
+            if (b.len != size) return error.InvalidBinary;
+            const n = std.mem.readInt(Int, b[0..@sizeOf(Int)], .big);
+            if (infinite and n == max) return .{ .text = "infinity" };
+            if (infinite and n == min) return .{ .text = "-infinity" };
+            var buf: dt.Buf = undefined;
+            switch (kind) {
+                .date => {
+                    const days = dt.checkDate(@as(i64, n) + epoch_days) catch return error.InvalidBinary;
+                    return .{ .text = try a.dupe(u8, dt.formatDate(days, &buf)) };
+                },
+                .time, .time_tz => {
+                    if (n < 0 or n > dt.usecs_per_day) return error.InvalidBinary;
+                    if (kind == .time) return .{ .text = try a.dupe(u8, if (n == dt.usecs_per_day) "24:00:00" else dt.formatTime(n, &buf)) };
+                    const west = std.mem.readInt(i32, b[@sizeOf(Int)..][0..4], .big);
+                    // PostgreSQL's TZDISP_LIMIT.
+                    if (west <= -16 * 3600 or west >= 16 * 3600) return error.InvalidBinary;
+                    return .{ .text = try a.dupe(u8, dt.formatTimeTz(n, -@as(i64, west), &buf)) };
+                },
+                else => {
+                    const us = std.math.add(i64, n, epoch_us) catch return error.InvalidBinary;
+                    const z = dt.formatTimestamp(dt.checkTimestamp(us) catch return error.InvalidBinary, &buf);
+                    return .{ .text = if (kind == .timestamp_tz) try std.fmt.allocPrint(a, "{s}+00", .{z}) else try a.dupe(u8, z) };
+                },
+            }
+        }
+    };
+}
 
 const jsonb_form = struct {
     /// Version 1 and the text; of JSONB, its JSON text.
@@ -265,7 +348,7 @@ fn writeInt(o: *Out, comptime T: type, v: Value) !void {
 
 // =============================================================== parameters
 
-pub const DecodeError = error{ InvalidText, InvalidBinary, UnsupportedBinary, OutOfMemory };
+pub const DecodeError = error{ InvalidText, OutOfRange, InvalidBinary, UnsupportedBinary, OutOfMemory };
 
 /// The value of a parameter sent as text, of type `t` (the client's OID,
 /// else the statement's): an integer, a double, a boolean (0/1), a blob
@@ -275,7 +358,18 @@ pub const DecodeError = error{ InvalidText, InvalidBinary, UnsupportedBinary, Ou
 pub fn decodeText(a: std.mem.Allocator, t: ?Type, z: []const u8) DecodeError!Value {
     const l = if (t) |x| x.logical else return .{ .text = z };
     switch (l) {
-        .int1, .int2, .int4, .int8 => return .{ .integer = std.fmt.parseInt(i64, std.mem.trim(u8, z, " \t\r\n"), 10) catch return error.InvalidText },
+        .int1, .int2, .int4, .int8 => {
+            const n = std.fmt.parseInt(i64, std.mem.trim(u8, z, " \t\r\n"), 10) catch |err| return switch (err) {
+                error.Overflow => error.OutOfRange,
+                error.InvalidCharacter => error.InvalidText,
+            };
+            const fits = switch (l) {
+                .int2 => std.math.cast(i16, n) != null,
+                .int4 => if (t.?.oid) std.math.cast(u32, n) != null else std.math.cast(i32, n) != null,
+                else => true,
+            };
+            return if (fits) .{ .integer = n } else error.OutOfRange;
+        },
         .float4, .float8 => return .{ .float = parseFloat(z) orelse return error.InvalidText },
         .boolean => return .{ .integer = @intFromBool(parseBool(z) orelse return error.InvalidText) },
         .bytes => return .{ .blob = try decodeBytea(a, z) },
@@ -289,7 +383,8 @@ pub fn decodeBinary(a: std.mem.Allocator, o: Oid, b: []const u8) DecodeError!Val
     switch (o) {
         oid.bool => return if (b.len == 1) .{ .integer = @intFromBool(b[0] != 0) } else error.InvalidBinary,
         oid.int2 => return if (b.len == 2) .{ .integer = std.mem.readInt(i16, b[0..2], .big) } else error.InvalidBinary,
-        oid.int4, oid.oid => return if (b.len == 4) .{ .integer = std.mem.readInt(i32, b[0..4], .big) } else error.InvalidBinary,
+        oid.int4 => return if (b.len == 4) .{ .integer = std.mem.readInt(i32, b[0..4], .big) } else error.InvalidBinary,
+        oid.oid => return if (b.len == 4) .{ .integer = std.mem.readInt(u32, b[0..4], .big) } else error.InvalidBinary,
         oid.int8 => return if (b.len == 8) .{ .integer = std.mem.readInt(i64, b[0..8], .big) } else error.InvalidBinary,
         oid.float4 => return if (b.len == 4) .{ .float = @as(f32, @bitCast(std.mem.readInt(u32, b[0..4], .big))) } else error.InvalidBinary,
         oid.float8 => return if (b.len == 8) .{ .float = @bitCast(std.mem.readInt(u64, b[0..8], .big)) } else error.InvalidBinary,

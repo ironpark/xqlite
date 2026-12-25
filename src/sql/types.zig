@@ -74,18 +74,23 @@ pub const Type = struct {
     /// The type of the elements of an `array` (`.unknown` for another
     /// type, or for an array of elements of no known type).
     element: Logical = .unknown,
+    /// An `int4` (or an array's elements) that is PostgreSQL's oid.
+    oid: bool = false,
+    /// An `array` that is PostgreSQL's int2vector or oidvector, shown as
+    /// its elements with a space between (`1 2`).
+    vector: bool = false,
 
     /// The type of the elements of an array (its parameters are the
     /// array's); the type itself if it is no array.
     pub fn elementType(t: Type) Type {
         if (t.logical != .array) return t;
-        return .{ .logical = t.element, .length = t.length, .precision = t.precision, .scale = t.scale };
+        return .{ .logical = t.element, .length = t.length, .precision = t.precision, .scale = t.scale, .oid = t.oid };
     }
 
     /// The array of elements of type `t`.
     pub fn arrayOf(t: Type) Type {
         if (t.logical == .array) return t;
-        return .{ .logical = .array, .element = t.logical, .length = t.length, .precision = t.precision, .scale = t.scale };
+        return .{ .logical = .array, .element = t.logical, .length = t.length, .precision = t.precision, .scale = t.scale, .oid = t.oid };
     }
 };
 
@@ -95,14 +100,15 @@ pub const Type = struct {
 pub fn parse(dialect: Dialect, name: []const u8) Type {
     if (arrayBase(dialect, name)) |base| {
         // PostgreSQL's int2vector and oidvector are arrays of int2, oid.
-        if (std.ascii.eqlIgnoreCase(base, "int2vector")) return .{ .logical = .array, .element = .int2 };
-        if (std.ascii.eqlIgnoreCase(base, "oidvector")) return .{ .logical = .array, .element = .int4 };
+        if (std.ascii.eqlIgnoreCase(base, "int2vector")) return .{ .logical = .array, .element = .int2, .vector = true };
+        if (std.ascii.eqlIgnoreCase(base, "oidvector")) return .{ .logical = .array, .element = .int4, .oid = true, .vector = true };
         return parse(dialect, base).arrayOf();
     }
     var buf: [64]u8 = undefined;
     const base, const a0, const a1 = split(name, &buf);
     const l = lookup(dialect, base);
-    var t: Type = .{ .logical = l };
+    // An OID is 4 bytes, as an int4 (the catalogs' are below 2^31).
+    var t: Type = .{ .logical = l, .oid = dialect == .postgres and std.mem.eql(u8, base, "oid") };
     switch (l) {
         .varchar, .char, .bytes => t.length = if (a0) |n| std.math.cast(u32, n) else null,
         .numeric => {
@@ -285,8 +291,6 @@ fn lookup(dialect: Dialect, base: []const u8) Logical {
         },
         .postgres => {
             if (std.mem.eql(u8, base, "float")) return .float8;
-            // An OID is 4 bytes, as int4 on the wire (the catalogs' are
-            // below 2^31).
             if (std.mem.eql(u8, base, "oid")) return .int4;
         },
     }
@@ -323,7 +327,10 @@ test "parse: the declared types of each dialect" {
     try T.expect(.postgres, "integer ARRAY", .{ .logical = .array, .element = .int4 });
     try T.expect(.postgres, "character varying(20)[]", .{ .logical = .array, .element = .varchar, .length = 20 });
     try T.expect(.postgres, "numeric(10,2)[]", .{ .logical = .array, .element = .numeric, .precision = 10, .scale = 2 });
-    try T.expect(.postgres, "int2vector", .{ .logical = .array, .element = .int2 });
+    try T.expect(.postgres, "int2vector", .{ .logical = .array, .element = .int2, .vector = true });
+    try T.expect(.postgres, "oid", .{ .logical = .int4, .oid = true });
+    try T.expect(.postgres, "oid[]", .{ .logical = .array, .element = .int4, .oid = true });
+    try T.expect(.postgres, "oidvector", .{ .logical = .array, .element = .int4, .oid = true, .vector = true });
     try T.expect(.postgres, "name[]", .{ .logical = .array });
     try T.expect(.sqlite, "integer[]", .{ .logical = .int8 });
 }

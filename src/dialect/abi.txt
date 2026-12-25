@@ -75,6 +75,7 @@ xq_pg_dt_precision 2 engine deterministic
 xq_pg_interval 1 engine deterministic
 xq_pg_date 1 engine deterministic
 xq_pg_time 1 engine deterministic
+xq_pg_timetz 1 engine deterministic
 xq_pg_timestamp 1 engine deterministic
 xq_pg_timestamptz 1 engine deterministic
 xq_pg_date_pli 2 engine deterministic

@@ -578,7 +578,7 @@ const ExtendedSink = struct {
 
     pub fn failed(s: *ExtendedSink, f: Session.Failure) !void {
         try s.b.failure(f);
-        s.b.skipping = true;
+        try s.b.skipToSync();
     }
 
     pub fn notice(s: *ExtendedSink, n: Session.Notice) !void {
@@ -586,12 +586,20 @@ const ExtendedSink = struct {
     }
 };
 
+/// After an error in an extended query: the messages up to Sync are
+/// skipped, a Flush among them, so the error is sent now (asyncpg waits
+/// for it before it sends its Sync).
+fn skipToSync(b: *Backend) !void {
+    b.skipping = true;
+    try b.flush();
+}
+
 /// An error of an extended query message of the server's own: reported,
 /// and the rest skipped to Sync.
 fn extendedError(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytype) !void {
     const msg = try std.fmt.allocPrint(b.scratch.allocator(), fmt, args);
     try b.errorResponse("ERROR", code, msg, null);
-    b.skipping = true;
+    try b.skipToSync();
     // As a failed statement: the implicit transaction rolls back, an open
     // one fails.
     b.session.markFailed();
@@ -664,6 +672,7 @@ fn bind(b: *Backend, body: *Body) !void {
             values.decodeText(a, if (st.client_oids[i] != 0) pg_types.typeOf(st.client_oids[i]) else prepared.parameterType(i + 1), z)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.InvalidText => return b.extendedError("22P02", "invalid input syntax for type {s}: \"{s}\"", .{ typeName(st.oids[i]), z }),
+            error.OutOfRange => return b.extendedError("22003", "value \"{s}\" is out of range for type {s}", .{ z, typeName(st.oids[i]) }),
             error.InvalidBinary => return b.extendedError("22P03", "incorrect binary data format in bind parameter {d}", .{i + 1}),
             error.UnsupportedBinary => return b.extendedError("0A000", "the binary format is not supported for parameter {d} of type {s}", .{ i + 1, typeName(st.oids[i]) }),
         } else .null;
@@ -969,38 +978,36 @@ fn fatal(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytyp
     try b.flush();
 }
 
-/// The name of a type OID, for messages.
+/// The name of a type OID, for messages (format_type()'s).
 fn typeName(o: Oid) []const u8 {
-    if (pg_types.elementOf(o)) |e| return switch (e) {
-        pg_types.oid.bool => "boolean[]",
-        pg_types.oid.int2 => "smallint[]",
-        pg_types.oid.int4 => "integer[]",
-        pg_types.oid.int8 => "bigint[]",
-        pg_types.oid.float8 => "double precision[]",
-        pg_types.oid.numeric => "numeric[]",
-        pg_types.oid.varchar => "character varying[]",
-        pg_types.oid.name => "name[]",
-        else => "text[]",
-    };
-    return switch (o) {
-        pg_types.oid.bool => "boolean",
-        pg_types.oid.int2 => "smallint",
-        pg_types.oid.int4 => "integer",
-        pg_types.oid.int8 => "bigint",
-        pg_types.oid.float4 => "real",
-        pg_types.oid.float8 => "double precision",
-        pg_types.oid.numeric => "numeric",
-        pg_types.oid.bytea => "bytea",
-        pg_types.oid.date => "date",
-        pg_types.oid.time => "time without time zone",
-        pg_types.oid.timestamp => "timestamp without time zone",
-        pg_types.oid.timestamptz => "timestamp with time zone",
-        pg_types.oid.interval => "interval",
-        pg_types.oid.uuid => "uuid",
-        pg_types.oid.json => "json",
-        pg_types.oid.jsonb => "jsonb",
-        pg_types.oid.varchar => "character varying",
-        pg_types.oid.bpchar => "character",
-        else => "text",
-    };
+    if (pg_types.elementOf(o)) |e| {
+        inline for (type_names) |t| if (t[0] == e) return t[1] ++ "[]";
+        return "text[]";
+    }
+    inline for (type_names) |t| if (t[0] == o) return t[1];
+    return "text";
 }
+
+const type_names = .{
+    .{ pg_types.oid.bool, "boolean" },
+    .{ pg_types.oid.int2, "smallint" },
+    .{ pg_types.oid.int4, "integer" },
+    .{ pg_types.oid.int8, "bigint" },
+    .{ pg_types.oid.oid, "oid" },
+    .{ pg_types.oid.name, "name" },
+    .{ pg_types.oid.float4, "real" },
+    .{ pg_types.oid.float8, "double precision" },
+    .{ pg_types.oid.numeric, "numeric" },
+    .{ pg_types.oid.bytea, "bytea" },
+    .{ pg_types.oid.date, "date" },
+    .{ pg_types.oid.time, "time without time zone" },
+    .{ pg_types.oid.timetz, "time with time zone" },
+    .{ pg_types.oid.timestamp, "timestamp without time zone" },
+    .{ pg_types.oid.timestamptz, "timestamp with time zone" },
+    .{ pg_types.oid.interval, "interval" },
+    .{ pg_types.oid.uuid, "uuid" },
+    .{ pg_types.oid.json, "json" },
+    .{ pg_types.oid.jsonb, "jsonb" },
+    .{ pg_types.oid.varchar, "character varying" },
+    .{ pg_types.oid.bpchar, "character" },
+};

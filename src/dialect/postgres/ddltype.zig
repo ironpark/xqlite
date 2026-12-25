@@ -265,12 +265,13 @@ const Back = struct {
     }
 
     /// Operand `t`, which the core wrapped in an interval's key, bound or
-    /// text (`w`: xq_pg_iv_key(its Expr)): wrapped the same; whether it
+    /// text (`w`: xq_pg_iv_key(its Expr)), or read as the date or time it
+    /// is compared with (dtcompare.zig): wrapped the same; whether it
     /// was.
     fn wrapped(b: *Back, t: **Expr, w_: ?*IrExpr) Error!bool {
         const w = w_ orelse return false;
         if (!isCall(w)) return false;
-        const names = [_][]const u8{ "xq_pg_iv_key", "xq_pg_iv_high", "xq_pg_iv_text", "xq_pg_iv_out" };
+        const names = [_][]const u8{ "xq_pg_iv_key", "xq_pg_iv_high", "xq_pg_iv_text", "xq_pg_iv_out", "xq_pg_date", "xq_pg_time", "xq_pg_timetz", "xq_pg_timestamp", "xq_pg_timestamptz" };
         const name = for (names) |n| {
             if (std.ascii.eqlIgnoreCase(w.token(), n)) break n;
         } else return false;

@@ -739,6 +739,103 @@ test "pg: uuid on the wire" {
     try c.terminate();
 }
 
+test "pg: dates and times on the wire" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "gina", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE t (d date, h time, z timetz, ts timestamp, tz timestamptz, a date[])");
+    // Days and microseconds from 2000-01-01; a timetz's seconds west.
+    try c.parse("", "INSERT INTO t VALUES ($1, $2, $3, $4, $5, $6)", &.{});
+    try c.describe('S', "");
+    try c.bind("", "", &.{
+        .{ .binary = "\xff\xff\xff\xff" },
+        .{ .binary = "\x00\x00\x00\x00\x00\x0f\x42\x40" },
+        .{ .binary = "\x00\x00\x00\x00\x00\x0f\x42\x40\xff\xff\x81\x70" },
+        .{ .binary = "\x00\x00\x00\x00\x00\x00\x00\x01" },
+        .{ .binary = "\xff\xff\xff\xff\xff\xff\xff\xff" },
+        .{ .binary = "\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x04\x3a\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x04\x00\x00\x00\x01" },
+    }, &.{});
+    try c.execute("", 0);
+    // The same values back, and found by a parameter of the type.
+    try c.parse("", "SELECT * FROM t WHERE tz = $1 AND ts = $2", &.{});
+    try c.bind("", "", &.{ .{ .binary = "\xff\xff\xff\xff\xff\xff\xff\xff" }, .{ .text = "2000-01-01T00:00:00.000001" } }, &.{1});
+    try c.execute("", 0);
+    try testing.expectEqualStrings(
+        \\1
+        \\t 1082 1083 1266 1114 1184 1182
+        \\n
+        \\2
+        \\C INSERT 0 1
+        \\1
+        \\2
+        \\D 0xffffffff 0x00000000000f4240 0x00000000000f4240ffff8170 0x0000000000000001 0xffffffffffffffff 0x00000001000000000000043a00000001000000010000000400000001
+        \\C SELECT 1
+        \\Z I
+        \\
+    , try c.sync());
+    try testing.expectEqualStrings(
+        \\T d:1082 h:1083 z:1266 ts:1114 tz:1184 a:1182
+        \\D 1999-12-31 00:00:01 00:00:01+09 2000-01-01 00:00:00.000001 1999-12-31 23:59:59.999999+00 {2000-01-02}
+        \\C SELECT 1
+        \\Z I
+        \\
+    , try c.query("SELECT * FROM t"));
+    // A date out of range, a value of another size.
+    for ([_][]const u8{ "\x7f\xff\xff\xfe", "\x00" }) |z| {
+        try c.parse("", "SELECT $1::date", &.{});
+        try c.bind("", "", &.{.{ .binary = z }}, &.{});
+        const out = try c.sync();
+        try testing.expect(std.mem.indexOf(u8, out, "22P03") != null);
+    }
+    try c.terminate();
+}
+
+test "pg: an error of an extended query is sent before Sync" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "gina", ""));
+    defer c.close();
+    try c.parse("", "SELECT nope", &.{});
+    c.msg.clearRetainingCapacity();
+    try c.send('H');
+    try testing.expectEqual(@as(u8, 'E'), try c.recv());
+    try testing.expectEqualStrings("Z I\n", try c.sync());
+    // Types by their names in pg_type.
+    try testing.expectEqualStrings("T a:23 b:1007 c:1043(6)\nD 5 {1} ab\nC SELECT 1\nZ I\n", try c.query("SELECT 5::\"pg_catalog\".\"int4\" AS a, '{1}'::_int4 AS b, 'abcd'::\"varchar\"(2) AS c"));
+    try c.terminate();
+}
+
+test "pg: a parameter that is cast is of the type of the cast" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "hugo", ""));
+    defer c.close();
+    // Also of the driver's introspection: oid and its array, a vector.
+    try c.parse("", "SELECT $1::int, $2::oid[], $3::numeric(5,2), $4::uuid, CAST($5 AS text), $1 + 1, indkey, indclass, indrelid FROM pg_index", &.{});
+    try c.describe('S', "");
+    try testing.expectEqualStrings(
+        \\1
+        \\t 23 1028 1700 2950 25
+        \\T int4:23 oid:1028 numeric:1700(327686) uuid:2950 text:25 ?column?:23 indkey:22 indclass:30 indrelid:26
+        \\Z I
+        \\
+    , try c.sync());
+    try c.terminate();
+}
+
 fn canceler(addr: std.Io.net.IpAddress, pid: u32, key: u32, stop: *std.atomic.Value(bool)) void {
     // The interrupt is cleared when a statement starts, so ask until the
     // query fails.
@@ -835,7 +932,7 @@ test "pg: catalogs and settings" {
     _ = try c.query("CREATE TABLE book (id integer PRIMARY KEY, title varchar(20))");
     try testing.expectEqualStrings("T ?column?:16 relname:25 relhasindex:16\nD t book t\nC SELECT 1\nZ I\n", try c.query("SELECT c.oid = 'book'::regclass::oid, c.relname, c.relhasindex FROM pg_catalog.pg_class c WHERE c.relname = 'book'"));
     var buf: [256]u8 = undefined;
-    const types_ = try std.fmt.bufPrint(&buf, "T attname:25 atttypid:23 atttypmod:23\nD id {d} -1\nD title {d} 24\nC SELECT 2\nZ I\n", .{ pg_types.oid.int4, pg_types.oid.varchar });
+    const types_ = try std.fmt.bufPrint(&buf, "T attname:25 atttypid:26 atttypmod:23\nD id {d} -1\nD title {d} 24\nC SELECT 2\nZ I\n", .{ pg_types.oid.int4, pg_types.oid.varchar });
     try testing.expectEqualStrings(types_, try c.query("SELECT attname, atttypid, atttypmod FROM pg_attribute WHERE attrelid = 'book'::regclass AND attnum > 0 ORDER BY attnum"));
     // A parameter compared with an INTEGER PRIMARY KEY is an integer.
     try c.parse("q", "SELECT title FROM book WHERE id = $1", &.{});
@@ -914,16 +1011,15 @@ test "pg: FETCH from a binary cursor sends its rows in binary" {
     try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "erin", ""));
     defer c.close();
     _ = try c.query("CREATE TABLE t (id int, name text, ok boolean, d date); INSERT INTO t VALUES (1, 'ab', true, '2024-01-02'), (2, NULL, false, NULL)");
-    // Format 1 in RowDescription and binary values (int4, text, bool);
-    // a type without a binary form here (date) stays in text. A cursor
-    // without BINARY, and the embedded API, are unchanged.
+    // Format 1 in RowDescription and binary values (int4, text, bool,
+    // date). A cursor without BINARY, and the embedded API, are unchanged.
     try testing.expectEqualStrings(
         \\C BEGIN
         \\C DECLARE CURSOR
-        \\T id:23b name:25b ok:16b d:1082
-        \\D 0x00000001 ab 0x01 2024-01-02
+        \\T id:23b name:25b ok:16b d:1082b
+        \\D 0x00000001 ab 0x01 0x0000223f
         \\C FETCH 1
-        \\T id:23b name:25b ok:16b d:1082
+        \\T id:23b name:25b ok:16b d:1082b
         \\D 0x00000002 NULL 0x00 NULL
         \\C FETCH 1
         \\C DECLARE CURSOR

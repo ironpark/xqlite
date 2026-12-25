@@ -35,16 +35,20 @@ pub const oid = struct {
     pub const numeric: Oid = 1700;
     pub const uuid: Oid = 2950;
     pub const jsonb: Oid = 3802;
+    pub const int2vector: Oid = 22;
+    pub const oidvector: Oid = 30;
 };
 
 /// The array type of each element type (pg_type.typarray), and back.
 const arrays = [_]struct { Oid, Oid }{
-    .{ oid.bool, 1000 },        .{ oid.bytea, 1001 },    .{ oid.name, 1003 },    .{ oid.int2, 1005 },
-    .{ oid.int4, 1007 },        .{ oid.text, 1009 },     .{ oid.varchar, 1015 }, .{ oid.bpchar, 1014 },
-    .{ oid.int8, 1016 },        .{ oid.float4, 1021 },   .{ oid.float8, 1022 },  .{ oid.oid, 1028 },
-    .{ oid.json, 199 },         .{ oid.date, 1182 },     .{ oid.time, 1183 },    .{ oid.timestamp, 1115 },
-    .{ oid.timestamptz, 1185 }, .{ oid.interval, 1187 }, .{ oid.timetz, 1270 },  .{ oid.numeric, 1231 },
+    .{ oid.bool, 1000 },        .{ oid.bytea, 1001 },    .{ oid.name, 1003 },           .{ oid.int2, 1005 },
+    .{ oid.int4, 1007 },        .{ oid.text, 1009 },     .{ oid.varchar, 1015 },        .{ oid.bpchar, 1014 },
+    .{ oid.int8, 1016 },        .{ oid.float4, 1021 },   .{ oid.float8, 1022 },         .{ oid.oid, 1028 },
+    .{ oid.json, 199 },         .{ oid.date, 1182 },     .{ oid.time, 1183 },           .{ oid.timestamp, 1115 },
+    .{ oid.timestamptz, 1185 }, .{ oid.interval, 1187 }, .{ oid.timetz, 1270 },         .{ oid.numeric, 1231 },
     .{ oid.uuid, 2951 },        .{ oid.jsonb, 3807 },
+    // Not the array types of their elements: after those.
+       .{ oid.int2, oid.int2vector }, .{ oid.oid, oid.oidvector },
 };
 
 /// The array type of element type `o`, null if it has none here.
@@ -66,7 +70,7 @@ pub fn ofType(t: Type) Oid {
         .unknown, .text => oid.text,
         .boolean => oid.bool,
         .int1, .int2 => oid.int2,
-        .int4 => oid.int4,
+        .int4 => if (t.oid) oid.oid else oid.int4,
         .int8 => oid.int8,
         .float4 => oid.float4,
         .float8 => oid.float8,
@@ -83,18 +87,23 @@ pub fn ofType(t: Type) Oid {
         .uuid => oid.uuid,
         .json => oid.json,
         .jsonb => oid.jsonb,
-        .array => arrayOf(ofType(t.elementType())) orelse 1009,
+        .array => if (t.vector) (if (t.oid) oid.oidvector else oid.int2vector) else arrayOf(ofType(t.elementType())) orelse 1009,
     };
 }
 
 /// The type of a parameter the client gave OID `o`, for reading its value
 /// (null: not one of ours, read as text).
 pub fn typeOf(o: Oid) ?Type {
-    if (elementOf(o)) |e| return if (typeOf(e)) |t| t.arrayOf() else .{ .logical = .array };
+    if (elementOf(o)) |e| {
+        var t = (typeOf(e) orelse return .{ .logical = .array }).arrayOf();
+        t.vector = o == oid.int2vector or o == oid.oidvector;
+        return t;
+    }
+    if (o == oid.oid) return .{ .logical = .int4, .oid = true };
     return .{ .logical = switch (o) {
         oid.bool => .boolean,
         oid.int2 => .int2,
-        oid.int4, oid.oid => .int4,
+        oid.int4 => .int4,
         oid.int8 => .int8,
         oid.float4 => .float4,
         oid.float8 => .float8,

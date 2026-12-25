@@ -3756,7 +3756,15 @@ pub const Parser = struct {
             w = n.text;
         }
         var ty: types.TypeName = .{ .name = w, .pos = t.start };
-        if (t.kind == .word) {
+        const array_of: ?[]const u8 = if (std.mem.startsWith(u8, w, "_")) catalogType(w[1..]) else null;
+        if (array_of) |e| {
+            // _int4: an array type by its name in pg_type.
+            ty.name = e;
+            ty.array = true;
+        } else if (t.kind == .quoted_ident) {
+            // "int4": a name of pg_type, not one of the grammar's.
+            if (catalogType(w)) |c| ty.name = c;
+        } else {
             if (eql(w, "double")) {
                 try p.c.expectKw("precision");
                 ty.name = "double precision";
@@ -3796,7 +3804,7 @@ pub const Parser = struct {
             ty.mods = mods.items;
             if (eql(ty.name, "numeric")) try p.numericTypmod(t.start, ty.mods);
         }
-        if (eql(ty.name, "timestamp") or eql(ty.name, "time")) {
+        if (t.kind != .quoted_ident and (eql(ty.name, "timestamp") or eql(ty.name, "time"))) {
             var tz = false;
             if (p.c.eatKws(&.{ "with", "time" })) {
                 try p.c.expectKw("zone");
@@ -5105,6 +5113,25 @@ fn objectExists(db: *int.Sqlite3, kind: Parser.Lookup, db_name: []const u8, name
         .index => build.findIndex(db, name, db_name) != null,
         .sequence => eql(db_name, "main") and @import("ddl.zig").sequenceExists(db, name),
     };
+}
+
+/// The name the dialect uses for a type by its name in pg_type (which a
+/// quoted name is); null for a name that is none of the types'.
+fn catalogType(w: []const u8) ?[]const u8 {
+    const map = std.StaticStringMap([]const u8).initComptime(.{
+        .{ "bool", "boolean" },                          .{ "int2", "smallint" },
+        .{ "int4", "integer" },                          .{ "int8", "bigint" },
+        .{ "float4", "real" },                           .{ "float8", "double precision" },
+        .{ "numeric", "numeric" },                       .{ "text", "text" },
+        .{ "varchar", "character varying" },             .{ "bpchar", "character" },
+        .{ "bytea", "bytea" },                           .{ "date", "date" },
+        .{ "time", "time without time zone" },           .{ "timetz", "time with time zone" },
+        .{ "timestamp", "timestamp without time zone" }, .{ "timestamptz", "timestamp with time zone" },
+        .{ "interval", "interval" },                     .{ "uuid", "uuid" },
+        .{ "json", "json" },                             .{ "jsonb", "jsonb" },
+        .{ "name", "name" },                             .{ "oid", "oid" },
+    });
+    return map.get(w);
 }
 
 /// The canonical spelling of a one-word type name.

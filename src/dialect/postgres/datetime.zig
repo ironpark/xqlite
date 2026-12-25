@@ -122,6 +122,7 @@ const casts = struct {
     const interval = dfunc.scalar("xq_pg_interval", 1, det, dfunc.bind(castFunc, .{ Kind.interval, false }));
     const date = dfunc.scalar("xq_pg_date", 1, det, dfunc.bind(castFunc, .{ Kind.date, false }));
     const time = dfunc.scalar("xq_pg_time", 1, det, dfunc.bind(castFunc, .{ Kind.time, false }));
+    const timetz = dfunc.scalar("xq_pg_timetz", 1, det, timetzFunc);
     const timestamp = dfunc.scalar("xq_pg_timestamp", 1, det, dfunc.bind(castFunc, .{ Kind.timestamp, false }));
     const timestamptz = dfunc.scalar("xq_pg_timestamptz", 1, det, dfunc.bind(castFunc, .{ Kind.timestamptz, false }));
     const iv = dfunc.scalar("xq_pg_iv", 1, det, dfunc.bind(castFunc, .{ Kind.interval, true }));
@@ -130,6 +131,7 @@ pub const cast_date = &casts.date;
 /// xq_pg_iv_out(x): what an interval made text is (::text, ||, JSON ...).
 pub const out_name = "xq_pg_iv_out";
 pub const cast_time = &casts.time;
+pub const cast_timetz = &casts.timetz;
 pub const cast_timestamp = &casts.timestamp;
 pub const cast_timestamptz = &casts.timestamptz;
 
@@ -154,6 +156,7 @@ pub const engine_functions = blk: {
         casts.interval,
         casts.date,
         casts.time,
+        casts.timetz,
         casts.timestamp,
         casts.timestamptz,
         casts.iv,
@@ -463,6 +466,34 @@ fn castFunc(ctx: *Context, argv: []*Mem, comptime k: Kind, comptime pg: bool) vo
         else => unreachable,
     };
     api.resultText(ctx, z, .transient);
+}
+
+/// xq_pg_timetz(x): the cast to time with time zone, `01:02:03+09` (a
+/// timestamptz's time in UTC).
+fn timetzFunc(ctx: *Context, argv: []*Mem) void {
+    if (dfunc.isNull(argv[0])) return api.resultNull(ctx);
+    const raw = dfunc.text(ctx, argv[0]) orelse return;
+    const us, const east = timetzOf(ctx, raw) catch |err| {
+        var buf: [160]u8 = undefined;
+        const shown = raw[0..@min(raw.len, 64)];
+        if (err == error.Syntax)
+            return api.resultErrorState(ctx, .of("22007"), std.fmt.bufPrint(&buf, "invalid input syntax for type time with time zone: \"{s}\"", .{shown}) catch unreachable);
+        return api.resultErrorState(ctx, .of("22008"), std.fmt.bufPrint(&buf, "date/time field value out of range: \"{s}\"", .{shown}) catch unreachable);
+    };
+    var buf: Buf = undefined;
+    api.resultText(ctx, pgdt.formatTimeTz(us, east, &buf), .transient);
+}
+
+/// The time of day and offset of the text of a timetz, a timestamptz or
+/// a word ('now').
+fn timetzOf(ctx: *Context, raw: []const u8) Error!struct { i64, i64 } {
+    if (special(ctx, raw)) |t| return .{ @mod(t, usecs_per_day), 0 };
+    const us, const east = pgdt.parseTimeTz(raw) catch |err| {
+        if (err != error.Syntax) return err;
+        const t = parseTimestamp(raw, true) catch return err;
+        return .{ @mod(t, usecs_per_day), 0 };
+    };
+    return .{ us, east };
 }
 
 const IvFn = enum { text, out, key, high, justify_hours, justify_days, justify_interval };

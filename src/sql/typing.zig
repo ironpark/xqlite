@@ -162,7 +162,7 @@ pub const Interner = struct {
         // The key: the dialect's byte with the high bit set, the type
         // (logical, which parameters, the parameters, an array's
         // element), then the spelling.
-        var head: [10]u8 = undefined;
+        var head: [11]u8 = undefined;
         head[0] = @backingInt(dialect) | 0x80;
         head[1] = @backingInt(t.logical);
         head[2] = @as(u8, @intFromBool(t.length != null)) | @as(u8, @intFromBool(t.precision != null)) << 1 | @as(u8, @intFromBool(t.scale != null)) << 2;
@@ -170,6 +170,7 @@ pub const Interner = struct {
         head[4] = t.scale orelse 0;
         std.mem.writeInt(u32, head[5..9], t.length orelse 0, .little);
         head[9] = @backingInt(t.element);
+        head[10] = @as(u8, @intFromBool(t.oid)) | @as(u8, @intFromBool(t.vector)) << 1;
         const owned = try gpa.alloc(u8, head.len + name.len + 1);
         var keep = false;
         defer if (!keep) gpa.free(owned);
@@ -388,6 +389,10 @@ pub const Rules = struct {
     /// PostgreSQL's unknown literal, which fails the statement at the
     /// literal ("LINE 1: ..." and its caret) even where no row reads it.
     literal_input: bool = false,
+    /// A parameter that is cast is of the type it is cast to
+    /// (PostgreSQL's `$1::int`: an integer parameter), what a protocol
+    /// describes it with (castParam()).
+    cast_params: bool = false,
     /// The error of a call no function matches by its name and number
     /// of arguments (`e`, its arguments resolved and typed): the
     /// dialect's words (PostgreSQL's `function f(integer, unknown) does
@@ -1396,7 +1401,16 @@ pub fn readLiteralWith(p: *int.Parse, name: []const u8, lit: *const Expr) Oom!bo
 fn inferParams(c: *Ctx, e: *Expr) Oom!void {
     switch (e.op) {
         TK.EQ, TK.NE, TK.LT, TK.LE, TK.GT, TK.GE, TK.IS, TK.ISNOT, TK.PLUS, TK.MINUS, TK.STAR, TK.SLASH, TK.REM, TK.CONCAT, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => {
-            if (e.left) |l| if (e.right) |r| try pair(c, l, r);
+            const l = e.left orelse return;
+            const r = e.right orelse return;
+            // Rows: (a, b) < (?, ?).
+            if (l.op == TK.VECTOR and r.op == TK.VECTOR and l.useXList() and r.useXList()) {
+                const a = (l.x.list orelse return).slice();
+                const b = (r.x.list orelse return).slice();
+                if (a.len == b.len) for (a, b) |x, y| try pair(c, x.expr.?, y.expr.?);
+                return;
+            }
+            try pair(c, l, r);
         },
         TK.BETWEEN, TK.IN => {
             const l = e.left orelse return;
@@ -1478,6 +1492,14 @@ pub fn assign(p: *int.Parse, e_arg: *Expr, id: TypeId) void {
         e = peel(list.at(0).expr.?);
     }
     bindParam(p, e, id) catch p.db.oomFault();
+}
+
+/// `x` is cast to type `id`: a parameter that is `x` gets that type
+/// (Rules.cast_params), unless it has one.
+pub fn castParam(p: *int.Parse, x: *Expr, id: TypeId) Oom!void {
+    if (x.op != TK.VARIABLE or id == unknown) return;
+    const c = ctxOf(p) orelse return;
+    if (c.rules.cast_params) try bindParam(p, x, id);
 }
 
 /// The types of the parameters of `p` (Parse.xq_param_types) as Types,

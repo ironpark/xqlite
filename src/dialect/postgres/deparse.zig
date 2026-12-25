@@ -1190,10 +1190,12 @@ const Fixer = struct {
             .{ "xq_dec_float4", T.float4 },              .{ "xq_dec_float8", T.float8 },       .{ "xq_pg_bool", T.boolean },
             .{ "xq_pg_date", T.date },                   .{ "xq_pg_timestamp", T.ts },         .{ "xq_pg_timestamptz", T.tstz },
             .{ "xq_pg_time", "time without time zone" }, .{ "xq_pg_interval", T.interval },    .{ "xq_pg_iv", T.interval },
-            .{ "xq_pg_uuid", T.uuid },                   .{ "xq_pg_jsonb", T.jsonb },          .{ "xq_pg_json", T.json },
-            .{ "xq_dec_number", T.numeric },             .{ "xq_pg_cast_float8", T.float8 },   .{ "xq_pg_cast_float4", T.float4 },
+            .{ "xq_pg_timetz", "time with time zone" },  .{ "xq_pg_uuid", T.uuid },            .{ "xq_pg_jsonb", T.jsonb },
+            .{ "xq_pg_json", T.json },                   .{ "xq_dec_number", T.numeric },      .{ "xq_pg_cast_float8", T.float8 },
+            .{ "xq_pg_cast_float4", T.float4 },
             // integer.zig's.
-            .{ integer.castName(.int2), T.int2 },        .{ integer.castName(.int4), T.int4 }, .{ integer.castName(.int8), T.int8 },
+                     .{ integer.castName(.int2), T.int2 }, .{ integer.castName(.int4), T.int4 },
+            .{ integer.castName(.int8), T.int8 },
         };
         // An interval's input with its type modifier (ivinput.zig, a
         // cast or DEFAULT of interval(p) / interval year to month ...):

@@ -115,6 +115,8 @@ fn uuidText(viewer: Dialect, t: Type, b: []const u8, buf: *[max_len]u8) ?[]const
 // shell and the wire servers (their binary format, their parameters).
 
 pub const Interval = ivl.Interval;
+/// The text of dates and times, stored as text in every dialect.
+pub const datetime = pgdt;
 
 /// The interval BLOB `b` is, null if it is none.
 pub fn intervalOf(b: []const u8) ?Interval {

@@ -785,11 +785,9 @@ pub const Vdbe = struct {
     /// statement gives it one (Parse.xq_param_types, sql/typing.zig):
     /// vars.len entries, .unknown where not known; empty if none is known.
     xq_param_types: []@import("../sql/types.zig").Type = &.{},
-    /// xqlite: the text of the statement this one runs, when it is not
-    /// its own (PostgreSQL's EXECUTE of a prepared statement): what a
-    /// protocol names the command after (engine.commandSql()). Empty
-    /// for its own text. In the Vdbe's memory.
-    xq_command_sql: []const u8 = "",
+    /// xqlite: what the statement is (Parse.xq_command), which a protocol
+    /// reports when it completes (engine.command()).
+    xq_command: @import("../sql/command.zig").Command = .{ .verb = .other },
     /// Parse.xq_exact_numeric of the statement.
     xq_exact_numeric: bool = false,
     /// Parse.xq_values_coroutine of the statement.

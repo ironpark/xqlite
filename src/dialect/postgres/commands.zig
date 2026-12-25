@@ -24,6 +24,7 @@
 //!       busy handler waits for it; NOWAIT does not wait (55P03).
 
 const std = @import("std");
+const ir = @import("../../ir/ir.zig");
 const int = @import("../../sql/sqlite_int.zig");
 const tree = @import("../../ir/tree.zig");
 const lower = @import("../../ir/lower.zig");
@@ -95,10 +96,12 @@ fn expectEnd(ps: *Parser) Error!void {
 pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     if (isWord(ps, t, "prepare")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .prepare });
         try prepareStmt(ps);
         return true;
     }
     if (isWord(ps, t, "execute")) {
+        // (Its command is that of the statement it runs.)
         try execute(ps);
         return true;
     }
@@ -111,10 +114,12 @@ pub fn statement(ps: *Parser) Error!bool {
         return true;
     }
     if (isWord(ps, t, "set") and isWord(ps, ps.c.peekAt(1), "constraints")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .set, .object = "CONSTRAINTS" });
         try setConstraints(ps);
         return true;
     }
     if (isWord(ps, t, "lock")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .lock, .object = "TABLE" });
         try lock(ps);
         return true;
     }
@@ -290,9 +295,6 @@ fn execute(ps: *Parser) Error!void {
         error.OutOfMemory => |e| return e,
         error.ParseFailed => return ps.c.failState(null, .of("42601"), "syntax error in prepared statement \"{s}\"", .{x.name}),
     };
-    // The statement's command (the wire server's tag).
-    if (p.vdbe == null) _ = @import("../../sql/build.zig").getVdbe(p);
-    if (p.vdbe) |v| v.xq_command_sql = v.alloc().dupe(u8, x.text) catch "";
     @import("frontend.zig").compile(p, text, &sub) catch |err| switch (err) {
         error.ParseFailed => return ps.c.failedIn(&sub.c, error.ParseFailed),
         else => |e| return e,
@@ -306,7 +308,9 @@ fn deallocate(ps: *Parser) Error!void {
     _ = eatWord(ps, "prepare");
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, "SELECT 1 WHERE xq_pg_deallocate(");
-    if (eatWord(ps, "all")) {
+    const all = eatWord(ps, "all");
+    ir.stmt.command(ps.p.?, .{ .verb = .deallocate, .object = if (all) "ALL" else "" });
+    if (all) {
         try text.appendSlice(a, "NULL");
     } else try literal(&text, a, (try ps.colId()).text);
     try expectEnd(ps);
@@ -328,6 +332,8 @@ fn discard(ps: *Parser) Error!void {
     const what: []const u8 = if (isWord(ps, t, "all")) "all" else if (isWord(ps, t, "plans")) "plans" else if (isWord(ps, t, "sequences")) "sequences" else if (isWord(ps, t, "temp") or isWord(ps, t, "temporary")) "temp" else return ps.c.syntaxError();
     ps.c.skip();
     try expectEnd(ps);
+    const objects = std.StaticStringMap([]const u8).initComptime(.{ .{ "all", "ALL" }, .{ "plans", "PLANS" }, .{ "sequences", "SEQUENCES" }, .{ "temp", "TEMP" } });
+    ir.stmt.command(ps.p.?, .{ .verb = .discard, .object = objects.get(what).? });
     const p = ps.p.?;
     if (eql(what, "all") and !main_mod.getAutocommit(p.db)) {
         return ps.c.failState(null, .of("25001"), "DISCARD ALL cannot run inside a transaction block", .{});

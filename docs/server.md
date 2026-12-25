@@ -42,7 +42,7 @@
 | `Session.zig` | 한 클라이언트의 연결. 스크립트를 문장 단위로 돌려 이벤트로 알림. 준비된 문장(`prepare()`, `Prepared`). 트랜잭션 상태, PostgreSQL의 실패한 트랜잭션과 암묵적 트랜잭션 |
 | `Registry.zig` | 세션 id와 비밀 키, 바깥에서 오는 취소 요청, 연결 수 |
 | `errors.zig` | 오류의 SQLSTATE: 엔진·방언이 남긴 것, 없으면 확장 결과 코드의 것 |
-| `command.zig` | 문장 텍스트 → 명령(`INSERT`, `CREATE INDEX` ...) |
+| `command.zig` | 컴파일 전에 문장 텍스트로 정하는 명령(실패한 트랜잭션에서) |
 | `test.zig` | 루프백 TCP 위의 테스트용 줄 프로토콜 |
 | `pg/root.zig` | PostgreSQL 프로토콜의 `Protocol`, `Config`(인증, 데이터베이스 이름, `server_version`) |
 | `pg/Backend.zig` | 한 PostgreSQL 클라이언트: startup, 인증, 단순 질의, 확장 질의(문장과 포털) |
@@ -117,8 +117,10 @@ try session.sync(&sink);                                 // 암묵적 트랜잭�
 
 ## 명령 분류
 
-`command.classify(sql)`은 문장 텍스트의 앞 키워드로 명령을 정합니다. 프론트엔드가 이미 문장을 파싱했으므로 근본적으로는 엔진이 문장의 종류를 기록해야 합니다([다음 단계](#다음-단계)). 텍스트 판정은 그때까지의 것이고, 컴파일 전에 판정해야 하는 곳(실패한 트랜잭션의 `ROLLBACK`/`COMMIT`, 컴파일에 실패한 문장)에만 남습니다. PostgreSQL의 명령 태그(`INSERT 0 3`, `CREATE INDEX`), MySQL OK 패킷의 바뀐 행 수, TDS DONE의 행 수에 씁니다.
+문장이 무엇인지는 그것을 파싱한 방언이 기록합니다(`Stmt.command()`: 동사, DDL의 객체 종류, `CREATE TABLE ... AS`·`ROLLBACK TO`·`AND CHAIN`인지, `src/sql/command.zig`). PostgreSQL의 명령 태그(`INSERT 0 3`, `CREATE INDEX`), MySQL OK 패킷의 바뀐 행 수, 결과를 보낼지, 트랜잭션 규칙이 이것을 봅니다.
 
+- 컴파일하는 동안 `ir.stmt.command()`로 `Parse.xq_command`에 적고 `Vdbe.xq_command`로 옮깁니다. 처음 적은 것이 남습니다: 프론트엔드가 다르게 낮추는 문장(`SET`, `SHOW`, `MERGE`, `TRUNCATE`, `DECLARE` ...)은 자기 것을 먼저 적고, 나머지는 `lower.commandOf()`가 트리로, SQLite 방언은 파서가 문법으로 적습니다. PostgreSQL의 `EXECUTE`는 적지 않으므로 실행하는 문장의 명령이 남습니다.
+- 텍스트로 정하는 `command.classify(sql)`은 컴파일하기 전에 알아야 하는 곳, 실패한 트랜잭션에만 씁니다(`ROLLBACK`과 `COMMIT`만 통과). 아래는 그 규칙입니다.
 - 주석과 `WITH` 절을 건너뜁니다. `WITH x AS (...) DELETE ...`는 `DELETE`입니다. 모든 방언의 따옴표(`'...'`, `"..."`, `` `...` ``, `[...]`, 겹친 따옴표는 따옴표 하나)를 알아서, 문자열과 이름 안의 키워드는 보지 않습니다. 어느 한 방언의 규칙이 아니므로 MySQL의 백슬래시 이스케이프는 모릅니다. 주석, 따옴표, 단어는 렉서들의 스캐너(`pkg/sql/lexer`)로 읽습니다.
 - `CREATE`/`DROP`/`ALTER`는 수식어를 뺀 객체 종류를 씁니다: `CREATE UNIQUE INDEX` → `INDEX`, `CREATE OR REPLACE VIEW` → `VIEW`, `CREATE MATERIALIZED VIEW` → `MATERIALIZED VIEW`.
 - 별칭: `START TRANSACTION` → `BEGIN`, `END` → `COMMIT`, `REPLACE INTO` → `INSERT`, `EXEC`/`CALL` → `EXECUTE`.
@@ -163,7 +165,7 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 ### 단순 질의
 
 - `Query`의 텍스트는 스크립트입니다(`Session.run()`): 문장마다 `RowDescription`, `DataRow`, `CommandComplete`. 문장이 실패하면 `ErrorResponse`를 보내고 나머지는 돌리지 않으며, 암묵적 트랜잭션이면 앞의 문장도 롤백됩니다. 문장이 없으면 `EmptyQueryResponse`. 끝에 `ReadyForQuery`.
-- 명령 태그: `SELECT n`(VALUES도, `CREATE TABLE ... AS`·`SELECT ... INTO`는 넣은 행 수: PostgreSQL 방언의 CREATE TABLE AS는 `Hooks.count_create_as`로 행을 `changes()`에 셈), `INSERT 0 n`, `UPDATE n`, `DELETE n`, `MERGE n`, `TRUNCATE TABLE`, `CALL`, 커서의 `DECLARE CURSOR`, `FETCH n`(보낸 행 수), `MOVE n`(지나간 행 수: 방언이 문장의 `changes()`로 셈), `CLOSE CURSOR`, `CLOSE CURSOR ALL`, `LOCK TABLE`, `EXECUTE`는 그것이 실행한 문장의 태그, 나머지는 명령 분류의 단어(`CREATE TABLE`, `BEGIN`, `SET`, `RESET`, `COMMENT` ...). `SET`, `RESET`, `DECLARE`, `MOVE`, `CLOSE`, `PREPARE`, `DEALLOCATE`, `DISCARD`, `LOCK`은 행을 보내지 않습니다.
+- 명령 태그: `SELECT n`(VALUES도, `CREATE TABLE ... AS`·`SELECT ... INTO`는 넣은 행 수: PostgreSQL 방언의 CREATE TABLE AS는 `Hooks.count_create_as`로 행을 `changes()`에 셈), `INSERT 0 n`, `UPDATE n`, `DELETE n`, `MERGE n`, `TRUNCATE TABLE`, `CALL`, 커서의 `DECLARE CURSOR`, `FETCH n`(보낸 행 수), `MOVE n`(지나간 행 수: 방언이 문장의 `changes()`로 셈), `CLOSE CURSOR`, `CLOSE CURSOR ALL`, `LOCK TABLE`, `EXECUTE`는 그것이 실행한 문장의 태그, 나머지는 명령 분류의 단어(`CREATE TABLE`, `BEGIN`, `SET`, `RESET`, `COMMENT` ...). `SET`, `RESET`, `DECLARE`, `MOVE`, `CLOSE`, `PREPARE`, `DEALLOCATE`, `DISCARD`, `LOCK`과 DDL은 행을 보내지 않습니다.
 - 이진 커서(`DECLARE ... BINARY CURSOR`)의 `FETCH`는 단순 질의에서도 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1, 이진 형식이 있는 타입만). 방언이 그 문장에 `Stmt.binaryRows()`를 세우고 세션이 `Column.binary`로 넘깁니다. 이진으로 보낼 수 없는 값은 `22P03`입니다.
 - `ErrorResponse`: `S`/`V`(ERROR, FATAL), `C`(SQLSTATE), `M`, 메시지가 그 줄을 가지면 `D`(DETAIL), `H`(HINT), `W`(CONTEXT)(엔진이 적은 자리에서 자름, [PostgreSQL 호환](postgres/differences.md)), 오프셋을 알면 `P`(질의 텍스트에서 1부터 센 문자 위치). 취소된 문장은 PostgreSQL처럼 "canceling statement due to user request"(`57014`). `NoticeResponse`는 세션의 경고(트랜잭션 밖의 `COMMIT`: `WARNING`)와 문장의 알림(`IF EXISTS`·`IF NOT EXISTS`가 건너뛴 것, `DROP SCHEMA ... CASCADE`가 함께 지운 것: `NOTICE`, [PostgreSQL 호환](postgres/differences.md))이고, `S`/`V`, `C`, `M`, 있으면 `D`, `H`, `W`입니다. 문장의 알림은 그 문장의 `CommandComplete` 앞에 나가고(확장 질의는 `Execute`마다), `SET client_min_messages = warning`이면 `NOTICE`를, `error`면 `WARNING`도 보내지 않습니다.
 - 단순 질의는 이름 없는 문장과 포털을 지웁니다.
@@ -196,7 +198,7 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 - 동작에 쓰지 않는 설정(`SET client_encoding`, `DateStyle`, `TimeZone` ...)은 바뀌어도 `ParameterStatus`로 다시 알리지 않습니다. 시작할 때의 값은 늘 UTF8, ISO, UTC입니다.
 - 실행 전의 열 타입(`Describe`)은 문장이 매긴 타입입니다. 문장이 모르는 식(SQLite 테이블의 열을 쓰는 식, 규칙이 없는 함수)은 `text`로 알리고, 단순 질의에서는 첫 행의 값으로 정합니다.
 - 단순 질의의 문장이 하나뿐이면 암묵적 트랜잭션을 열지 않습니다(SQLite의 자동 커밋과 같음).
-- SQL 수준의 `PREPARE`/`EXECUTE`/`DECLARE CURSOR`는 방언의 일입니다([PostgreSQL 호환](postgres/features.md)). `EXECUTE`의 태그는 실행한 문장의 것으로, 엔진이 알려 주는 그 문장의 텍스트(`Stmt.commandSql()`)를 분류합니다.
+- SQL 수준의 `PREPARE`/`EXECUTE`/`DECLARE CURSOR`는 방언의 일입니다([PostgreSQL 호환](postgres/features.md)). `EXECUTE`의 태그는 실행한 문장의 것입니다(`Stmt.command()`).
 - `Config.reuse_address`(기본 꺼짐)를 켜면 서버가 닫은 연결이 `TIME_WAIT`로 잡고 있는 포트를 바로 다시 씁니다(`SO_REUSEADDR`). Zig 표준 라이브러리가 `SO_REUSEPORT`도 함께 켜서, 같은 포트에 띄운 둘째 서버가 실패하지 않고 클라이언트를 나눠 받으므로 기본으로는 끕니다. 그래서 재시작 직후에는 `address in use`로 잠시 실패할 수 있습니다.
 
 ## xqlite serve
@@ -377,7 +379,6 @@ podman run --rm mariadb:11 mariadb-admin -h host.containers.internal -P 33061 -u
 ## 다음 단계
 
 1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`(방언의 파싱부터).
-2. **문장의 종류를 엔진이 기록**: `Parse`에 동사와 객체 종류를 두고 빌더 진입점이 기본값을, 방언 프론트엔드가 다르게 낮추는 문장(`SET`, `SHOW`, `TRUNCATE`, `MERGE` ...)을 덮어써 `Stmt.command()`로 내보냅니다. 명령 태그가 첫 소비자입니다.
-3. **방언의 타입 서술자**: 선언 타입 텍스트를 프로토콜 중립 타입으로 바꾸는 방언 훅. 각 방언의 타입 enum 위의 망라적 switch라서 `types.zig`의 이름 표가 필요 없어지고, `UNSIGNED`, `enum`, `year`, `xml`, 배열 같은 것도 다룹니다.
-4. TDS.
-5. MySQL 프로토콜의 나머지: `caching_sha2_password`(MySQL 8 클라이언트의 기본)와 SSL, 세션 추적(`USE`의 현재 데이터베이스, 시스템 변수), `COM_STMT_FETCH` 커서, `COM_CHANGE_USER`.
+2. **방언의 타입 서술자**: 선언 타입 텍스트를 프로토콜 중립 타입으로 바꾸는 방언 훅. 각 방언의 타입 enum 위의 망라적 switch라서 `types.zig`의 이름 표가 필요 없어지고, `UNSIGNED`, `enum`, `year`, `xml`, 배열 같은 것도 다룹니다.
+3. TDS.
+4. MySQL 프로토콜의 나머지: `caching_sha2_password`(MySQL 8 클라이언트의 기본)와 SSL, 세션 추적(`USE`의 현재 데이터베이스, 시스템 변수), `COM_STMT_FETCH` 커서, `COM_CHANGE_USER`.

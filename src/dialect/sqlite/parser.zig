@@ -547,6 +547,7 @@ const Parser = struct {
                 },
                 TK.SEMI => _ = try s.advance(),
                 TK.EXPLAIN => {
+                    ir.stmt.command(p, .{ .verb = .explain });
                     _ = try s.advance();
                     if (s.tk() == TK.QUERY) {
                         _ = try s.advance();
@@ -571,6 +572,7 @@ const Parser = struct {
 
     fn cmd(s: *Parser) Error!void {
         const p = s.p;
+        if (verbOf(s.tk())) |v| ir.stmt.command(p, .{ .verb = v });
         switch (s.tk()) {
             TK.BEGIN => {
                 _ = try s.advance();
@@ -589,6 +591,7 @@ const Parser = struct {
             TK.ROLLBACK => {
                 _ = try s.advance();
                 try s.transOpt();
+                ir.stmt.command(p, .{ .verb = .rollback, .to_savepoint = s.tk() == TK.TO });
                 if (s.tk() == TK.TO) {
                     _ = try s.advance();
                     _ = try s.eat(TK.SAVEPOINT);
@@ -671,6 +674,7 @@ const Parser = struct {
     fn withStatement(s: *Parser) Error!void {
         const p = s.p;
         const w = try s.withClause();
+        ir.stmt.command(p, .{ .verb = verbOf(s.tk()) orelse .select });
         switch (s.tk()) {
             TK.DELETE, TK.UPDATE, TK.INSERT, TK.REPLACE => {
                 // with ::= WITH wqlist, reduced by the DML keyword.
@@ -733,6 +737,7 @@ const Parser = struct {
         const p = s.p;
         _ = try s.advance();
         const what = s.tk();
+        ir.stmt.command(p, .{ .verb = .drop, .object = objectOf(what) });
         switch (what) {
             TK.TABLE, TK.VIEW, TK.INDEX, TK.TRIGGER => _ = try s.advance(),
             else => return s.fail(),
@@ -800,6 +805,7 @@ const Parser = struct {
         const p = s.p;
         _ = try s.advance();
         _ = try s.expect(TK.TABLE);
+        ir.stmt.command(p, .{ .verb = .alter, .object = "TABLE" });
         const table = try s.fullname();
         switch (s.tk()) {
             TK.RENAME => {
@@ -908,6 +914,8 @@ const Parser = struct {
                     // temp ::= TEMP.
                     temp = !p.db.init.busy;
                 }
+                // (A CREATE TABLE AS is recorded where its AS is.)
+                if (s.tk() != TK.TABLE) ir.stmt.command(p, .{ .verb = .create, .object = objectOf(s.tk()) });
                 switch (s.tk()) {
                     TK.TABLE => try s.createTable(temp),
                     TK.VIEW => try s.createView(create_tok, temp),
@@ -915,8 +923,14 @@ const Parser = struct {
                     else => return s.fail(),
                 }
             },
-            TK.UNIQUE, TK.INDEX => try s.createIndex(create_tok),
-            TK.VIRTUAL => try s.createVtab(),
+            TK.UNIQUE, TK.INDEX => {
+                ir.stmt.command(p, .{ .verb = .create, .object = "INDEX" });
+                try s.createIndex(create_tok);
+            },
+            TK.VIRTUAL => {
+                ir.stmt.command(p, .{ .verb = .create, .object = "TABLE" });
+                try s.createVtab();
+            },
             else => return s.fail(),
         }
     }
@@ -927,6 +941,7 @@ const Parser = struct {
         const if_not_exists = try s.ifNotExists();
         const name1 = try s.nm();
         const name2 = try s.dbnm();
+        ir.stmt.command(p, .{ .verb = .create, .object = "TABLE", .as_query = s.tk() == TK.AS });
         ir.ddl.startTable(p, name1, name2, temp, false, false, if_not_exists);
         switch (s.tk()) {
             TK.LP => {
@@ -3166,4 +3181,36 @@ test "parser: syntax of a range of statements" {
             return err;
         };
     }
+}
+
+/// The verb of the statement keyword `tk` starts; null for those whose
+/// object or clause decides (CREATE, DROP, ALTER, ROLLBACK, WITH).
+fn verbOf(tk: u8) ?@import("../../sql/command.zig").Verb {
+    return switch (tk) {
+        TK.SELECT, TK.VALUES => .select,
+        TK.INSERT, TK.REPLACE => .insert,
+        TK.UPDATE => .update,
+        TK.DELETE => .delete,
+        TK.BEGIN => .begin,
+        TK.COMMIT, TK.END => .commit,
+        TK.SAVEPOINT => .savepoint,
+        TK.RELEASE => .release,
+        TK.VACUUM => .vacuum,
+        TK.PRAGMA => .pragma,
+        TK.ATTACH => .attach,
+        TK.DETACH => .detach,
+        TK.REINDEX => .reindex,
+        TK.ANALYZE => .analyze,
+        else => null,
+    };
+}
+
+fn objectOf(tk: u8) []const u8 {
+    return switch (tk) {
+        TK.TABLE => "TABLE",
+        TK.VIEW => "VIEW",
+        TK.INDEX => "INDEX",
+        TK.TRIGGER => "TRIGGER",
+        else => "",
+    };
 }

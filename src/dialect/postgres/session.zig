@@ -45,28 +45,35 @@ pub const Error = parser.Error || lower.Error;
 /// Compile the statement if it is one of this file's; false if not.
 pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
+    const p = ps.p.?;
     if (try @import("enums.zig").statement(ps)) return true;
     if (t.isKw("create") and ps.c.isKwAt(1, "schema")) {
+        ir.stmt.command(p, .{ .verb = .create, .object = "SCHEMA" });
         try createSchema(ps);
         return true;
     }
     if (t.isKw("drop") and ps.c.isKwAt(1, "schema")) {
+        ir.stmt.command(p, .{ .verb = .drop, .object = "SCHEMA" });
         try dropSchema(ps);
         return true;
     }
     if (t.isKw("set") or t.isKw("reset")) {
+        ir.stmt.command(p, .{ .verb = if (t.isKw("set")) .set else .reset });
         try set(ps);
         return true;
     }
     if (t.isKw("drop") and ps.c.isKwAt(1, "extension")) {
+        ir.stmt.command(p, .{ .verb = .drop, .object = "EXTENSION" });
         try dropExtension(ps);
         return true;
     }
     if (t.isKw("show")) {
+        ir.stmt.command(p, .{ .verb = .show });
         try show(ps);
         return true;
     }
     if (t.isKw("comment") and ps.c.isKwAt(1, "on")) {
+        ir.stmt.command(p, .{ .verb = .comment });
         try comment(ps);
         return true;
     }

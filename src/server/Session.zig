@@ -129,8 +129,6 @@ pub const Failure = struct {
     fields_at: xqlite.ErrorInfo.FieldsAt = .{},
     /// The byte offset in the script of the token at fault, if known.
     offset: ?usize,
-    /// The command of the statement that failed (what the text says).
-    command: command.Command,
 };
 
 /// A notice of a statement that ran: the statement's own (Stmt.notices():
@@ -191,32 +189,19 @@ pub fn run(s: *Session, sql: []const u8, sink: anytype) !void {
     defer it.deinit();
     while (true) {
         const at = sql.len - it.rest.len;
-        const cmd = command.classify(it.rest);
-        if (s.admit(cmd) == .refuse) return s.refuse(sink, cmd);
-        var stmt = (it.next() catch return s.fail(sink, at, cmd)) orelse return s.sync(sink);
+        if (s.aborted and s.admit(command.classify(it.rest)) == .refuse) return s.refuse(sink);
+        var stmt = (it.next() catch return s.fail(sink, at)) orelse return s.sync(sink);
         defer stmt.finalize();
-        const ran = try s.commandOf(&stmt, cmd);
+        const cmd = stmt.command();
         // A single statement needs no transaction of its own.
-        switch (try s.enter(&stmt, cmd, !onlyTrivia(it.rest), sink)) {
+        switch (try s.enter(cmd, !onlyTrivia(it.rest), sink)) {
             .run => {},
             .done => continue,
             .failed => return,
         }
-        if (!try s.runOne(&stmt, ran, sink)) return s.fail(sink, at, ran);
+        if (!try s.runOne(&stmt, cmd, sink)) return s.fail(sink, at);
         s.after(cmd);
     }
-}
-
-/// The command of a compiled statement: that of the statement it runs
-/// when not its own (PostgreSQL's EXECUTE of a prepared statement: its
-/// tag is the statement's, `INSERT 0 1`), else `cmd`.
-fn commandOf(s: *Session, stmt: *const xqlite.Stmt, cmd: command.Command) !command.Command {
-    if (cmd.verb != .execute) return cmd;
-    const z = stmt.commandSql();
-    if (z.ptr == stmt.sql().ptr) return cmd;
-    const t = try s.gpa.dupeSentinel(u8, z, 0);
-    defer s.gpa.free(t);
-    return command.classify(t);
 }
 
 /// Whether a statement may run in the session's state, decided before
@@ -240,7 +225,7 @@ pub fn admit(s: *const Session, cmd: command.Command) enum { run, refuse, roll_b
 pub fn sync(s: *Session, sink: anytype) !void {
     if (!s.implicit) return;
     // A failure rolls back (markFailed()).
-    if (s.db.inTransaction()) s.db.commit() catch return s.fail(sink, null, .{ .verb = .commit });
+    if (s.db.inTransaction()) s.db.commit() catch return s.fail(sink, null);
     s.implicit = false;
 }
 
@@ -254,7 +239,7 @@ pub fn markFailed(s: *Session) void {
     } else if (s.abort_failed_transactions and s.db.inTransaction()) s.aborted = true;
 }
 
-fn refuse(s: *Session, sink: anytype, cmd: command.Command) !void {
+fn refuse(s: *Session, sink: anytype) !void {
     _ = s;
     return sink.failed(.{
         .sqlstate = errors.in_failed_transaction.*,
@@ -262,7 +247,6 @@ fn refuse(s: *Session, sink: anytype, cmd: command.Command) !void {
         .code = .@"error",
         .message = "current transaction is aborted, commands ignored until end of transaction block",
         .offset = null,
-        .command = cmd,
     });
 }
 
@@ -272,15 +256,19 @@ fn refuse(s: *Session, sink: anytype, cmd: command.Command) !void {
 /// implicit_transactions, an implicit transaction begins (if `more`
 /// statements may follow), a BEGIN in it makes it the client's, and COMMIT
 /// or ROLLBACK outside a transaction is a warning.
-fn enter(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, more: bool, sink: anytype) !enum { run, done, failed } {
+fn enter(s: *Session, cmd: command.Command, more: bool, sink: anytype) !enum { run, done, failed } {
     if (s.admit(cmd) == .roll_back) {
         // COMMIT of a failed transaction rolls it back.
         s.db.rollback() catch {
-            try s.fail(sink, null, cmd);
+            try s.fail(sink, null);
             return .failed;
         };
         s.aborted = false;
         s.implicit = false;
+        if (cmd.chain) s.db.exec("BEGIN") catch {
+            try s.fail(sink, null);
+            return .failed;
+        };
         try s.completeBare(sink, .{ .verb = .rollback });
         return .done;
     }
@@ -292,7 +280,8 @@ fn enter(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, more: bool, sink
             try s.completeBare(sink, cmd);
             return .done;
         },
-        .commit, .rollback => if (!in_tx and !savepointName(stmt.sql()) and !andChain(stmt.sql())) {
+        .commit, .rollback => if (!in_tx and !cmd.to_savepoint and !cmd.chain) {
+            // (ROLLBACK TO a savepoint and AND CHAIN fail instead.)
             try s.notice(sink, .{
                 .level = .warning,
                 .sqlstate = "25P01".*,
@@ -305,7 +294,7 @@ fn enter(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, more: bool, sink
         .savepoint, .release, .vacuum, .attach, .detach, .pragma, .set, .reset, .show, .use => {},
         else => if (!in_tx and more) {
             s.db.exec("BEGIN") catch {
-                try s.fail(sink, null, cmd);
+                try s.fail(sink, null);
                 return .failed;
             };
             s.implicit = true;
@@ -325,27 +314,6 @@ fn after(s: *Session, cmd: command.Command) void {
 
 fn completeBare(s: *Session, sink: anytype, cmd: command.Command) !void {
     try sink.complete(.{ .command = cmd, .rows = 0, .changes = 0, .last_insert_id = s.db.lastInsertRowid() });
-}
-
-/// Whether a COMMIT or ROLLBACK names a savepoint (ROLLBACK TO x): the
-/// word TO.
-fn savepointName(sql: []const u8) bool {
-    var words = std.mem.tokenizeAny(u8, sql, " \t\r\n;");
-    while (words.next()) |w| if (std.ascii.eqlIgnoreCase(w, "to")) return true;
-    return false;
-}
-
-/// Whether a COMMIT or ROLLBACK ends in AND CHAIN (PostgreSQL's), which
-/// fails outside a transaction rather than warns.
-fn andChain(sql: []const u8) bool {
-    var words = std.mem.tokenizeAny(u8, sql, " \t\r\n;");
-    var prev: []const u8 = "";
-    var last: []const u8 = "";
-    while (words.next()) |w| {
-        prev = last;
-        last = w;
-    }
-    return std.ascii.eqlIgnoreCase(last, "chain") and !std.ascii.eqlIgnoreCase(prev, "no");
 }
 
 /// Whether nothing but white space and semicolons is left of a script
@@ -409,6 +377,8 @@ fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) 
 fn hasResult(stmt: *const xqlite.Stmt, cmd: command.Command) bool {
     return (stmt.columnCount() > 0 or stmt.queryOfNoColumns()) and switch (cmd.verb) {
         .set, .reset, .declare, .move, .close, .prepare, .deallocate, .discard, .lock => false,
+        // (Queries of the steps a dialect makes of them.)
+        .create, .alter, .drop, .truncate, .comment => false,
         else => true,
     };
 }
@@ -416,7 +386,7 @@ fn hasResult(stmt: *const xqlite.Stmt, cmd: command.Command) bool {
 /// Report the connection's last error for the statement at `at` (null:
 /// no offset), and mark a failed transaction, or roll back the implicit
 /// one.
-fn fail(s: *Session, sink: anytype, at: ?usize, cmd: command.Command) !void {
+fn fail(s: *Session, sink: anytype, at: ?usize) !void {
     const info = s.db.lastError() orelse xqlite.ErrorInfo{ .code = .@"error", .message = "unknown error", .offset = null };
     defer s.markFailed();
     try sink.failed(.{
@@ -426,7 +396,6 @@ fn fail(s: *Session, sink: anytype, at: ?usize, cmd: command.Command) !void {
         .message = info.message,
         .fields_at = info.fields_at,
         .offset = if (at) |a| if (info.offset) |o| a + o else null else null,
-        .command = cmd,
     });
 }
 
@@ -457,7 +426,7 @@ pub const Prepared = struct {
     session: *Session,
     /// Null for SQL without a statement (an empty query).
     stmt: ?xqlite.Stmt,
-    /// What the text says (classify()).
+    /// What it is (Stmt.command()).
     command: command.Command,
     arena: std.heap.ArenaAllocator,
     /// The SQL, copied.
@@ -526,10 +495,10 @@ pub const Prepared = struct {
         var has_row: bool = undefined;
         if (!p.running) {
             if (s.admit(p.command) == .refuse) {
-                try s.refuse(sink, p.command);
+                try s.refuse(sink);
                 return .failed;
             }
-            switch (try s.enter(st, p.command, true, sink)) {
+            switch (try s.enter(p.command, true, sink)) {
                 .run => {},
                 .done => return .complete,
                 .failed => return .failed,
@@ -567,7 +536,7 @@ pub const Prepared = struct {
     }
 
     fn failed(p: *Prepared, sink: anytype) !Outcome {
-        try p.session.fail(sink, 0, p.command);
+        try p.session.fail(sink, 0);
         p.reset();
         return .failed;
     }
@@ -616,19 +585,18 @@ pub const Prepared = struct {
 /// would. The errors are the sink's and OutOfMemory. Close the result
 /// with Prepared.close() before the session.
 pub fn prepare(s: *Session, sql: []const u8, sink: anytype) !?*Prepared {
-    const cmd = cmd: {
+    if (s.aborted) {
         // classify() reads NUL-terminated text.
         const z = try s.gpa.dupeSentinel(u8, sql, 0);
         defer s.gpa.free(z);
-        break :cmd command.classify(z);
-    };
-    if (s.admit(cmd) == .refuse) {
-        try s.refuse(sink, cmd);
-        return null;
+        if (s.admit(command.classify(z)) == .refuse) {
+            try s.refuse(sink);
+            return null;
+        }
     }
     const p = try s.gpa.create(Prepared);
     errdefer s.gpa.destroy(p);
-    p.* = .{ .session = s, .stmt = null, .command = cmd, .arena = .init(s.gpa), .sql = "", .columns = &.{} };
+    p.* = .{ .session = s, .stmt = null, .command = .{ .verb = .other }, .arena = .init(s.gpa), .sql = "", .columns = &.{} };
     errdefer p.arena.deinit();
     p.sql = try p.arena.allocator().dupe(u8, sql);
     p.stmt = s.db.prepare(sql) catch |err| switch (err) {
@@ -641,7 +609,6 @@ pub fn prepare(s: *Session, sql: []const u8, sink: anytype) !?*Prepared {
                 .code = .@"error",
                 .message = "cannot insert multiple commands into a prepared statement",
                 .offset = null,
-                .command = cmd,
             });
             s.markFailed();
             p.arena.deinit();
@@ -649,14 +616,14 @@ pub fn prepare(s: *Session, sql: []const u8, sink: anytype) !?*Prepared {
             return null;
         },
         else => {
-            try s.fail(sink, 0, cmd);
+            try s.fail(sink, 0);
             p.arena.deinit();
             s.gpa.destroy(p);
             return null;
         },
     };
     errdefer if (p.stmt) |*st| st.finalize();
-    if (p.stmt) |*st| p.command = try s.commandOf(st, cmd);
+    if (p.stmt) |*st| p.command = st.command();
     if (p.stmt) |*st| if (hasResult(st, p.command)) try p.describe();
     return p;
 }
@@ -737,6 +704,126 @@ test "run: a script's statements, their columns, rows and counts" {
         \\
     );
     try testing.expectEqual(Status.idle, s.status());
+}
+
+test "run: the command of each statement, as its dialect parses it" {
+    const T = struct {
+        /// `script`'s statements, each with the command it is.
+        fn expect(d: xqlite.Dialect, script: []const [2][]const u8) !void {
+            if (!d.built()) return;
+            var s = try Session.open(testing.allocator, testing.io, ":memory:", .{ .open = .{ .dialect = d } });
+            defer s.close();
+            var failed: usize = 0;
+            for (script) |x| {
+                var stmt = s.db.prepare(x[0]) catch {
+                    std.debug.print("{t}: {s}: {s}\n", .{ d, x[0], if (s.db.lastError()) |e| e.message else "" });
+                    failed += 1;
+                    continue;
+                };
+                defer stmt.finalize();
+                var buf: [32]u8 = undefined;
+                var w: std.Io.Writer = .fixed(&buf);
+                const c = stmt.command();
+                try c.format(&w);
+                if (c.as_query) try w.writeAll(" AS");
+                if (c.to_savepoint) try w.writeAll(" TO");
+                if (c.chain) try w.writeAll(" CHAIN");
+                if (!std.mem.eql(u8, x[1], w.buffered())) {
+                    std.debug.print("{t}: {s}: {s}, not {s}\n", .{ d, x[0], w.buffered(), x[1] });
+                    failed += 1;
+                }
+                while (try stmt.step()) {}
+            }
+            try testing.expectEqual(@as(usize, 0), failed);
+        }
+    };
+    try T.expect(.sqlite, &.{
+        .{ "CREATE TABLE t(a, b)", "CREATE TABLE" },
+        .{ "CREATE TEMP TABLE u AS SELECT 1 AS a", "CREATE TABLE AS" },
+        .{ "CREATE UNIQUE INDEX i ON t(a)", "CREATE INDEX" },
+        .{ "CREATE VIEW v AS SELECT * FROM t", "CREATE VIEW" },
+        .{ "CREATE TRIGGER g AFTER INSERT ON t BEGIN DELETE FROM t WHERE 0; END", "CREATE TRIGGER" },
+        .{ "/* DELETE */ REPLACE INTO t VALUES (1, 2)", "INSERT" },
+        .{ "WITH x AS (SELECT 1) UPDATE t SET a = 2", "UPDATE" },
+        .{ "WITH x AS (SELECT 1) SELECT * FROM x", "SELECT" },
+        .{ "VALUES (1)", "SELECT" },
+        .{ "EXPLAIN SELECT 1", "EXPLAIN" },
+        .{ "BEGIN", "BEGIN" },
+        .{ "SAVEPOINT s", "SAVEPOINT" },
+        .{ "ROLLBACK TO s", "ROLLBACK TO" },
+        .{ "RELEASE s", "RELEASE" },
+        .{ "END", "COMMIT" },
+        .{ "ALTER TABLE t ADD COLUMN c", "ALTER TABLE" },
+        .{ "PRAGMA user_version", "PRAGMA" },
+        .{ "ANALYZE", "ANALYZE" },
+        .{ "DROP VIEW v", "DROP VIEW" },
+    });
+    try T.expect(.postgres, &.{
+        .{ "CREATE TABLE t(a int, b text)", "CREATE TABLE" },
+        .{ "CREATE TABLE u AS SELECT 1 AS a", "CREATE TABLE AS" },
+        .{ "SELECT 1 AS a INTO w", "CREATE TABLE AS" },
+        .{ "CREATE SCHEMA s", "CREATE SCHEMA" },
+        .{ "CREATE TYPE m AS ENUM ('a')", "CREATE TYPE" },
+        .{ "CREATE SEQUENCE q", "CREATE SEQUENCE" },
+        .{ "WITH x AS (INSERT INTO t VALUES (1, 'x') RETURNING a) SELECT * FROM x", "SELECT" },
+        .{ "WITH x AS (SELECT 1 AS a) DELETE FROM t USING x WHERE t.a = x.a", "DELETE" },
+        .{ "MERGE INTO t USING u ON t.a = u.a WHEN NOT MATCHED THEN INSERT VALUES (u.a, 'm')", "MERGE" },
+        .{ "TRUNCATE t", "TRUNCATE" },
+        .{ "SET search_path = public", "SET" },
+        .{ "SHOW search_path", "SHOW" },
+        .{ "RESET search_path", "RESET" },
+        .{ "COMMENT ON TABLE t IS 'x'", "COMMENT" },
+        .{ "PREPARE p AS INSERT INTO t VALUES ($1, 'p')", "PREPARE" },
+        .{ "EXECUTE p(1)", "INSERT" },
+        .{ "DEALLOCATE PREPARE ALL", "DEALLOCATE ALL" },
+        .{ "START TRANSACTION", "BEGIN" },
+        .{ "DECLARE c CURSOR FOR SELECT a FROM t", "DECLARE" },
+        .{ "FETCH c", "FETCH" },
+        .{ "MOVE c", "MOVE" },
+        .{ "CLOSE ALL", "CLOSE ALL" },
+        .{ "LOCK t", "LOCK TABLE" },
+        .{ "SET CONSTRAINTS ALL DEFERRED", "SET CONSTRAINTS" },
+        .{ "COMMIT AND CHAIN", "COMMIT CHAIN" },
+        .{ "ABORT AND NO CHAIN", "ROLLBACK" },
+        .{ "DISCARD TEMPORARY", "DISCARD TEMP" },
+        .{ "EXPLAIN SELECT 1", "EXPLAIN" },
+        .{ "DROP TYPE m", "DROP TYPE" },
+        .{ "DROP TABLE t, u", "DROP TABLE" },
+        .{ "ANALYZE", "ANALYZE" },
+    });
+    try T.expect(.mariadb, &.{
+        .{ "CREATE TABLE t(a INT AUTO_INCREMENT PRIMARY KEY, b TEXT)", "CREATE TABLE" },
+        .{ "CREATE UNIQUE INDEX i ON t(a)", "CREATE INDEX" },
+        .{ "CREATE OR REPLACE VIEW v AS SELECT a FROM t", "CREATE VIEW" },
+        .{ "CREATE DATABASE d", "CREATE DATABASE" },
+        .{ "REPLACE INTO t VALUES (1, 'x')", "INSERT" },
+        .{ "SHOW TABLES", "SHOW" },
+        .{ "SET @x = 1", "SET" },
+        .{ "USE d", "USE" },
+        .{ "START TRANSACTION", "BEGIN" },
+        .{ "ROLLBACK AND CHAIN", "ROLLBACK CHAIN" },
+        .{ "COMMIT", "COMMIT" },
+        .{ "TRUNCATE TABLE main.t", "TRUNCATE" },
+        .{ "ALTER TABLE main.t ADD COLUMN c INT", "ALTER TABLE" },
+        .{ "DROP DATABASE d", "DROP DATABASE" },
+    });
+    try T.expect(.mssql, &.{
+        .{ "CREATE TABLE t(a INT IDENTITY PRIMARY KEY, b INT)", "CREATE TABLE" },
+        .{ "INSERT INTO t(b) VALUES (1)", "INSERT" },
+        .{ "SELECT b INTO u FROM t", "CREATE TABLE AS" },
+        .{ "MERGE INTO t USING u ON t.b = u.b WHEN MATCHED THEN UPDATE SET b = 2;", "MERGE" },
+        .{ "BEGIN TRAN", "BEGIN" },
+        .{ "ROLLBACK", "ROLLBACK" },
+        .{ "DROP TABLE t", "DROP TABLE" },
+    });
+    try T.expect(.oracle, &.{
+        .{ "CREATE TABLE t(a NUMBER(5) PRIMARY KEY, b VARCHAR2(10))", "CREATE TABLE" },
+        .{ "INSERT INTO t VALUES (1, 'x')", "INSERT" },
+        .{ "MERGE INTO t USING (SELECT 1 AS a FROM dual) s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET b = 'y'", "MERGE" },
+        .{ "COMMENT ON TABLE t IS 'c'", "COMMENT" },
+        .{ "COMMIT", "COMMIT" },
+        .{ "DROP TABLE t", "DROP TABLE" },
+    });
 }
 
 test "run: PostgreSQL's failed transactions" {

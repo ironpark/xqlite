@@ -44,6 +44,7 @@
 //! pg_cursors (catalog_views.zig) reads xq_pg_cursors().
 
 const std = @import("std");
+const ir = @import("../../ir/ir.zig");
 const int = @import("../../sql/sqlite_int.zig");
 const tree = @import("../../ir/tree.zig");
 const lower = @import("../../ir/lower.zig");
@@ -377,18 +378,22 @@ pub fn closeAll(db: *int.Sqlite3) void {
 pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     if (isWord(ps, t, "declare")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .declare });
         try declare(ps);
         return true;
     }
     if (isWord(ps, t, "fetch")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .fetch });
         try fetchStmt(ps, false);
         return true;
     }
     if (isWord(ps, t, "move")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .move });
         try fetchStmt(ps, true);
         return true;
     }
     if (isWord(ps, t, "close")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .close, .object = if (isWord(ps, ps.c.peekAt(1), "all")) "ALL" else "" });
         try close(ps);
         return true;
     }

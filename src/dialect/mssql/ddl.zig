@@ -47,6 +47,14 @@ const Expr = tree.Expr;
 const Name = tree.Name;
 const sequence = catalog.sequence;
 
+/// Record CREATE, ALTER or DROP of the kind of object named here, if one
+/// is.
+fn recordObject(s: *Parser, verb: @import("../../sql/command.zig").Verb) void {
+    inline for (.{ "TABLE", "VIEW", "INDEX", "SEQUENCE", "SCHEMA", "USER" }) |k| {
+        if (s.c.isKw(k)) ir.stmt.command(s.p, .{ .verb = verb, .object = k });
+    }
+}
+
 /// CREATE ...
 pub fn create(s: *Parser) Error!void {
     try s.c.expectKw("CREATE");
@@ -54,12 +62,14 @@ pub fn create(s: *Parser) Error!void {
     if (try s.c.optKws(&.{ "OR", "ALTER" })) {
         or_alter = true;
     }
+    recordObject(s, .create);
     if (s.c.isKw("TABLE")) return createTable(s);
     if (s.c.isKw("VIEW")) return createView(s, or_alter, false);
     if (s.c.isKw("SEQUENCE")) return createSequence(s);
     if (s.c.isKw("SCHEMA")) return schemas.create(s);
     const unique = s.c.eatKw("UNIQUE");
     _ = s.c.eatKw("CLUSTERED") or s.c.eatKw("NONCLUSTERED");
+    recordObject(s, .create);
     if (s.c.isKw("INDEX")) return createIndex(s, unique);
     if (s.c.isAnyKw(&.{ "PROCEDURE", "PROC", "FUNCTION", "TRIGGER", "TYPE", "DATABASE", "SYNONYM", "LOGIN", "USER", "ROLE" })) {
         return s.c.fail(null, "xqlite: CREATE {s} is not supported in the T-SQL dialect", .{s.c.text(s.c.peek())});
@@ -70,6 +80,7 @@ pub fn create(s: *Parser) Error!void {
 /// ALTER TABLE / ALTER VIEW.
 pub fn alter(s: *Parser) Error!void {
     try s.c.expectKw("ALTER");
+    recordObject(s, .alter);
     if (s.c.isKw("VIEW")) return createView(s, true, true);
     if (s.c.isKw("TABLE")) return alterTable(s);
     if (s.c.isKw("SCHEMA")) return schemas.transfer(s);
@@ -535,6 +546,7 @@ fn createSequence(s: *Parser) Error!void {
 /// DROP SEQUENCE s.
 pub fn drop(s: *Parser) Error!void {
     try s.c.expectKw("DROP");
+    recordObject(s, .drop);
     if (s.c.isKw("SCHEMA")) return schemas.drop(s);
     const kind: tree.ObjectKind = if (s.c.eatKw("TABLE")) .table else if (s.c.eatKw("VIEW")) .view else if (s.c.eatKw("INDEX")) .index else if (s.c.eatKw("SEQUENCE")) .sequence else {
         if (s.c.isAnyKw(&.{ "PROCEDURE", "PROC", "FUNCTION", "TRIGGER", "TYPE", "DATABASE" })) return s.c.fail(null, "xqlite: DROP {s} is not supported in the T-SQL dialect", .{s.c.text(s.c.peek())});

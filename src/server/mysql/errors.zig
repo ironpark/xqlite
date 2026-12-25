@@ -89,7 +89,7 @@ pub fn sqlstateOf(number: u16) *const [5]u8 {
 
 test of {
     const F = server.Session.Failure;
-    const base: F = .{ .sqlstate = "42P01".*, .number = 1146, .code = .@"error", .message = "", .offset = null, .command = .{ .verb = .select } };
+    const base: F = .{ .sqlstate = "42P01".*, .number = 1146, .code = .@"error", .message = "", .offset = null };
     try std.testing.expectEqual(@as(u16, 1146), of(base).number);
     try std.testing.expectEqualStrings("42S02", of(base).sqlstate);
     var f = base;

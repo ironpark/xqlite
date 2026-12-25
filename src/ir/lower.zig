@@ -89,6 +89,37 @@ pub const Origins = struct {
     pub const FromTerm = struct { list: *SrcList, i: usize };
 };
 
+/// What the statement of tree `s` is.
+pub fn commandOf(s: tree.Stmt) Command {
+    return switch (s) {
+        .select => .{ .verb = .select },
+        .insert => .{ .verb = .insert },
+        .update => .{ .verb = .update },
+        .delete => .{ .verb = .delete },
+        .begin => .{ .verb = .begin },
+        .commit => .{ .verb = .commit },
+        .rollback => .{ .verb = .rollback },
+        .rollback_to => .{ .verb = .rollback, .to_savepoint = true },
+        .savepoint => .{ .verb = .savepoint },
+        .release => .{ .verb = .release },
+        .create_table => |x| .{ .verb = .create, .object = "TABLE", .as_query = x.as_select != null },
+        .create_index => .{ .verb = .create, .object = "INDEX" },
+        .create_view => .{ .verb = .create, .object = "VIEW" },
+        .create_sequence => .{ .verb = .create, .object = "SEQUENCE" },
+        .alter_table => .{ .verb = .alter, .object = "TABLE" },
+        .drop => |x| .{ .verb = .drop, .object = switch (x.kind) {
+            .table => "TABLE",
+            .view => "VIEW",
+            .index => "INDEX",
+            .sequence => "SEQUENCE",
+        } },
+        .truncate => .{ .verb = .truncate },
+        .explain => .{ .verb = .explain },
+    };
+}
+
+const Command = @import("../sql/command.zig").Command;
+
 pub const Lowerer = struct {
     p: *Parse,
     /// The text the positions of the tree are offsets of.
@@ -215,6 +246,7 @@ pub const Lowerer = struct {
     /// ir.stmt.finishCoding()).
     pub fn statement(l: *Lowerer, s: tree.Stmt) Error!void {
         const p = l.p;
+        ir.stmt.command(p, commandOf(s));
         switch (s) {
             // Lowering looks at the schema (identity and NOT NULL
             // columns): read it first.

@@ -107,26 +107,35 @@ pub fn statement(s: *Parser) Error!void {
         try s.lowerStmt(if (t.isKw("UPDATE")) try dml.update(s) else if (t.isKw("DELETE")) try dml.delete(s) else try dml.insert(s));
         return session.keepOpen(s);
     }
-    if (t.isKw("TRUNCATE")) return dml.truncate(s);
+    if (t.isKw("TRUNCATE")) {
+        ir.stmt.command(s.p, .{ .verb = .truncate });
+        return dml.truncate(s);
+    }
     if (t.isKw("CREATE")) return create(s);
     if (t.isKw("DROP")) return drop(s);
     if (t.isKw("ALTER")) {
+        ir.stmt.command(s.p, .{ .verb = .alter, .object = "TABLE" });
         s.c.skip();
         if (s.c.isKw("ONLINE")) s.c.skip();
         if (s.c.isKw("SEQUENCE")) return s.c.fail(null, "xqlite: ALTER SEQUENCE is not supported", .{});
         return ddl.alterTable(s);
     }
     if (t.isKw("RENAME")) {
+        ir.stmt.command(s.p, .{ .verb = .alter, .object = "TABLE" });
         s.c.skip();
         return ddl.renameTableStmt(s);
     }
     if (t.isAnyKw(&.{ "START", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE" })) {
         return session.transaction(s);
     }
+    inline for (.{ .set, .show, .use, .analyze }) |v| {
+        if (s.c.isKw(@tagName(v))) ir.stmt.command(s.p, .{ .verb = v });
+    }
     if (t.isKw("SET")) return session.set(s);
     if (t.isKw("SHOW")) return session.show(s);
     if (t.isKw("USE")) return databases.use(s);
     if (t.isAnyKw(&.{ "DESCRIBE", "DESC", "EXPLAIN" })) {
+        ir.stmt.command(s.p, .{ .verb = .explain });
         if (try session.describe(s)) return;
         s.c.skip();
         while (s.c.eatKw("EXTENDED") or s.c.eatKw("PARTITIONS") or s.c.eatKw("ANALYZE")) {}
@@ -137,7 +146,10 @@ pub fn statement(s: *Parser) Error!void {
         ir.stmt.setExplain(s.p, .query_plan);
         return statement(s);
     }
-    if (t.isKw("LOCK") or t.isKw("UNLOCK")) return session.lockTables(s);
+    if (t.isKw("LOCK") or t.isKw("UNLOCK")) {
+        ir.stmt.command(s.p, .{ .verb = .lock, .object = "TABLE" });
+        return session.lockTables(s);
+    }
     if (t.isKw("ANALYZE")) return session.analyzeTable(s);
     if (t.isKw("DO")) {
         s.c.skip();
@@ -147,6 +159,13 @@ pub fn statement(s: *Parser) Error!void {
     return s.c.syntaxError();
 }
 
+/// Record CREATE or DROP of the kind of object named here, if one is.
+fn recordObject(s: *Parser, verb: @import("../../sql/command.zig").Verb) void {
+    inline for (.{ .{ "TABLE", "TABLE" }, .{ "TABLES", "TABLE" }, .{ "VIEW", "VIEW" }, .{ "INDEX", "INDEX" }, .{ "SEQUENCE", "SEQUENCE" }, .{ "DATABASE", "DATABASE" }, .{ "SCHEMA", "DATABASE" } }) |k| {
+        if (s.c.isKw(k[0])) ir.stmt.command(s.p, .{ .verb = verb, .object = k[1] });
+    }
+}
+
 fn create(s: *Parser) Error!void {
     try s.c.expectKw("CREATE");
     var or_replace = false;
@@ -154,6 +173,7 @@ fn create(s: *Parser) Error!void {
         or_replace = true;
     }
     const temp = s.c.eatKw("TEMPORARY") or s.c.eatKw("TEMP");
+    recordObject(s, .create);
     if (s.c.isKw("TABLE")) return ddl.createTable(s, temp, or_replace);
     if (!temp and (s.c.isKw("DATABASE") or s.c.isKw("SCHEMA"))) return databases.create(s, or_replace);
     if (s.c.isKw("SEQUENCE")) {
@@ -163,6 +183,7 @@ fn create(s: *Parser) Error!void {
     if (!temp) {
         const unique = s.c.eatKw("UNIQUE");
         if (!unique) _ = s.c.eatKw("FULLTEXT") or s.c.eatKw("SPATIAL");
+        recordObject(s, .create);
         if (s.c.isKw("INDEX")) return ddl.createIndex(s, unique);
         if (unique) return s.c.syntaxError();
     }
@@ -177,6 +198,7 @@ fn create(s: *Parser) Error!void {
         // DEFINER = user@host / CURRENT_USER.
         while (!s.atStmtEnd() and !s.c.isKw("VIEW") and !s.c.isKw("SQL") and !s.c.isKw("ALGORITHM")) s.c.skip();
     }
+    recordObject(s, .create);
     if (s.c.isKw("VIEW")) return ddl.createView(s, or_replace, temp);
     if (s.c.isAnyKw(&.{ "TRIGGER", "PROCEDURE", "FUNCTION", "EVENT" })) {
         return s.c.fail(null, "xqlite: CREATE {s} is not supported in the MariaDB dialect", .{s.c.text(s.c.peek())});
@@ -187,6 +209,7 @@ fn create(s: *Parser) Error!void {
 fn drop(s: *Parser) Error!void {
     try s.c.expectKw("DROP");
     _ = s.c.eatKw("TEMPORARY");
+    recordObject(s, .drop);
     if (s.c.isKw("TABLE") or s.c.isKw("TABLES")) return ddl.dropTable(s, false);
     if (s.c.isKw("VIEW")) return ddl.dropTable(s, true);
     if (s.c.isKw("INDEX")) return ddl.dropIndex(s);

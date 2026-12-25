@@ -19,6 +19,7 @@
 //! (state.user), whose schema is main itself.
 
 const std = @import("std");
+const ir = @import("../../ir/ir.zig");
 const int = @import("../../sql/sqlite_int.zig");
 const tree = @import("../../ir/tree.zig");
 const lower = @import("../../ir/lower.zig");
@@ -45,18 +46,22 @@ fn eq(a: []const u8, b: []const u8) bool {
 pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     if (t.isKw("create") and ps.c.isKwAt(1, "user")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .create, .object = "USER" });
         try createUser(ps);
         return true;
     }
     if (t.isKw("drop") and ps.c.isKwAt(1, "user")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .drop, .object = "USER" });
         try dropUser(ps);
         return true;
     }
     if (t.isKw("alter") and ps.c.isKwAt(1, "user")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .alter, .object = "USER" });
         try alterUser(ps);
         return true;
     }
     if (t.isKw("alter") and ps.c.isKwAt(1, "session") and ps.c.isKwAt(2, "set")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .alter });
         return alterSession(ps);
     }
     return false;

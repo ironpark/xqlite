@@ -465,6 +465,8 @@ test "pg: startup, simple queries, errors, transactions" {
         \\
     , try c.query("CREATE SCHEMA s; CREATE TABLE s.a (x int); CREATE TABLE s.b (x int); DROP SCHEMA s CASCADE"));
     try testing.expectEqualStrings("T count:20\nD 3\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM fruit"));
+    // Nor has DDL one: the steps of ADD FOREIGN KEY are queries.
+    try testing.expectEqualStrings("C CREATE TABLE\nC CREATE TABLE\nC ALTER TABLE\nC DROP TABLE\nZ I\n", try c.query("CREATE TABLE fa (id int PRIMARY KEY); CREATE TABLE fb (a int); ALTER TABLE fb ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES fa (id); DROP TABLE fb, fa"));
     // SET has no result (the dialect runs set_config()); COPY is refused.
     try testing.expectEqualStrings("C SET\nT application_name:25\nD pgtest2\nC SHOW\nS application_name pgtest2\nZ I\n", try c.query("SET application_name = 'pgtest2'; SHOW application_name"));
     try testing.expectEqualStrings("E 0A000 COPY is not supported by this server @1\nZ I\n", try c.query("COPY fruit TO STDOUT"));

@@ -2118,6 +2118,10 @@ pub const Parse = struct {
     /// xqlite: the rows are those of a FETCH from PostgreSQL's binary
     /// cursor (DECLARE BINARY): Vdbe.xq_binary_rows at makeReady().
     xq_binary_rows: bool = false,
+    /// xqlite: what the statement is (command.zig), as the frontend that
+    /// parsed it recorded it first (ir.stmt.command()).
+    /// Vdbe.xq_command at makeReady().
+    xq_command: @import("command.zig").Command = .{ .verb = .other },
     /// xqlite: the notices of the statement (util.notice()), in the
     /// arena; Vdbe.xq_notices at makeReady().
     xq_notices: std.ArrayList(Notice) = .empty,

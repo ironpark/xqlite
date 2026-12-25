@@ -62,6 +62,8 @@ pub const varint = @import("xqlite_storage").varint;
 /// Byte loops sixteen bytes at a time (hex digits, searches) that the
 /// wire servers and the shell share with the engine.
 pub const simd = @import("xqlite_base").simd;
+/// What a statement is (Stmt.command()).
+pub const command = @import("sql/command.zig");
 /// The scanners of the dialects' lexers (pkg/sql/lexer), which the wire
 /// servers' scan of statement text uses too (src/server/command.zig).
 pub const sqllex = @import("sql/lexer");

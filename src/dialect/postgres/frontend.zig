@@ -55,6 +55,7 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     const toks = ps.c.src.toks;
     const first = toks[0];
     if (first.isKw("analyze")) {
+        ir.stmt.command(p, .{ .verb = .analyze });
         var i: usize = 1;
         if (toks[i].isKw("verbose")) i += 1;
         var schema: ?[]const u8 = null;
@@ -95,6 +96,11 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     // DECLARE, FETCH, MOVE, CLOSE.
     if (try @import("cursor.zig").statement(ps)) return;
     const parsed = try ps.statement();
+    // Before MERGE and WITH become their steps.
+    var cmd = lower.commandOf(parsed);
+    if (ps.merge != null and parsed != .explain) cmd = .{ .verb = .merge };
+    cmd.chain = ps.chain;
+    ir.stmt.command(p, cmd);
     // The types of the columns of the tables, for the typing of names
     // resolved (sql/typing.zig, overload.zig).
     catalog.readAll(p.db) catch |err| switch (err) {

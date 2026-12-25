@@ -897,7 +897,7 @@ fn commandComplete(b: *Backend, c: Session.Complete) !void {
     try b.out.begin('C');
     switch (c.command.verb) {
         // SELECT ... INTO: the rows it stored (counted changes).
-        .select, .values => try b.out.print("SELECT {d}", .{c.rows + c.changes}),
+        .select => try b.out.print("SELECT {d}", .{c.rows + c.changes}),
         .create => if (c.command.as_query) try b.out.print("SELECT {d}", .{c.changes}) else try b.out.print("{f}", .{c.command}),
         .insert => try b.out.print("INSERT 0 {d}", .{c.changes}),
         .update => try b.out.print("UPDATE {d}", .{c.changes}),

@@ -76,12 +76,39 @@ comptime {
 
 pub const run = driver.run(parser, compile, translateError);
 
+/// What statement `s` is; of one of several steps (MERGE, CREATE TABLE
+/// with its indexes) or of none, by its first word.
+fn commandOf(ps: *const parser.Parser, s: parser.Statement) Command {
+    if (s == .tree) return lower.commandOf(s.tree);
+    const toks = ps.c.src.toks;
+    const Words = struct {
+        sql: []const u8,
+        fn is(w: @This(), t: anytype, word: []const u8) bool {
+            return std.ascii.eqlIgnoreCase(w.sql[t.start..t.end], word);
+        }
+    };
+    const w: Words = .{ .sql = ps.c.sql };
+    for ([_]Command{ .{ .verb = .merge }, .{ .verb = .insert }, .{ .verb = .set }, .{ .verb = .comment }, .{ .verb = .lock, .object = "TABLE" } }) |c| {
+        if (w.is(toks[0], @tagName(c.verb))) return c;
+    }
+    for ([_]Command{ .{ .verb = .create }, .{ .verb = .alter } }) |c| if (w.is(toks[0], @tagName(c.verb))) {
+        for ([_][]const u8{ "TABLE", "INDEX", "VIEW", "SCHEMA" }) |k| {
+            for (toks[1..@min(toks.len, 5)]) |x| if (w.is(x, k)) return .{ .verb = c.verb, .object = k };
+        }
+        return c;
+    };
+    return .{ .verb = .other };
+}
+
+const Command = @import("../../sql/command.zig").Command;
+
 fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.CompileError!void {
     ps.p = p;
     // CREATE/DROP/ALTER USER, ALTER SESSION SET CURRENT_SCHEMA.
     const done = try session.statement(ps);
     if (done) return;
     const s = try stmt_mod.statement(ps);
+    ir.stmt.command(p, commandOf(ps, s));
     try dates.statement(ps, s);
     var l: lower.Lowerer = .init(p, sql);
     switch (s) {

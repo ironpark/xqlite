@@ -18,6 +18,7 @@
 //! order of the labels; a type is of no schema but public.
 
 const std = @import("std");
+const ir = @import("../../ir/ir.zig");
 const int = @import("../../sql/sqlite_int.zig");
 const tree = @import("../../ir/tree.zig");
 const coldef = @import("../../ir/coldef.zig");
@@ -129,6 +130,9 @@ fn isLabel(ctx: *dfunc.Context, m: *dfunc.Mem, x: []const u8) error{OutOfMemory}
 pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     if (!ps.c.isKwAt(1, "type")) return false;
+    inline for (.{ .create, .alter, .drop }) |v| {
+        if (t.isKw(@tagName(v))) ir.stmt.command(ps.p.?, .{ .verb = v, .object = "TYPE" });
+    }
     if (t.isKw("create")) {
         try create(ps);
     } else if (t.isKw("alter")) {

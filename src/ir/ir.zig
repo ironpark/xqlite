@@ -35,6 +35,7 @@
 //! builder each construct calls with which arguments; see
 //! docs/architecture.md for the frontend contract.
 
+const Command = @import("../sql/command.zig").Command;
 const std = @import("std");
 const int = @import("../sql/sqlite_int.zig");
 const util = @import("../sql/util.zig");
@@ -121,6 +122,13 @@ pub const stmt = struct {
     /// statement builder runs (parse.y's `explain` rule).
     pub fn setExplain(p: *Parse, mode: int.Explain) void {
         p.explain = mode;
+    }
+
+    /// Record what the statement being compiled is (sql/command.zig): the
+    /// first record stays, a nested parse's (the engine's own SQL) counts
+    /// for nothing.
+    pub fn command(p: *Parse, cmd: Command) void {
+        if (p.xq_command.verb == .other and p.nested == 0) p.xq_command = cmd;
     }
 
     /// The SELECT statement (parse.y "cmd ::= select"): generate the

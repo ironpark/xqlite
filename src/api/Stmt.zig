@@ -480,10 +480,11 @@ pub fn sql(s: *const Stmt) []const u8 {
     return engine.sqlText(s.vm) orelse "";
 }
 
-/// The text the statement's command is named after (a protocol's
-/// command tag): the statement PostgreSQL's EXECUTE runs, else sql().
-pub fn commandSql(s: *const Stmt) []const u8 {
-    return engine.commandSql(s.vm) orelse "";
+/// What the statement is (its verb, the kind of object of DDL), as its
+/// dialect parsed it: what a protocol names in its report of completion.
+/// PostgreSQL's EXECUTE is the statement it runs.
+pub fn command(s: *const Stmt) @import("../sql/command.zig").Command {
+    return engine.command(s.vm);
 }
 
 /// Whether the statement makes no direct change to the database

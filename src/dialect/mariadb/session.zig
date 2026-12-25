@@ -400,15 +400,19 @@ fn beginTransaction(s: *Parser) Error!void {
 pub fn transaction(s: *Parser) Error!void {
     if (try s.c.optKws(&.{ "START", "TRANSACTION" })) {
         while (!s.atStmtEnd()) s.c.skip(); // READ ONLY|WRITE, WITH CONSISTENT SNAPSHOT
+        ir.stmt.command(s.p, .{ .verb = .begin });
         return beginTransaction(s);
     }
     if (s.c.eatKw("BEGIN")) {
         _ = s.c.eatKw("WORK");
+        ir.stmt.command(s.p, .{ .verb = .begin });
         return beginTransaction(s);
     }
     if (s.c.eatKw("COMMIT")) {
         _ = s.c.eatKw("WORK");
-        return endTransaction(s, false, try chainRelease(s));
+        const chain = try chainRelease(s);
+        ir.stmt.command(s.p, .{ .verb = .commit, .chain = chain });
+        return endTransaction(s, false, chain);
     }
     if (s.c.eatKw("ROLLBACK")) {
         _ = s.c.eatKw("WORK");
@@ -417,7 +421,9 @@ pub fn transaction(s: *Parser) Error!void {
             const n = try s.nameOf(try s.name());
             return s.lowerStmt(.{ .rollback_to = n });
         }
-        return endTransaction(s, true, try chainRelease(s));
+        const chain = try chainRelease(s);
+        ir.stmt.command(s.p, .{ .verb = .rollback, .chain = chain });
+        return endTransaction(s, true, chain);
     }
     if (s.c.eatKw("SAVEPOINT")) {
         const n = try s.nameOf(try s.name());

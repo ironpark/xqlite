@@ -95,6 +95,9 @@ pub fn statement(s: *Parser) Error!void {
         if (s.c.isKw("MERGE")) return s.c.fail(null, "xqlite: WITH ... MERGE is not supported", .{});
         return s.c.syntaxError();
     }
+    inline for (.{ .merge, .begin, .commit, .rollback, .set, .declare, .use }) |v| {
+        if (s.c.isKw(@tagName(v))) ir.stmt.command(s.p, .{ .verb = v });
+    }
     if (t.isKw("SELECT") or t.kind == .lparen) return selectStatement(s, null);
     if (t.isKw("INSERT")) return s.lowerStmt(try dml.insert(s, null));
     if (t.isKw("UPDATE")) return s.lowerStmt(try dml.update(s, null));
@@ -107,12 +110,18 @@ pub fn statement(s: *Parser) Error!void {
     if (t.isKw("BEGIN")) return session.begin(s);
     if (t.isKw("COMMIT")) return session.commit(s);
     if (t.isKw("ROLLBACK")) return session.rollback(s);
-    if (t.isKw("SAVE")) return session.save(s);
+    if (t.isKw("SAVE")) {
+        ir.stmt.command(s.p, .{ .verb = .savepoint });
+        return session.save(s);
+    }
     if (t.isKw("SET")) return session.set(s);
     if (t.isKw("DECLARE")) return session.declare(s);
     if (t.isKw("PRINT")) return session.print(s);
     if (t.isKw("USE")) return session.use(s);
-    if (t.isKw("EXEC") or t.isKw("EXECUTE")) return session.exec(s);
+    if (t.isKw("EXEC") or t.isKw("EXECUTE")) {
+        ir.stmt.command(s.p, .{ .verb = .execute });
+        return session.exec(s);
+    }
     if (t.isAnyKw(&.{ "GRANT", "REVOKE", "DENY" })) {
         if (s.element_schema != null) return schemas.skipPermission(s);
         return s.c.fail(null, "xqlite: {s} is not supported (xqlite has no permissions)", .{s.c.text(t)});

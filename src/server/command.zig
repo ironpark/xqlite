@@ -1,84 +1,21 @@
-//! What a statement does, from its text, for the reports the protocols
-//! send when it completes: PostgreSQL's command tag (`INSERT 0 3`,
-//! `UPDATE 2`, `CREATE TABLE`), MySQL's OK packet, TDS's DONE token.
+//! What a statement does, from its text, where that must be known before
+//! it is compiled, or though it does not compile: in PostgreSQL's failed
+//! transaction only ROLLBACK and COMMIT are let through. (Of a compiled
+//! statement the engine tells it: Stmt.command().)
 //!
 //! The leading keywords decide, after comments and a WITH clause: the
 //! statement `WITH x AS (...) DELETE FROM t ...` is a DELETE. The scan
 //! is no one dialect's but knows the quotes of every one ('...', "...",
 //! `...`, [...], a doubled quote standing for one) so that a keyword
 //! inside a string or name is not taken for the statement's. (A MySQL
-//! backslash escape, `'it\'s'`, is not one: what it can mistake is a
-//! report, not what runs.)
-//! (Which rows a statement changes is the engine's to say:
-//! Stmt.countsChanges().)
+//! backslash escape, `'it\'s'`, is not one.)
 
 const std = @import("std");
 const sqllex = @import("xqlite").sqllex;
 
-pub const Verb = enum {
-    select,
-    insert,
-    update,
-    delete,
-    merge,
-    /// A VALUES statement (a query).
-    values,
-    create,
-    drop,
-    alter,
-    truncate,
-    begin,
-    commit,
-    rollback,
-    savepoint,
-    release,
-    set,
-    /// RESET (PostgreSQL's), a SET of the default.
-    reset,
-    show,
-    /// COMMENT ON (PostgreSQL's, Oracle's).
-    comment,
-    explain,
-    pragma,
-    attach,
-    detach,
-    vacuum,
-    analyze,
-    reindex,
-    use,
-    declare,
-    execute,
-    /// PostgreSQL's cursors: FETCH, MOVE, CLOSE (`CLOSE ALL`: object "ALL").
-    fetch,
-    move,
-    close,
-    /// PostgreSQL's PREPARE, DEALLOCATE (`ALL`), DISCARD (object `ALL`,
-    /// `PLANS`, `SEQUENCES`, `TEMP`), LOCK (object `TABLE`).
-    prepare,
-    deallocate,
-    discard,
-    lock,
-    other,
-};
-
-pub const Command = struct {
-    verb: Verb,
-    /// For CREATE, DROP and ALTER, the kind of object, upper case and
-    /// without modifiers (`CREATE UNIQUE INDEX` is "INDEX", `CREATE OR
-    /// REPLACE VIEW` is "VIEW"); empty for another verb or a kind not
-    /// known. Static.
-    object: []const u8 = "",
-    /// CREATE TABLE ... AS query (PostgreSQL's tag is `SELECT n`).
-    as_query: bool = false,
-
-    /// The words of the command upper case, as PostgreSQL's command tag
-    /// has them ("CREATE TABLE", "SELECT"; START TRANSACTION is "BEGIN").
-    pub fn format(c: *const Command, w: *std.Io.Writer) std.Io.Writer.Error!void {
-        var name: [16]u8 = undefined;
-        try w.writeAll(std.ascii.upperString(&name, @tagName(c.verb)));
-        if (c.object.len > 0) try w.print(" {s}", .{c.object});
-    }
-};
+const engine = @import("xqlite").command;
+pub const Verb = engine.Verb;
+pub const Command = engine.Command;
 
 /// The verbs written otherwise than their name.
 const aliases = std.StaticStringMap(Verb).initComptime(.{
@@ -92,6 +29,7 @@ const aliases = std.StaticStringMap(Verb).initComptime(.{
     .{ "desc", .show },
     .{ "describe", .show },
     .{ "table", .select },
+    .{ "values", .select },
     .{ "save", .savepoint },
 });
 
@@ -194,7 +132,7 @@ fn afterWith(s: *Scanner) Verb {
             .close => after_paren = true,
             .word => |w| {
                 if (after_paren) {
-                    for ([_]Verb{ .select, .insert, .update, .delete, .merge, .values }) |v| {
+                    for ([_]Verb{ .select, .insert, .update, .delete, .merge }) |v| {
                         if (std.ascii.eqlIgnoreCase(w, @tagName(v))) return v;
                     }
                 }
@@ -311,7 +249,7 @@ test "classify" {
     try T.expect("end", .commit, "");
     try T.expect("REPLACE INTO t VALUES(1)", .insert, "");
     try T.expect("EXEC sp_who", .execute, "");
-    try T.expect("VALUES (1), (2)", .values, "");
+    try T.expect("VALUES (1), (2)", .select, "");
     try T.expect("MERGE INTO t USING s ON (1=1) WHEN MATCHED THEN DELETE", .merge, "");
     try T.expect("", .other, "");
     // Quoted names with doubled quotes, comments, a comment left open.

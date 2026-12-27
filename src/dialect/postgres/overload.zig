@@ -24,6 +24,8 @@
 //!    ORDER BY of a query, an aggregate and a window); intervals (BLOBs)
 //!    compare by their keys and sort as BLOBs (an older database's TEXT
 //!    in the collation xq_pg_interval): "intervals" below;
+//!  - values of an enum compare and sort in the order of its labels, a
+//!    collation of the type (enums.zig), min() and max() by it;
 //!  - an argument of a function that builds JSON (to_json(),
 //!    json_build_object(), json_agg(), xq_pg_row_json() ... : builders)
 //!    is wrapped so that the function sees what it is (jfuncs.zig):
@@ -72,6 +74,7 @@ const numeric = @import("repr/numeric.zig");
 const operand = @import("operand.zig");
 const integer = @import("integer.zig");
 const formatting = @import("formatting.zig");
+const enums = @import("enums.zig");
 
 const TK = int.TK;
 const Expr = int.Expr;
@@ -100,10 +103,10 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
         TK.PLUS, TK.STAR, TK.SLASH, TK.REM, TK.UMINUS, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => arith(c, e),
         TK.EQ, TK.NE, TK.LT, TK.LE, TK.GT, TK.GE, TK.IS, TK.ISNOT => compare(c, e),
         TK.FUNCTION, TK.AGG_FUNCTION => call(c, e),
-        TK.IN => try boolList(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
+        TK.IN => try boolList(c, e) or try enums.listOf(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
         TK.BETWEEN => {
             const b = try boolBetween(c, e);
-            return try dtcompare.list(c, e) or try repr.list(c, e) or b;
+            return try enums.listOf(c, e) or try dtcompare.list(c, e) or try repr.list(c, e) or b;
         },
         TK.CAST => try textCast(c, e) or try repr.cast(c, e),
         TK.CASE => {
@@ -116,11 +119,15 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
     };
 }
 
-/// ORDER BY an array: in its type's order; an interval, jsonb: their
+/// ORDER BY an array, an enum: in its type's order; an interval, jsonb: their
 /// descriptors' (repr.orderCollation()).
 pub fn orderCollation(c: *Ctx, id: typing.TypeId, e: *const Expr) ?[:0]const u8 {
     const t = typing.typeOf(c.p.db, id);
     if (t.logical == .array) return arrayCollation(t);
+    if (enums.ofType(c.p.db, id)) |en| return en.collation(c.p.arena) catch {
+        c.p.db.oomFault();
+        return null;
+    };
     return repr.orderCollation(c, id, e);
 }
 
@@ -324,6 +331,7 @@ fn compare(c: *Ctx, e: *Expr) Error!bool {
     const l = e.left orelse return false;
     const r = e.right orelse return false;
     if (isArray(c, l) or isArray(c, r)) return arrayCompare(c, e, l, r);
+    if (try enums.compare(c, e, l, r)) return true;
     // A boolean against a string literal: the literal read as a boolean
     // (relispartition = 'f'), not compared as text. As PostgreSQL's
     // unknown, it is read when the statement is compiled: 'xyz' fails it
@@ -537,6 +545,7 @@ fn callOf(c: *Ctx, e: *Expr) Error!bool {
     };
     if (try interval.intervalCall(c, e, n, items)) |changed| return changed;
     if (try arrayCall(c, e, n, items)) return true;
+    if (try enums.call(c, e, n, items)) return true;
     var changed = try jsonb.textArgs(c, n, items);
     if (uuid.uuid_text_args.has(n)) for (items) |*item| {
         if (try uuid.uuidText(c, item)) changed = true;

@@ -140,6 +140,12 @@ const pg: Spec = .{
     \\INSERT INTO item (doc_id, note) VALUES (1, 'n1'), (1, 'n2'), (2, 'n3');
     \\CREATE TABLE tok (u uuid PRIMARY KEY DEFAULT gen_random_uuid(), v uuid UNIQUE CHECK (v <> '00000000-0000-0000-0000-000000000000'), t uuid DEFAULT uuidv7());
     \\CREATE INDEX tok_text ON tok ((v::text));
+    \\CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+    \\CREATE TABLE feel (id int PRIMARY KEY, m mood CHECK (m > 'sad'), up bool GENERATED ALWAYS AS (m > 'ok') STORED);
+    \\CREATE INDEX feel_up ON feel (id) WHERE m >= 'happy';
+    \\CREATE VIEW feel_v AS SELECT id, m, up FROM feel ORDER BY m, id;
+    \\CREATE VIEW feel_x AS SELECT min(m) AS lo, greatest(max(m), 'ok') AS hi FROM feel;
+    \\INSERT INTO feel (id, m) VALUES (1, 'happy'), (2, 'ok');
     \\INSERT INTO tok (v) VALUES ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'), ('{11111111111111111111111111111111}');
     \\
     ,
@@ -155,6 +161,8 @@ const pg: Spec = .{
     \\SELECT id FROM doc INDEXED BY doc_price2 WHERE xq_dec_key(xq_dec_add(xq_dec_mul(xq_dec(price, 1000, 2), 2), 1)) = xq_dec_key(22) ORDER BY id;
     \\SELECT doc_id, id, note FROM item ORDER BY 1, 2;
     \\SELECT xq_pg_jsonb_exists(body, 'kind'), xq_pg_regex(name, '^[a-z]+$', ''), xq_pg_array_valid(tags) FROM doc ORDER BY id;
+    \\SELECT * FROM feel_v;
+    \\SELECT * FROM feel_x;
     \\SELECT hex(v), length(u), xq_postgres_uuid_extract_version(u), xq_postgres_uuid_extract_version(t) FROM tok ORDER BY v;
     \\SELECT hex(v) FROM tok INDEXED BY tok_text WHERE xq_pg_uuid_text(v) = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
     \\
@@ -174,6 +182,8 @@ const pg: Spec = .{
         "INSERT INTO doc (k, body, price) VALUES (1, jsonb('{\"kind\":1}'), -1)",
         "UPDATE doc SET k = 3000000000 WHERE id = 1",
         "INSERT INTO tok (v) VALUES (x'0102')",
+        "INSERT INTO feel (id, m) VALUES (3, 'sad')",
+        "INSERT INTO feel (id, m) VALUES (3, 'none')",
         "INSERT INTO tok (v) VALUES (x'00000000000000000000000000000000')",
     },
     .writes =
@@ -183,6 +193,7 @@ const pg: Spec = .{
     \\UPDATE doc SET span = xq_pg_iv_interval_pl(span, xq_pg_iv('1 hour')), tags = xq_pg_array_append(tags, 'n') WHERE id = 1;
     \\INSERT INTO item (doc_id, note) VALUES (11, 'by sqlite3'), (11, 'again');
     \\SELECT nextval('item_id_seq'), currval('item_id_seq'), lastval();
+    \\INSERT INTO feel (id, m) VALUES (3, 'happy'), (4, 'ok');
     \\INSERT INTO tok (v) VALUES (xq_pg_uuid('22222222-2222-2222-2222-222222222222'));
     \\
     ,
@@ -192,6 +203,7 @@ const pg: Spec = .{
     \\SELECT doc_id, id, note FROM item ORDER BY doc_id, id;
     \\INSERT INTO item (doc_id, note) VALUES (12, 'xqlite') RETURNING id;
     \\SELECT id FROM doc WHERE body @> '{"kind":"w"}';
+    \\SELECT id, m, up FROM feel ORDER BY m DESC, id;
     \\SELECT v, uuid_extract_version(u) FROM tok WHERE v > '1fffffff-ffff-ffff-ffff-ffffffffffff' ORDER BY v;
     \\
     ,
@@ -206,6 +218,10 @@ const pg: Spec = .{
     \\11|5|again
     \\7
     \\11
+    \\1|happy|t
+    \\3|happy|t
+    \\2|ok|f
+    \\4|ok|f
     \\22222222-2222-2222-2222-222222222222|4
     \\a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|4
     \\

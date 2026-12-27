@@ -306,6 +306,10 @@ pub const Hooks = struct {
     /// names one cannot be used by sqlite3, so frontends should prefer
     /// mapping dialect collations to the built-in ones.
     collations: []const CollSeq = &.{},
+    /// Collations whose name says what they order by, after a prefix
+    /// (PostgreSQL's enums: the labels). Found in every dialect: what the
+    /// engine runs itself meets them in the schema.
+    collation_families: []const CollationFamily = &.{},
     /// The collation of a value with none (C: db->pDfltColl): the name of
     /// a built-in, a dialect or a connection collation; null is BINARY.
     /// Indexes keep BINARY for columns without a COLLATE (so the file
@@ -866,6 +870,27 @@ pub fn findCollation(db: *const Sqlite3, name: []const u8) ?*const CollSeq {
     for (hooks(db).collations) |*c| {
         if (ctype.eqlNoCase(c.name, name)) return c;
     }
+    return null;
+}
+
+/// A family of collations (Hooks.collation_families): those whose name
+/// starts with `prefix` (any case). The context of `cmp` is the name of
+/// the collation, NUL-terminated.
+pub const CollationFamily = struct {
+    prefix: []const u8,
+    cmp: CollSeq.CmpFn,
+};
+
+/// The families of every dialect built in.
+pub const collation_families: []const CollationFamily = blk: {
+    var all: []const CollationFamily = &.{};
+    for (std.enums.values(Dialect)) |d| all = all ++ spec(d).hooks.collation_families;
+    break :blk all;
+};
+
+/// The family of the collation called `name`, if it is of one.
+pub fn collationFamily(name: []const u8) ?*const CollationFamily {
+    for (collation_families) |*f| if (std.ascii.startsWithIgnoreCase(name, f.prefix)) return f;
     return null;
 }
 

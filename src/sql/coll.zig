@@ -113,9 +113,21 @@ pub fn findCollSeq(db: *Sqlite3, name: ?[]const u8, create: bool) ?*const CollSe
         while (it) |c| : (it = c.next) if (c.enc == e and c.cmp != null) return c;
         if (builtinColl(z, e)) |c| return c;
     }
+    const dialect = @import("../dialect/dialect.zig");
+    // xqlite: a collation its name defines is made when first met.
+    if (dialect.collationFamily(z)) |f| {
+        const c = user orelse addCollSeq(db, z, .{ .name = undefined }) orelse {
+            db.oomFault();
+            return null;
+        };
+        c.enc = ENC.UTF8;
+        c.user = @constCast(c.name.ptr);
+        c.cmp = f.cmp;
+        return c;
+    }
     if (user) |c| return c;
     // xqlite: then those of the connection's dialect.
-    if (@import("../dialect/dialect.zig").findCollation(db, z)) |c| return c;
+    if (dialect.findCollation(db, z)) |c| return c;
     if (!create) return null;
     return addCollSeq(db, z, .{ .name = undefined, .enc = enc });
 }

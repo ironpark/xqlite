@@ -113,16 +113,18 @@ for row in con.execute("SELECT * FROM doc_v"):             # 엔진 함수를 �
 | 방언 함수의 한정 이름 | `xq_<방언>_<이름>`(`dialect.qualifiedFunctionSearch()`) | `xq_postgres_left(s, 2)`, `xq_mariadb_JSON_EXTRACT(j, '$.a')` |
 | 방언이 가린 SQLite 내장 함수 | `xq_sqlite_<이름>`(`lower.functionName()`) | `xq_sqlite_concat(a, b)`, `xq_sqlite_json_extract(...)` |
 | 시퀀스 함수 | identity의 DEFAULT가 부르는 평범한 이름 | `nextval('t_id_seq')`, `currval()`, `setval()`, `lastval()` |
-| collation | 방언의 것 | `COLLATE xq_pg_jsonb`, `xq_pg_interval`, `xq_pg_array`, `xq_pg_array_num` |
+| collation | 방언의 것 | `COLLATE xq_pg_jsonb`, `xq_pg_interval`, `xq_pg_array`, `xq_pg_array_num`, 열거형의 `"xq_pg_enum:mood:sad,ok,happy"` |
+
+열거형의 collation은 이름이 타입과 레이블의 순서를 말하므로(`Hooks.collation_families`) 미리 등록하지 않고, sqlite3가 처음 만났을 때 만듭니다(`sqlite3_collation_needed()`). sqlite3는 그 콜백을 하나만 두므로, 확장을 올린 뒤 자기 콜백을 거는 프로그램에서는 열거형의 순서를 쓰는 뷰·CHECK·인덱스가 `no such collation sequence`로 실패합니다.
 
 PostgreSQL의 `jsonb` 열은 SQLite의 JSONB(BLOB)라서 값 자체는 확장 없이 읽힙니다(`json(j)`, `json_extract(j, '$.a')`, `j ->> '$.a'`). 확장이 드는 것은 jsonb의 연산자·비교·정렬이 남긴 식입니다: `xq_pg_jsonb_get()` ...과 `xq_pg_jsonb_key()`(비교와 `ORDER BY`의 정렬 키), `xq_pg_jsonb_bin()`(정준 JSONB: 상수가 아닌 DEFAULT, 생성 열), `xq_pg_jsonb_text()`(`jsonb::text`). sqlite3가 jsonb 열에 넣을 때는 `jsonb('...')`(정준이 아닐 수 있음, 방언이 읽을 때 정규화) 또는 확장의 `xq_pg_jsonb_bin('...')`을 씁니다. TEXT는 STRICT BLOB 열이 받지 않습니다.
 
-방언별로 확장이 등록하는 수(모든 방언을 넣은 빌드, 인자 수가 다른 것은 따로 셈; 모두 843개, 빠지는 것 80개). 이 표의 수는 `src/dialect/abi.zig`의 테스트가 카탈로그와 맞춰 봅니다:
+방언별로 확장이 등록하는 수(모든 방언을 넣은 빌드, 인자 수가 다른 것은 따로 셈; 모두 845개, 빠지는 것 80개). 이 표의 수는 `src/dialect/abi.zig`의 테스트가 카탈로그와 맞춰 봅니다:
 
 | 방언 | 엔진 함수 | 한정 이름 | 시퀀스 | 빠짐 | collation |
 | --- | --- | --- | --- | --- | --- |
 | 공통 | 82(`xq_like` 2, `xq_ilike` 2, `xq_ext_version`, numeric의 `xq_dec*` 46, 분산 집계 `xq_var_*`·`xq_stddev_*` 4, 통계·순서 집합·가상 집합 집계 `stats.zig` 24, 뷰의 LATERAL `xq_lateral_col` 2·`xq_lateral_rows`) | | 5(`nextval`, `currval`, `setval` 2, `lastval`) | | |
-| PostgreSQL | 191 | 271 | 5 | 48 | 4 |
+| PostgreSQL | 193 | 271 | 5 | 48 | 4 |
 | MariaDB | 15 | 101 | 4 | 8 | |
 | SQL Server | 18 | 40 | 2 | 20 | |
 | Oracle | 20 | 49 | 5 | 4 | |

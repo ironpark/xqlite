@@ -31,6 +31,7 @@ const typing = @import("../../sql/typing.zig");
 const util = @import("../../sql/util.zig");
 const integer = @import("integer.zig");
 const overload = @import("overload.zig");
+const enums = @import("enums.zig");
 
 const Parser = parser.Parser;
 const Error = parser.Error;
@@ -386,8 +387,35 @@ const Back = struct {
             // An interval's key (typing.keyList()).
             if (try b.wrapped(&item.expr, x)) continue;
             if (!isCollate(x) or item.expr.kind == .collate) continue;
-            item.expr = try tree.expr(b.a, item.expr.pos, item.expr.end, .{ .collate = .{ .e = item.expr, .collation = collationOf(x) } });
+            item.expr = try b.collate(item.expr, x);
         }
+    }
+
+    /// `e` in the collation of `x` (isCollate()).
+    fn collate(b: *Back, e: *Expr, x: *const IrExpr) Error!*Expr {
+        return tree.expr(b.a, e.pos, e.end, .{ .collate = .{ .e = e, .collation = try collationOf(b.a, x) } });
+    }
+
+    /// (a, b) < (x, y) with enums among them (enums.compare()): their
+    /// collations. Whether there was one.
+    fn enumRow(b: *Back, l: *Expr, r: *Expr, xl: *const IrExpr, xr_: ?*const IrExpr) Error!bool {
+        const xr = xr_ orelse return false;
+        if (l.kind != .row or r.kind != .row or xl.op != TK.VECTOR or xr.op != TK.VECTOR) return false;
+        const ls = l.kind.row;
+        const rs = r.kind.row;
+        const xs = (xl.x.list orelse return false).slice();
+        const ys = (xr.x.list orelse return false).slice();
+        if (ls.len != xs.len or rs.len != ys.len or ls.len != rs.len) return false;
+        var any = false;
+        for (ls, rs, xs, ys) |*lt, *rt, x, y| {
+            if (!enums.isCollated(x.expr.?) or lt.*.kind == .collate) continue;
+            const t = enumOf(b.p.db, x.expr.?, y.expr) orelse continue;
+            if (lt.*.kind == .string) lt.* = try enums.castTree(b.a, lt.*, t);
+            if (rt.*.kind == .string) rt.* = try enums.castTree(b.a, rt.*, t);
+            lt.* = try b.collate(lt.*, x.expr.?);
+            any = true;
+        }
+        return any;
     }
 
     fn expr(b: *Back, e: *Expr) Error!void {
@@ -464,6 +492,15 @@ const Back = struct {
                 if (y.op != TK.BETWEEN or !y.useXList()) return;
                 const list = y.x.list orelse return;
                 if (list.len() != 2) return;
+                // An enum's: its collation.
+                if (y.left) |l| if (enums.isCollated(l) and bt.e.kind != .collate) {
+                    const t = enumOf(b.p.db, l, list.at(0).expr) orelse enumOf(b.p.db, l, list.at(1).expr) orelse return;
+                    for ([_]**Expr{ &bt.e, &bt.lo, &bt.hi }) |s| if (s.*.kind == .string) {
+                        s.* = try enums.castTree(b.a, s.*, t);
+                    };
+                    bt.e = try b.collate(bt.e, l);
+                    return;
+                };
                 _ = try b.wrapped(&bt.e, y.left);
                 _ = try b.wrapped(&bt.lo, list.at(0).expr);
                 _ = try b.wrapped(&bt.hi, list.at(1).expr);
@@ -551,6 +588,7 @@ const Back = struct {
                 const wr = try b.wrapped(&c.r, x.right);
                 if (wl or wr) return;
                 const l = x.left orelse return;
+                if (try b.enumRow(c.l, c.r, l, x.right)) return;
                 // jsonb's: the sort keys compared.
                 if (b.wrappedIn(l, c.l, jsonb_key)) {
                     c.l = try b.wrap(c.l, jsonb_key);
@@ -558,7 +596,13 @@ const Back = struct {
                     return;
                 }
                 if (!isCollate(l)) return;
-                c.collation = collationOf(l);
+                c.collation = try collationOf(b.a, l);
+                if (enums.isCollation(c.collation.?)) {
+                    const t = enumOf(b.p.db, l, x.right) orelse return;
+                    if (c.l.kind == .string) c.l = try enums.castTree(b.a, c.l, t);
+                    if (c.r.kind == .string) c.r = try enums.castTree(b.a, c.r, t);
+                    return;
+                }
                 if (isArrayCollation(c.collation.?)) {
                     // A string literal read as the array type.
                     try b.literalArray(&c.l, l.left);
@@ -728,10 +772,32 @@ const Back = struct {
         }
         const list = x.x.list orelse return;
         const items = list.slice();
+        // greatest() and least() of an enum: its collation before them.
+        if (calls(x, enums.greatest_name) or calls(x, enums.least_name)) {
+            if (items.len != f.args.len + 1) return;
+            const args = try b.a.alloc(*Expr, items.len);
+            args[0] = try b.constant(f.args[0], items[0].expr.?) orelse return;
+            @memcpy(args[1..], f.args);
+            const t = for (items[1..]) |item| {
+                if (enums.ofType(b.p.db, item.expr.?.xq_type)) |t| break t;
+            } else return;
+            for (args[1..]) |*arg| if (arg.*.kind == .string) {
+                arg.* = try enums.castTree(b.a, arg.*, t);
+            };
+            f.name.text = try b.a.dupe(u8, x.token());
+            f.dialect = null;
+            f.args = args;
+            return;
+        }
         for (f.args, 0..) |*arg, i| {
             if (i >= items.len) break;
             const w = items[i].expr orelse continue;
             const mine = b.of(arg.*) orelse continue;
+            // min(), max() of an enum.
+            if (enums.isCollated(w) and arg.*.kind != .collate) {
+                arg.* = try b.collate(arg.*, w);
+                continue;
+            }
             if (w == mine or !isCall(w)) continue;
             const wl = w.x.list orelse continue;
             if (wl.len() == 0 or wl.at(0).expr != mine) continue;
@@ -896,10 +962,17 @@ fn isCollate(x: *const IrExpr) bool {
     for ([_][]const u8{ jsonb_collation, interval_collation, array.collation_text, array.collation_number }) |n| {
         if (std.ascii.eqlIgnoreCase(x.token(), n)) return true;
     }
-    return false;
+    return enums.isCollated(x);
 }
 
-fn collationOf(x: *const IrExpr) []const u8 {
+/// The enum type of a comparison of `l` (in its collation) and `r`.
+fn enumOf(db: *const int.Sqlite3, l: *const IrExpr, r: ?*const IrExpr) ?enums.Enum {
+    if (enums.ofType(db, l.xq_type)) |t| return t;
+    return enums.ofType(db, (r orelse return null).xq_type);
+}
+
+fn collationOf(a: std.mem.Allocator, x: *const IrExpr) error{OutOfMemory}![]const u8 {
+    if (enums.isCollated(x)) return a.dupe(u8, x.token());
     for ([_][]const u8{ interval_collation, array.collation_text, array.collation_number }) |n| {
         if (std.ascii.eqlIgnoreCase(x.token(), n)) return n;
     }

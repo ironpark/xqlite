@@ -534,6 +534,8 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "pi", Ret{ .named = "double precision" } },
     .{ "greatest", Ret{ .common = 0 } },
     .{ "least", Ret{ .common = 0 } },
+    .{ "xq_pg_enum_greatest", Ret{ .common = 1 } },
+    .{ "xq_pg_enum_least", Ret{ .common = 1 } },
     // Dates (now() and its synonyms: the frontend's Func.result_type).
     .{ "current_date", Ret{ .named = "date" } },
     .{ "current_time", Ret{ .named = "time with time zone" } },

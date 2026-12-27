@@ -59,6 +59,7 @@ pub const c = @import("c.zig");
 
 const FuncDef = int.FuncDef;
 const CollSeq = int.CollSeq;
+const dialect = @import("../dialect/dialect.zig");
 const Mem = vi.Mem;
 const Context = vi.Context;
 const Sqlite3 = int.Sqlite3;
@@ -193,6 +194,10 @@ fn register(host: *c.sqlite3, pz_err: ?*?[*:0]u8) callconv(.c) c_int {
     for (abi.collations) |*k| {
         const rc = c.xqe_create_collation(host, k.coll.name.ptr, @constCast(k.coll), collate);
         if (rc != c.SQLITE_OK) return failed(pz_err, host, k.coll.name, rc);
+    }
+    if (dialect.collation_families.len > 0) {
+        const rc = c.xqe_collation_needed(host, collationNeeded);
+        if (rc != c.SQLITE_OK) return failed(pz_err, host, "the collations of enums", rc);
     }
     return c.SQLITE_OK;
 }
@@ -454,6 +459,25 @@ fn valueCall(ctx_c: ?*c.sqlite3_context) callconv(.c) void {
 }
 
 // ============================================================ collations
+
+/// sqlite3 met a collation it does not have: one of a family
+/// (dialect.collationFamily()), whose name says what it orders by, is
+/// made. sqlite3 keeps one such callback: an application that sets its
+/// own after the extension is loaded goes without these.
+fn collationNeeded(_: ?*anyopaque, host: ?*c.sqlite3, _: c_int, z_: ?[*:0]const u8) callconv(.c) void {
+    const z = std.mem.span(z_ orelse return);
+    const f = dialect.collationFamily(z) orelse return;
+    const coll = gpa.create(CollSeq) catch return;
+    const name = gpa.dupeSentinel(u8, z, 0) catch return gpa.destroy(coll);
+    coll.* = .{ .name = name, .user = name.ptr, .cmp = f.cmp };
+    _ = c.xqe_create_collation_owned(host.?, name.ptr, coll, collate, destroyColl);
+}
+
+fn destroyColl(user: ?*anyopaque) callconv(.c) void {
+    const coll: *CollSeq = @ptrCast(@alignCast(user.?));
+    gpa.free(coll.name);
+    gpa.destroy(coll);
+}
 
 fn collate(user: ?*anyopaque, n1: c_int, p1: ?*const anyopaque, n2: c_int, p2: ?*const anyopaque) callconv(.c) c_int {
     const coll: *const CollSeq = @ptrCast(@alignCast(user.?));

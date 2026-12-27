@@ -266,6 +266,7 @@ pub const hooks: dialect.Hooks = .{
         .{ .name = array.collation_text, .cmp = array.collateText },
         .{ .name = array.collation_number, .cmp = array.collateNumber },
     },
+    .collation_families = &.{.{ .prefix = @import("enums.zig").collation_prefix, .cmp = @import("enums.zig").collate }},
     // The names of the type checks (parser.zig's typeCheck()).
     .check_errors = &.{
         .{ .prefix = "smallint out of range", .state = .of("22003") },

@@ -22,7 +22,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 | **JSON** | `json`<br>`jsonb` | 정규화 텍스트 / `jsonb` 바이너리 | `json`은 텍스트 보존형, `jsonb`는 공백 제거 및 키 정렬이 적용된 바이너리/정규화 표현입니다. |
 | **배열** | `T[]` (예: `int[]`, `text[]`, `numeric[]` 등) | `TEXT` | 다차원 배열, 슬라이스, 리터럴(`'{1, 2, 3}'` 또는 `ARRAY[1, 2, 3]`)을 지원합니다. |
 | **네트워크 주소** | `inet`<br>`cidr` | `TEXT` | PostgreSQL이 쓰는 텍스트로 저장합니다(`'192.168.1.5'`, `'10.1.2.3/8'`, IPv6는 RFC 5952의 줄인 꼴 `'2001:db8::1'`). 입력은 캐스트와 저장할 때 읽고, 잘못된 값은 `22P02: invalid input syntax for type inet`입니다. `cidr`은 길이 오른쪽에 비트가 있으면 오류입니다. 비교와 정렬은 텍스트 순서입니다. |
-| **열거형** | `CREATE TYPE name AS ENUM (...)` | `TEXT` | 레이블의 텍스트로 저장하고, 열마다 레이블 중 하나인지 보는 CHECK(`invalid input value for enum name`, `22P02`)를 둡니다. 비교와 정렬은 레이블의 순서가 아니라 텍스트 순서입니다. |
+| **열거형** | `CREATE TYPE name AS ENUM (...)` | `TEXT` | 레이블의 텍스트로 저장하고, 열마다 레이블 중 하나인지 보는 CHECK(`invalid input value for enum name`, `22P02`)를 둡니다. 비교, `ORDER BY`, `min`·`max`, `greatest`·`least`는 레이블의 순서입니다. 열과 비교하는 문자열 상수가 레이블이 아니면 문장이 `22P02`로 실패합니다. |
 | **기타 / 카탈로그** | `bytea`<br>`oid`, `name`, `regtype`, `regclass` | `BLOB` / `INTEGER` / `TEXT` | 시스템 카탈로그 및 드라이버 연동에 필요한 특수 타입을 지원합니다. |
 
 ---

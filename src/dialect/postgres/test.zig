@@ -1114,6 +1114,52 @@ test "pg: ALTER SEQUENCE, OWNED BY and ADD GENERATED AS IDENTITY" {
     try expectErrorState(&c, "ALTER SCHEMA nosuch OWNER TO postgres", "schema \"nosuch\" does not exist", "3F000");
 }
 
+test "pg: an enum's order is of its labels, in the schema too" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TYPE mood AS ENUM ('sad', 'happy'); CREATE TABLE p (n int, m mood, up bool GENERATED ALWAYS AS (m >= 'happy') STORED)");
+    try c.exec("CREATE INDEX p1 ON p (n) WHERE m >= 'happy'; CREATE INDEX p2 ON p ((m > 'sad')); CREATE INDEX p3 ON p (m)");
+    try c.exec("CREATE VIEW v AS SELECT n, m, greatest(m, 'happy') AS g FROM p WHERE m > 'sad' ORDER BY m, n");
+    try c.exec("INSERT INTO p VALUES (1, 'happy'), (2, 'sad'), (3, 'happy')");
+    try c.expectRows("SELECT n FROM p ORDER BY m, n", "2\n1\n3\n");
+    // The column has no collation: sqlite3 reads the table, an index finds.
+    try c.expectRows("SELECT count(*) FROM sqlite_master WHERE name IN ('p', 'p3') AND sql LIKE '%COLLATE%'", "1\n");
+    try c.exec("BEGIN; ALTER TYPE mood ADD VALUE 'ok' AFTER 'sad'; ALTER TYPE mood RENAME VALUE 'happy' TO 'glad'");
+    try c.expectRows("SELECT * FROM v", "1|glad|glad\n3|glad|glad\n");
+    try c.exec("ROLLBACK");
+    try c.expectRows("SELECT * FROM v", "1|happy|happy\n3|happy|happy\n");
+    try c.exec("ALTER TYPE mood ADD VALUE 'ok' AFTER 'sad'; INSERT INTO p VALUES (4, 'ok')");
+    try c.expectRows("SELECT * FROM v", "4|ok|happy\n1|happy|happy\n3|happy|happy\n");
+    // The indexes hold what their conditions say of the renamed label.
+    try c.exec("ALTER TYPE mood RENAME VALUE 'happy' TO 'glad'");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
+    try c.expectRows("SELECT n, up FROM p WHERE m >= 'glad' ORDER BY n", "1|1\n3|1\n");
+    try c.expectRows("SELECT * FROM v", "4|ok|glad\n1|glad|glad\n3|glad|glad\n");
+    try c.exec("UPDATE p SET m = 'sad' WHERE n = 1; DELETE FROM p WHERE n = 3");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
+    // Read in SQLite's dialect, whose own statements have no type.
+    main_mod.setDialect(c.db, .sqlite);
+    try c.expectRows("SELECT * FROM v", "4|ok|glad\n");
+    try c.expectRows("SELECT n FROM p ORDER BY m", "4\n1\n2\n");
+}
+
+test "pg: a type changed by another connection" {
+    var a: Conn = undefined;
+    try openPg(&a);
+    defer a.close();
+    var b: Conn = undefined;
+    try b.openOn(a.mem);
+    defer b.close();
+    main_mod.setDialect(b.db, .postgres);
+    try a.exec("CREATE TYPE t AS ENUM ('b', 'c')");
+    try b.expectRows("SELECT 'b'::t < 'c'", "1\n");
+    try a.exec("ALTER TYPE t ADD VALUE 'a'");
+    try b.expectRows("SELECT 'a'::t > 'c'", "1\n");
+    try a.exec("DROP TYPE t; CREATE TYPE t AS ENUM ('c', 'b')");
+    try b.expectRows("SELECT 'b'::t < 'c'", "0\n");
+}
+
 test "pg: enum types" {
     var c: Conn = undefined;
     try openPg(&c);

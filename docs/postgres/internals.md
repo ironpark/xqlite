@@ -33,7 +33,7 @@ flowchart TD
 | `alterkey.zig` | `ADD PRIMARY KEY`·`ADD UNIQUE`와 키의 `DROP CONSTRAINT`. 고유 인덱스를 만들어 `sqlite_schema`의 행을 `sqlite_autoindex_t_N`(텍스트 NULL)으로 바꾸고 CREATE TABLE 텍스트에 제약을 더합니다. 그래서 파일은 처음부터 제약과 함께 만든 것과 같고 SQLite도 읽습니다. 지울 때는 뒤의 자동 인덱스의 번호를 당기고, rowid인 키는 값을 열에 씁니다. |
 | `depend.zig` | `DROP COLUMN`·`TABLE`·`VIEW`와 키의 `DROP CONSTRAINT`에서 의존하는 것 찾기. 뷰가 읽는 테이블과 열은 뷰의 질의를 해석해 얻고(`sql/view_uses.zig`), `CASCADE`와 열에 딸린 인덱스·키는 앞서 실행할 방언 문장으로 바꿉니다(`alter.steps()`). |
 | `sequences.zig` | `ALTER SEQUENCE`(옵션, `RESTART`, `OWNED BY`)와 `ALTER VIEW`·`SCHEMA`·`SEQUENCE ... OWNER TO`. 소유는 `xq_catalog`의 열의 행(`key 'owns:시퀀스'`)입니다. |
-| `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, `CREATE`/`ALTER`/`DROP TYPE`. |
+| `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, 순서(collation `xq_pg_enum:타입:레이블,...`), `CREATE`/`ALTER`/`DROP TYPE`. |
 | `mathfuncs.zig` | 배정밀도의 삼각·쌍곡·특수 함수(`sind`, `erf`, `gamma` ...)와 그 오류, `round(x)`(짝수 쪽 반올림), PostgreSQL의 PRNG(xoroshiro128**, 세션의 `State.prng`)를 쓰는 `random()`·`random(min, max)`·`random_normal()`·`setseed()`. `exp`·`log`·`pow` 계열과 `erf`·`erfc`는 musl을 옮긴 `../libm.zig`. |
 | `ordered.zig` | 분수 배열의 `percentile_cont(float8[])`·`percentile_disc(float8[])`(`xq_pg_percentile_*_arr`). 통계·순서 집합·가상 집합 집계 자체는 방언 밖의 `../stats.zig`(실수)와 `../decimal_sql.zig`(numeric의 분산)에 있고, 파서가 `WITHIN GROUP`을 집계의 `ORDER BY`로 내립니다. |
 | `commands.zig` | `PREPARE`/`EXECUTE`/`DEALLOCATE`(세션의 문장 텍스트, `EXECUTE`는 인자를 넣어 `frontend.compile()`로 다시 컴파일하므로 문장의 명령(`Stmt.command()`)도 실행하는 문장의 것), `DISCARD`, `SET CONSTRAINTS`(이름을 찾고 `xq_pg_set_constraints()`를 부름), `LOCK TABLE`(`xq_pg_lock()`: 그 데이터베이스의 b-tree 트랜잭션을 `OP_Transaction`처럼 엶, `NOWAIT`는 바쁨 처리기를 부르지 않음). |
@@ -88,6 +88,9 @@ flowchart LR
    - 문자열과 매개변수는 `xq_pg_inet()`·`xq_pg_cidr()`를 거쳐 PostgreSQL의 출력 텍스트로 저장됩니다(`'2001:0db8::1'`은 `2001:db8::1`). 잘못된 값은 오류입니다.
 5. **열거형 열**:
    - 레이블의 텍스트로 저장되고, 열의 CHECK(`invalid input value for enum T`)가 레이블 밖의 값을 막습니다. `ALTER TYPE ... ADD VALUE`/`RENAME VALUE`는 그 타입의 열이 있는 테이블마다 CHECK를 다시 씁니다.
+   - 레이블의 순서는 열이나 인덱스가 아니라 비교와 정렬에 붙는 collation이 정합니다. `overload.zig`가 타입을 보고 `<`·`>`·`BETWEEN`의 왼쪽, `ORDER BY` 항, `min`·`max`의 인자에 `COLLATE "xq_pg_enum:mood:sad,ok,happy"`를 답니다. 이름이 순서를 다 말하므로 카탈로그 없이도 뜻이 같고, 뷰·CHECK·부분 인덱스의 텍스트에도 그대로 남습니다. 소문자, 숫자, `_`, `-`, ASCII 밖의 글자가 아닌 것은 `%xx`로 씁니다(collation 이름은 대소문자를 가리지 않으므로).
+   - 열에 collation을 달지 않는 이유: 확장 없는 sqlite3에서도 테이블을 읽고 쓰고, 이전 버전이 만든 테이블도 고치지 않고 맞는 순서가 됩니다. 대신 범위 조건과 정렬은 인덱스를 쓰지 못합니다.
+   - `ALTER TYPE`은 스키마 텍스트의 collation과 캐스트도 새 레이블로 바꿉니다. 남아 있는 레이블끼리의 순서는 그대로라 인덱스를 다시 만들 필요가 없지만, `RENAME VALUE`는 행보다 스키마를 먼저 바꾸므로 그 사이의 인덱스 조건이 어긋나지 않게 해당 테이블을 `REINDEX`합니다.
 
 문자열 상수의 `DEFAULT`는 테이블을 만들 때 열 타입의 캐스트로 계산해 상수로 둡니다(`parser.zig`의 `foldDefault()`: `bool DEFAULT 'f'`는 `DEFAULT (0)`). SQLite의 ADD COLUMN은 상수 DEFAULT만 받기 때문이기도 합니다.
 

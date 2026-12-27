@@ -300,6 +300,10 @@ pub fn writeManifest(w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.writeByte('\n');
     }
     for (collations) |k| try w.print("collation {s} {s}\n", .{ k.coll.name, k.dialect.name() });
+    // Those whose name says what they order by: `prefix*`.
+    for (std.enums.values(Dialect)) |d| {
+        for (dialect.spec(d).hooks.collation_families) |f| try w.print("collation {s}* {s}\n", .{ f.prefix, d.name() });
+    }
 }
 
 /// abi.txt: the manifest as recorded, for every dialect built in.

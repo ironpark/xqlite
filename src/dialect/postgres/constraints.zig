@@ -66,7 +66,7 @@ fn fields(a: Allocator, state: @import("../../sql/sqlite_int.zig").ErrorState, m
 /// output function writes it (the value display, valuetext.writePg());
 /// NULL is `null`. A value of a row is cut at 64 bytes, with "..."
 /// (ExecBuildSlotValueDescription()). False for a value of a type not
-/// known, a bytea, or a numeric stored as a double without a scale
+/// known (an enum's is its text), a bytea, or a numeric stored as a double without a scale
 /// (whose text would not be PostgreSQL's): its DETAIL is left out.
 fn valueText(gpa: Allocator, out: *std.Io.Writer, t: ?types.Type, m: *vi.Mem, row: bool) error{ OutOfMemory, WriteFailed }!bool {
     const c: valuetext.Cell = switch (api.valueType(m)) {
@@ -81,7 +81,12 @@ fn valueText(gpa: Allocator, out: *std.Io.Writer, t: ?types.Type, m: *vi.Mem, ro
     };
     const ty = t orelse return false;
     switch (ty.logical) {
-        .unknown, .bytes => return false,
+        .bytes => return false,
+        // An enum's label (enums.zig); no other type is unknown here.
+        .unknown => {
+            if (c != .text) return false;
+            return valuetext.writePg(gpa, out, .{}, .{ .logical = .text }, c, if (row) 64 else null);
+        },
         .numeric => if (c == .float and ty.scale == null) return false,
         else => {},
     }

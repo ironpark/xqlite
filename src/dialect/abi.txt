@@ -675,6 +675,7 @@ collation xq_pg_jsonb postgres
 collation xq_pg_interval postgres
 collation xq_pg_array postgres
 collation xq_pg_array_num postgres
+collation xq_pg_enum:* postgres
 # PostgreSQL uuid as 16 bytes (src/dialect/postgres/uuid.zig)
 xq_pg_uuid 1 engine deterministic
 xq_pg_uuid_text 1 engine deterministic
@@ -841,6 +842,8 @@ xq_postgres_factorial 1 qualified deterministic
 xq_pg_inet 1 engine deterministic
 xq_pg_cidr 1 engine deterministic
 xq_pg_enum_in 3 engine deterministic
+xq_pg_enum_greatest -1 engine deterministic
+xq_pg_enum_least -1 engine deterministic
 xq_postgres_md5 1 qualified deterministic
 xq_postgres_sha224 1 qualified deterministic
 xq_postgres_sha256 1 qualified deterministic

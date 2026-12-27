@@ -42,12 +42,12 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 
 ### 2.2 고급 스키마 및 관리 기능
 - **`ALTER TABLE`로 바꾼 정수 기본 키**: `CREATE TABLE`에 쓴 정수 하나짜리 기본 키는 rowid이지만, `ADD PRIMARY KEY`로 더한 것은 고유 인덱스입니다. 값과 오류는 같고, 키로 찾을 때 인덱스를 한 번 더 거칩니다. 그 열의 저장 타입은 `INTEGER` 대신 `INT`로 적습니다(SQLite가 rowid로 읽지 않게). 반대로 rowid인 기본 키를 `DROP CONSTRAINT`하면 값을 행마다 열에 쓰므로 테이블 전체를 다시 쓰고, 그 열이 `UNIQUE` 제약에도 들어 있으면 지원하지 않습니다(`0A000`).
-- **`DROP`의 의존성**: 열·테이블·뷰·키를 지울 때 뷰, 외래 키, 생성 열을 봅니다. 시퀀스를 쓰는 다른 테이블의 `DEFAULT nextval(...)`과 `DROP SCHEMA ... CASCADE`에서 다른 스키마의 뷰는 보지 않아, 남은 것은 쓸 때 오류가 납니다. 기본 키에 기대어 `GROUP BY`를 줄여 쓴 뷰도 그 키의 `DROP CONSTRAINT`를 막지 않습니다. 여러 동작을 한 `ALTER TABLE`에 쓰면 `drop cascades to ...` NOTICE는 나가지 않습니다. 열이 없는 테이블은 만들 수 없습니다.
+- **`DROP`의 의존성**: 열·테이블·뷰·키를 지울 때 뷰, 외래 키, 생성 열을 봅니다. 시퀀스를 쓰는 다른 테이블의 `DEFAULT nextval(...)`과 `DROP SCHEMA ... CASCADE`에서 다른 스키마의 뷰는 보지 않아, 남은 것은 쓸 때 오류가 납니다. 기본 키에 기대어 `GROUP BY`를 줄여 쓴 뷰도 그 키의 `DROP CONSTRAINT`를 막지 않습니다. 여러 동작을 한 `ALTER TABLE`에 쓰면 `drop cascades to ...` NOTICE는 나가지 않습니다. 열이 없는 테이블은 만들 수 없습니다. 뷰가 쓰는 열의 `ALTER COLUMN TYPE`은 PostgreSQL(`0A000`)과 달리 막지 않고, `DROP TABLE`에 뷰를(또는 반대로) 주면 `42809` 대신 SQLite의 문구(`use DROP VIEW to delete view v`)로 거절합니다.
 - **겹치는 값의 DETAIL**: 있는 행 때문에 `CREATE UNIQUE INDEX`, `ADD UNIQUE`, `ADD PRIMARY KEY`가 실패할 때(`could not create unique index`) `Key (a)=(1) is duplicated.`는 붙지 않습니다.
 - **파티셔닝 (Table Partitioning)**: `PARTITION BY RANGE / LIST / HASH` 구문은 지원되지 않습니다.
 - **테이블스페이스 (Tablespaces)**: `CREATE TABLESPACE` 및 물리적 디스크 경로 지정은 지원되지 않습니다 (SQLite 단일 파일 DB 특성).
 - **역할 및 권한 (Roles & Privileges)**: `CREATE ROLE`, `GRANT`, `REVOKE` 문장은 구문 오류입니다. 접근 권한은 데이터베이스 파일의 권한을 따릅니다.
-- **도메인 및 사용자 정의 타입 (UDT)**: `CREATE DOMAIN`과 복합·범위 타입(`CREATE TYPE ... AS (...)`, `AS RANGE`)은 지원되지 않습니다. 열거형(`CREATE TYPE ... AS ENUM`)은 지원하지만, 값은 레이블의 순서가 아니라 텍스트 순서로 비교·정렬되고 타입은 `public`에만 둡니다. `pg_type`·`pg_enum`에는 나오지 않습니다.
+- **도메인 및 사용자 정의 타입 (UDT)**: `CREATE DOMAIN`과 복합·범위 타입(`CREATE TYPE ... AS (...)`, `AS RANGE`)은 지원되지 않습니다. 열거형(`CREATE TYPE ... AS ENUM`)은 지원하지만 타입은 `public`에만 두고, `pg_type`·`pg_enum`에는 나오지 않습니다. `=`는 인덱스를 쓰지만 `<`·`>`와 `ORDER BY`는 인덱스 없이 훑고 정렬합니다. 열거형의 배열끼리는 레이블의 텍스트로 비교하고, `RENAME VALUE`는 뷰·CHECK·인덱스 조건에서 `=`로 비교한 레이블과 `DEFAULT`를 바꾸지 않습니다. v0.0.6까지 만든 뷰·CHECK·인덱스 조건에는 순서 비교가 텍스트 순서로 저장되어 있어, 다시 만들어야 레이블의 순서를 씁니다(새로 만든 것은 v0.0.6 이하가 읽지 못함).
 - **`inet`·`cidr`의 순서**: 텍스트 순서로 비교·정렬합니다(PostgreSQL은 주소족, 주소 순서). `<<`, `>>` 같은 포함 연산자는 없습니다.
 - **구체화된 뷰 (Materialized Views)**: `CREATE MATERIALIZED VIEW` 및 `REFRESH MATERIALIZED VIEW`는 지원되지 않습니다.
 

@@ -1,0 +1,368 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-enum-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 7c0a345e03fd7b56 enum order of a query
+n|m
+b|sad
+c|ok
+e|ok
+a|happy
+d|
+(5 rows)
+n|m
+a|happy
+c|ok
+e|ok
+b|sad
+d|
+(5 rows)
+n|k
+b|sad
+c|ok
+e|ok
+a|happy
+d|
+(5 rows)
+n|m
+d|
+a|happy
+c|ok
+e|ok
+b|sad
+(5 rows)
+m
+sad
+ok
+happy
+
+(4 rows)
+m|count
+sad|1
+ok|2
+happy|1
+|1
+(4 rows)
+m
+ok
+happy
+(2 rows)
+m
+sad
+ok
+happy
+
+(4 rows)
+m
+sad
+happy
+(2 rows)
+m
+
+happy
+ok
+ok
+sad
+(5 rows)
+m
+sad
+ok
+ok
+happy
+(4 rows)
+m
+happy
+ok
+ok
+sad
+
+(5 rows)
+m|n
+sad|b
+ok|e
+happy|a
+|d
+(4 rows)
+m
+ok
+ok
+(2 rows)
+m
+happy
+sad
+ok
+ok
+
+(5 rows)
+n
+b
+c
+d
+e
+a
+(5 rows)
+==== case 706c0741bff3e082 enum comparisons
+n
+1
+3
+(2 rows)
+n
+1
+3
+(2 rows)
+n
+2
+3
+(2 rows)
+n
+2
+(1 row)
+n
+1
+3
+(2 rows)
+n
+3
+(1 row)
+n
+1
+2
+(2 rows)
+n
+2
+3
+(2 rows)
+n
+2
+(1 row)
+n
+1
+2
+(2 rows)
+n
+1
+3
+(2 rows)
+n
+2
+3
+(2 rows)
+?column?|?column?|?column?
+t|f|t
+(1 row)
+?column?
+t
+t
+f
+t
+(4 rows)
+n|n
+2|1
+2|3
+3|1
+(3 rows)
+n
+1
+3
+(2 rows)
+n
+1
+3
+(2 rows)
+==== case c21d4c6f7bf209ff an enum's literal is a label
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE m = 'none';
+                                  ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE m > 'none';
+                                  ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE 'none' <> m;
+                              ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE m IN ('ok', 'none');
+                                          ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE m IN ('none');
+                                    ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE m BETWEEN 'ok' AND 'none';
+                                                 ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT * FROM p WHERE (m, 1) = ('none', 1);
+                                        ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT greatest(m, 'none') FROM p;
+                           ^
+ERROR:  invalid input value for enum mood: "OK"
+LINE 1: SELECT * FROM p WHERE m = 'OK';
+                                  ^
+ERROR:  invalid input value for enum mood: ""
+LINE 1: SELECT * FROM p WHERE m = '';
+                                  ^
+==== case 175c1f626d9b882d enum aggregates and windows
+min|max
+sad|happy
+(1 row)
+g|min|max
+1|sad|happy
+2|ok|happy
+(2 rows)
+max
+ok
+(1 row)
+min
+
+(1 row)
+greatest|least
+happy|ok
+(1 row)
+n|greatest|least
+1|happy|ok
+2|ok|sad
+3|ok|ok
+4|ok|ok
+5|happy|ok
+(5 rows)
+array_agg
+{sad,ok,happy,happy,NULL}
+(1 row)
+string_agg
+happy,happy,ok,sad
+(1 row)
+n|rank|row_number
+1|3|2
+2|1|1
+3|2|1
+4|5|3
+5|3|2
+(5 rows)
+n|min|max
+1|happy|happy
+2|sad|happy
+3|sad|ok
+4|sad|ok
+5|sad|happy
+(5 rows)
+n|first_value
+1|sad
+2|sad
+3|sad
+4|sad
+5|sad
+(5 rows)
+percentile_disc
+ok
+(1 row)
+mode
+happy
+(1 row)
+count
+3
+(1 row)
+==== case d83e7cc850ee3225 enum order in the schema
+ERROR:  new row for relation "p" violates check constraint "p_m_check"
+DETAIL:  Failing row contains (3, sad, f).
+n|m|b
+1|happy|t
+2|ok|f
+(2 rows)
+n|m
+3|ok
+1|happy
+(2 rows)
+lo|hi|g
+sad|happy|ok
+(1 row)
+n|r
+1|3
+2|1
+3|2
+4|4
+(4 rows)
+n
+2
+3
+(2 rows)
+n
+1
+2
+3
+(3 rows)
+m
+sad
+ok
+happy
+
+(4 rows)
+n
+1
+3
+(2 rows)
+m
+happy
+ok
+(2 rows)
+max
+happy
+(1 row)
+==== case 5e7f74902a4df44a labels added and renamed
+ERROR:  new row for relation "p" violates check constraint "top"
+DETAIL:  Failing row contains (5, best).
+n|m
+4|worst
+2|sad
+3|ok
+1|happy
+(4 rows)
+n|m
+3|ok
+1|happy
+(2 rows)
+hi|lo
+happy|happy
+(1 row)
+n|m
+4|worst
+2|sad
+3|ok
+1|glad
+(4 rows)
+n|m
+3|ok
+1|glad
+(2 rows)
+hi|lo
+glad|glad
+(1 row)
+ERROR:  new row for relation "p" violates check constraint "top"
+DETAIL:  Failing row contains (7, best).
+n
+1
+6
+(2 rows)
+?column?|?column?
+t|t
+(1 row)
+==== case b984ad35d9009a3a labels of any text
+x
+b
+B
+a,b
+a
+it's
+:%
+é
+ 
+(8 rows)
+x
+b
+B
+a,b
+(3 rows)
+x
+ 
+é
+:%
+(3 rows)
+?column?|?column?|?column?
+t|f|f
+(1 row)

@@ -142,6 +142,15 @@ pub fn cached(t: *const int.Table) ?*const TableMeta {
     return c.tables.getPtr(t.name);
 }
 
+/// The value of entry (`col`, `key`) of the database `i_db` itself (`tbl`
+/// '': a schema, a type), only if its catalog is in memory (cached()).
+pub fn ownCached(db: *const Sqlite3, i_db: usize, col: []const u8, key: []const u8) ?[]const u8 {
+    const c = current(db.dbs.items[i_db].schema) orelse return null;
+    const m = c.tables.getPtr("") orelse return null;
+    for (m.entries) |e| if (std.mem.eql(u8, e.col, col) and std.mem.eql(u8, e.key, key)) return e.value;
+    return null;
+}
+
 fn current(s: *const int.Schema) ?*Cache {
     const p = s.xq_meta orelse return null;
     const c: *Cache = @ptrCast(@alignCast(p));
@@ -170,7 +179,7 @@ fn load(db: *Sqlite3, schema: []const u8) Error!*Cache {
     var all: std.ArrayList(Entry) = .empty;
     {
         // In the order of the key, so a table's entries are together.
-        var q = try catalog.Query.initFmt(db, "SELECT tbl,col,key,value FROM %Q.xq_catalog WHERE tbl<>'' ORDER BY tbl,col,key", &.{.{ .str = schema }});
+        var q = try catalog.Query.initFmt(db, "SELECT tbl,col,key,value FROM %Q.xq_catalog ORDER BY tbl,col,key", &.{.{ .str = schema }});
         defer q.deinit();
         while (try q.step()) {
             tbls.append(a, try text(db, a, q, 0)) catch return oom(db);

@@ -83,6 +83,8 @@ pub const metaOf = meta_mod.of;
 /// metaOf() if the catalog of the table's database is in memory, without
 /// reading it: meta.cached().
 pub const metaCached = meta_mod.cached;
+/// An entry of a database itself, if in memory: meta.ownCached().
+pub const ownCached = meta_mod.ownCached;
 /// Read the catalog of every database into memory: meta.readAll().
 pub const readAll = meta_mod.readAll;
 

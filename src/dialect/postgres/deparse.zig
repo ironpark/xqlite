@@ -845,6 +845,13 @@ const Fixer = struct {
             },
             .func => {
                 for (n.args) |*x| x.* = try f.fix(x.*);
+                // greatest(), least() of an enum's values (enums.zig).
+                inline for (.{ .{ "xq_pg_enum_greatest", "greatest" }, .{ "xq_pg_enum_least", "least" } }) |g| {
+                    if (n.args.len > 1 and std.ascii.eqlIgnoreCase(n.text, g[0])) {
+                        n.text = g[1];
+                        n.args = n.args[1..];
+                    }
+                }
                 return f.call(n);
             },
             .cast => {

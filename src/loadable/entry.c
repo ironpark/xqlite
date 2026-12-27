@@ -83,6 +83,16 @@ XQE int xqe_create_window_function(sqlite3 *db, const char *zName, int nArg, int
 XQE int xqe_create_collation(sqlite3 *db, const char *zName, void *pArg, XqeCmp xCmp){
   return sqlite3_create_collation_v2(db, zName, SQLITE_UTF8, pArg, xCmp, 0);
 }
+/* One the collation-needed callback makes: pArg freed by xDestroy, also
+** if it fails. */
+XQE int xqe_create_collation_owned(sqlite3 *db, const char *zName, void *pArg, XqeCmp xCmp, void (*xDestroy)(void*)){
+  int rc = sqlite3_create_collation_v2(db, zName, SQLITE_UTF8, pArg, xCmp, xDestroy);
+  if( rc!=SQLITE_OK ) xDestroy(pArg);
+  return rc;
+}
+XQE int xqe_collation_needed(sqlite3 *db, void (*xNeeded)(void*, sqlite3*, int, const char*)){
+  return sqlite3_collation_needed(db, 0, xNeeded);
+}
 XQE int xqe_libversion_number(void){ return sqlite3_libversion_number(); }
 XQE const char *xqe_errmsg(sqlite3 *db){ return sqlite3_errmsg(db); }
 

@@ -303,6 +303,7 @@ dialect.Frontend.run(p: *Parse, sql: [:0]const u8) (Oom || ParseError)!void
 ### collation
 
 - `collations`: 방언이 더하는 collation입니다. 스키마에 쓰면 평범한 sqlite3에서 그 열을 쓸 수 없으므로(확장을 올리면 씀), 가능하면 내장 collation(`BINARY`, `NOCASE`, `RTRIM`)으로 매핑합니다.
+- `collation_families`: 이름이 순서를 말하는 collation의 접두사와 비교 함수입니다(PostgreSQL 열거형의 `xq_pg_enum:`). 처음 찾을 때 연결에 만들고(`coll.findCollSeq()`), 엔진이 스스로 돌리는 SQL도 스키마에서 만나므로 방언과 상관없이 찾습니다.
 - `default_collation`: MariaDB 방언은 `NOCASE`입니다.
   - COLLATE 없는 열의 인덱스는 파일 호환을 위해 BINARY로 남습니다.
   - 그래서 DDL에서 텍스트 열마다 collation을 적어 두는 것이 좋습니다.

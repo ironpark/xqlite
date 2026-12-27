@@ -58,6 +58,8 @@ pub extern fn xqe_context_db_handle(ctx: *sqlite3_context) *sqlite3;
 pub extern fn xqe_create_function(db: *sqlite3, name: [*:0]const u8, n_arg: c_int, flags: c_int, app: ?*anyopaque, x_func: ?StepFn, x_step: ?StepFn, x_final: ?FinalFn, x_destroy: ?DestroyFn) c_int;
 pub extern fn xqe_create_window_function(db: *sqlite3, name: [*:0]const u8, n_arg: c_int, flags: c_int, app: ?*anyopaque, x_step: StepFn, x_final: FinalFn, x_value: FinalFn, x_inverse: StepFn, x_destroy: ?DestroyFn) c_int;
 pub extern fn xqe_create_collation(db: *sqlite3, name: [*:0]const u8, arg: ?*anyopaque, x_cmp: CmpFn) c_int;
+pub extern fn xqe_create_collation_owned(db: *sqlite3, name: [*:0]const u8, arg: ?*anyopaque, x_cmp: CmpFn, x_destroy: DestroyFn) c_int;
+pub extern fn xqe_collation_needed(db: *sqlite3, x_needed: *const fn (?*anyopaque, ?*sqlite3, c_int, ?[*:0]const u8) callconv(.c) void) c_int;
 pub extern fn xqe_libversion_number() c_int;
 pub extern fn xqe_errmsg(db: *sqlite3) [*:0]const u8;
 pub extern fn xqe_set_errmsg(pz: ?*?[*:0]u8, z: [*:0]const u8) void;

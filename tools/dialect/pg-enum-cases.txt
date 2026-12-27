@@ -1,0 +1,142 @@
+-- Differential cases of PostgreSQL's enum types: values in the order of
+-- the labels (src/dialect/postgres/enums.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-enum-cases.txt
+
+-- case: enum order of a query
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n text, m mood);
+INSERT INTO p VALUES ('a', 'happy'), ('b', 'sad'), ('c', 'ok'), ('d', NULL), ('e', 'ok');
+SELECT * FROM p ORDER BY m, n;
+SELECT * FROM p ORDER BY m DESC NULLS LAST, n;
+SELECT n, m AS k FROM p ORDER BY k, 1;
+SELECT n, m FROM p ORDER BY 2 DESC, 1;
+SELECT DISTINCT m FROM p ORDER BY m;
+SELECT m, count(*) FROM p GROUP BY m ORDER BY m;
+SELECT m FROM p GROUP BY m HAVING m > 'sad' ORDER BY m;
+SELECT m FROM p UNION SELECT 'sad'::mood ORDER BY 1;
+SELECT m FROM p WHERE m > 'ok' UNION ALL SELECT m FROM p WHERE m < 'ok' ORDER BY m;
+SELECT m FROM (SELECT m FROM p) s ORDER BY m DESC;
+WITH q AS (SELECT m FROM p WHERE m IS NOT NULL) SELECT m FROM q ORDER BY m;
+SELECT m::text FROM p ORDER BY m::text;
+SELECT DISTINCT ON (m) m, n FROM p ORDER BY m, n DESC;
+SELECT m FROM p ORDER BY m LIMIT 2 OFFSET 1;
+SELECT m FROM p ORDER BY CASE WHEN n = 'a' THEN 'sad'::mood ELSE m END, n;
+SELECT n FROM p ORDER BY coalesce(m, 'ok'), n;
+
+-- case: enum comparisons
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, m mood, k mood);
+INSERT INTO p VALUES (1, 'happy', 'sad'), (2, 'sad', 'ok'), (3, 'ok', 'ok'), (4, NULL, 'sad');
+SELECT n FROM p WHERE m > 'sad' ORDER BY n;
+SELECT n FROM p WHERE m >= 'ok' ORDER BY n;
+SELECT n FROM p WHERE 'ok' >= m ORDER BY n;
+SELECT n FROM p WHERE m < k ORDER BY n;
+SELECT n FROM p WHERE NOT m < k ORDER BY n;
+SELECT n FROM p WHERE m = 'ok' ORDER BY n;
+SELECT n FROM p WHERE m <> 'ok' ORDER BY n;
+SELECT n FROM p WHERE m BETWEEN 'sad' AND 'ok' ORDER BY n;
+SELECT n FROM p WHERE m NOT BETWEEN 'ok' AND 'happy' ORDER BY n;
+SELECT n FROM p WHERE m IN ('sad', 'happy') ORDER BY n;
+SELECT n FROM p WHERE (m, n) > ('sad', 2) ORDER BY n;
+SELECT n FROM p WHERE (m, n) <= ('ok', 3) ORDER BY n;
+SELECT 'sad'::mood < 'happy'::mood, 'sad'::mood > 'ok', 'happy' > 'ok'::mood;
+SELECT m IS DISTINCT FROM 'ok' FROM p ORDER BY n;
+SELECT a.n, b.n FROM p a JOIN p b ON a.m < b.m ORDER BY 1, 2;
+SELECT n FROM p WHERE m > (SELECT min(m) FROM p) ORDER BY n;
+SELECT n FROM p WHERE m > $$sad$$ ORDER BY n;
+
+-- case: an enum's literal is a label
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (m mood);
+SELECT * FROM p WHERE m = 'none';
+SELECT * FROM p WHERE m > 'none';
+SELECT * FROM p WHERE 'none' <> m;
+SELECT * FROM p WHERE m IN ('ok', 'none');
+SELECT * FROM p WHERE m IN ('none');
+SELECT * FROM p WHERE m BETWEEN 'ok' AND 'none';
+SELECT * FROM p WHERE (m, 1) = ('none', 1);
+SELECT greatest(m, 'none') FROM p;
+SELECT * FROM p WHERE m = 'OK';
+SELECT * FROM p WHERE m = '';
+
+-- case: enum aggregates and windows
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, g int, m mood);
+INSERT INTO p VALUES (1, 1, 'happy'), (2, 1, 'sad'), (3, 2, 'ok'), (4, 2, NULL), (5, 2, 'happy');
+SELECT min(m), max(m) FROM p;
+SELECT g, min(m), max(m) FROM p GROUP BY g ORDER BY g;
+SELECT max(m) FILTER (WHERE n > 2 AND n < 5) FROM p;
+SELECT min(m) FROM p WHERE n = 4;
+SELECT greatest('sad'::mood, 'happy', 'ok'), least('ok'::mood, 'happy');
+SELECT n, greatest(m, 'ok'), least(m, NULL, 'ok') FROM p ORDER BY n;
+SELECT array_agg(m ORDER BY m) FROM p;
+SELECT string_agg(m::text, ',' ORDER BY m DESC) FROM p WHERE m IS NOT NULL;
+SELECT n, rank() OVER (ORDER BY m), row_number() OVER (PARTITION BY g ORDER BY m) FROM p ORDER BY n;
+SELECT n, min(m) OVER (ORDER BY n), max(m) OVER (PARTITION BY g ORDER BY n) FROM p ORDER BY n;
+SELECT n, first_value(m) OVER (ORDER BY m) FROM p ORDER BY n;
+SELECT percentile_disc(0.5) WITHIN GROUP (ORDER BY m) FROM p;
+SELECT mode() WITHIN GROUP (ORDER BY m) FROM p;
+SELECT count(DISTINCT m) FROM p;
+
+-- case: enum order in the schema
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, m mood CHECK (m >= 'ok'), b bool GENERATED ALWAYS AS (m > 'ok') STORED);
+INSERT INTO p VALUES (1, 'happy'), (2, 'ok');
+INSERT INTO p VALUES (3, 'sad');
+SELECT * FROM p ORDER BY n;
+CREATE INDEX pi ON p (n) WHERE m > 'ok';
+CREATE UNIQUE INDEX pu ON p ((m > 'ok'));
+CREATE TABLE q (n int, m mood);
+INSERT INTO q VALUES (1, 'happy'), (2, 'sad'), (3, 'ok'), (4, NULL);
+CREATE VIEW v1 AS SELECT n, m FROM q WHERE m > 'sad' ORDER BY m;
+CREATE VIEW v2 AS SELECT min(m) AS lo, max(m) AS hi, greatest(min(m), 'ok') AS g FROM q;
+CREATE VIEW v3 AS SELECT n, rank() OVER (ORDER BY m) AS r FROM q;
+CREATE VIEW v4 AS SELECT n FROM q WHERE m BETWEEN 'sad' AND 'ok';
+CREATE VIEW v5 AS SELECT n FROM q WHERE (m, n) > ('sad', 1);
+CREATE VIEW v6 AS SELECT m FROM q UNION SELECT 'ok'::mood ORDER BY 1;
+CREATE VIEW v7 AS SELECT n FROM q WHERE 'ok' <= m;
+SELECT * FROM v1;
+SELECT * FROM v2;
+SELECT * FROM v3 ORDER BY n;
+SELECT * FROM v4 ORDER BY n;
+SELECT * FROM v5 ORDER BY n;
+SELECT * FROM v6;
+SELECT * FROM v7 ORDER BY n;
+SELECT m FROM v1 ORDER BY m DESC;
+SELECT max(m) FROM v1;
+
+-- case: labels added and renamed
+CREATE TYPE mood AS ENUM ('sad', 'happy');
+CREATE TABLE p (n int, m mood, CONSTRAINT top CHECK (m <= 'happy'));
+CREATE INDEX pi ON p (n) WHERE m >= 'happy';
+CREATE VIEW v AS SELECT n, m FROM p WHERE m > 'sad' ORDER BY m;
+CREATE VIEW w AS SELECT max(m) AS hi, least(max(m), 'happy') AS lo FROM p;
+INSERT INTO p VALUES (1, 'happy'), (2, 'sad');
+ALTER TYPE mood ADD VALUE 'ok' BEFORE 'happy';
+ALTER TYPE mood ADD VALUE 'best';
+ALTER TYPE mood ADD VALUE 'worst' BEFORE 'sad';
+INSERT INTO p VALUES (3, 'ok'), (4, 'worst');
+INSERT INTO p VALUES (5, 'best');
+SELECT * FROM p ORDER BY m;
+SELECT * FROM v;
+SELECT * FROM w;
+ALTER TYPE mood RENAME VALUE 'happy' TO 'glad';
+SELECT * FROM p ORDER BY m;
+SELECT * FROM v;
+SELECT * FROM w;
+INSERT INTO p VALUES (6, 'glad');
+INSERT INTO p VALUES (7, 'best');
+SELECT n FROM p WHERE m >= 'glad' ORDER BY n;
+SELECT 'glad'::mood > 'ok', 'best'::mood > 'glad';
+
+-- case: labels of any text
+CREATE TYPE "Odd" AS ENUM ('b', 'B', 'a,b', 'a', 'it''s', ':%', 'é', ' ');
+CREATE TABLE o (x "Odd");
+INSERT INTO o VALUES (' '), ('é'), (':%'), ('it''s'), ('a'), ('a,b'), ('B'), ('b');
+CREATE VIEW ov AS SELECT x FROM o WHERE x > 'it''s' ORDER BY x DESC;
+SELECT x FROM o ORDER BY x;
+SELECT x FROM o WHERE x < 'a' ORDER BY x;
+SELECT * FROM ov;
+CREATE TYPE "ODD" AS ENUM ('a', 'b');
+CREATE TYPE odd AS ENUM ('b', 'a');
+SELECT 'a'::"ODD" < 'b', 'a'::odd < 'b', 'a'::"Odd" < 'b';

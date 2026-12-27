@@ -26,7 +26,7 @@ const api = @import("../../vdbe/api.zig");
 const dialect = @import("../dialect.zig");
 const Violation = dialect.Violation;
 const alter = @import("alter.zig");
-const constraints = @import("constraints.zig");
+const depend = @import("depend.zig");
 const ddl = @import("ddl.zig");
 const pgcatalog = @import("pgcatalog.zig");
 
@@ -102,14 +102,26 @@ fn autoNumber(x: *const int.Index) usize {
     return std.fmt.parseInt(usize, x.name[at + 1 ..], 10) catch 0;
 }
 
-/// DROP CONSTRAINT of `k`, the PRIMARY KEY or UNIQUE constraint `name`.
-pub fn drop(d: *Ddl, t: Target, k: pgcatalog.KeyConstraint, name: tree.Name, cascade: bool) Error!void {
+/// DROP CONSTRAINT of `k`, the PRIMARY KEY or UNIQUE constraint `name`;
+/// false if it is left to a statement run after those that drop the
+/// foreign keys that refer to it (`cascade`).
+pub fn drop(d: *Ddl, t: Target, k: pgcatalog.KeyConstraint, name: tree.Name, cascade: bool) Error!bool {
     const p = d.l.p;
     const a = p.arena;
     const tab = t.tab;
     const primary = if (k.index) |x| x.idx_type == .primarykey else true;
     const cols = k.cols orelse return d.l.fail(alter.nowhere, "the definition of table \"{s}\" could not be read", .{tab.name});
-    try dependents(d, t, cols, primary, name, cascade);
+    const i_cols = try a.alloc(usize, cols.len);
+    for (i_cols, cols) |*i, c| i.* = @intCast(build.columnIndex(tab, c));
+    const root: depend.Object = .{ .key = .{ .tab = tab, .cols = i_cols, .primary = primary, .name = name.text } };
+    const list = try depend.find(d, t.i_db, &.{root}, cascade, try std.fmt.allocPrint(a, "constraint {s} on table {s}", .{ name.text, tab.name }));
+    if (list.len > 0) {
+        var out: std.ArrayList([:0]const u8) = .empty;
+        try depend.drops(d, &out, list);
+        try out.append(a, try std.fmt.allocPrintSentinel(a, "ALTER TABLE {s} DROP CONSTRAINT {f}", .{ try depend.ref(d, tab), dialect.Quoted('"'){ .z = name.text } }, 0));
+        try alter.steps(d, out.items);
+        return false;
+    }
     // Its text; the index stays if the columns have the other constraint
     // too.
     var edits: std.ArrayList(coldef.Edit) = .empty;
@@ -140,7 +152,10 @@ pub fn drop(d: *Ddl, t: Target, k: pgcatalog.KeyConstraint, name: tree.Name, cas
         } else false;
         if (!has) try edits.append(a, .{ .start = cdef.end, .end = cdef.end, .text = " NOT NULL" });
     };
-    const x = k.index orelse return dropRowid(d, t, edits.items);
+    const x = k.index orelse {
+        try dropRowid(d, t, edits.items);
+        return true;
+    };
     if (!shared) {
         build.clearStatTables(p, t.i_db, "tbl", tab.name);
         build.codeDropIndex(p, x);
@@ -155,6 +170,7 @@ pub fn drop(d: *Ddl, t: Target, k: pgcatalog.KeyConstraint, name: tree.Name, cas
         try d.l.check();
     }
     try alter.write(d, t, edits.items);
+    return true;
 }
 
 fn sameNames(x: []const []const u8, y: []const []const u8) bool {
@@ -199,52 +215,4 @@ fn indexText(d: *Ddl, t: Target, name: []const u8) Error![:0]const u8 {
     const found = q.step() catch return error.Failed;
     const z = (if (found) api.columnText(q.v, 0) else null) orelse return d.l.fail(0, "index \"{s}\" has no CREATE INDEX text", .{name});
     return d.l.p.arena.dupeSentinel(u8, z, 0);
-}
-
-/// Fail if a foreign key refers to the constraint on `cols`.
-fn dependents(d: *Ddl, t: Target, cols: []const []const u8, primary: bool, name: tree.Name, cascade: bool) Error!void {
-    const p = d.l.p;
-    const a = p.arena;
-    var out: std.ArrayList(u8) = .empty;
-    var it = p.db.dbs.items[t.i_db].schema.tbl_hash.valueIterator();
-    var lines: std.ArrayList([]const u8) = .empty;
-    while (it.next()) |child_ptr| {
-        const child = child_ptr.*;
-        if (child.isView() or child.isVirtual()) continue;
-        var fk = child.u.tab.fkey;
-        while (fk) |f| : (fk = f.next_from) {
-            if (!std.ascii.eqlIgnoreCase(f.to, t.tab.name) or f.cols.len != cols.len) continue;
-            const to_primary = f.cols[0].col == null;
-            if (to_primary and !primary) continue;
-            // (The columns in any order.)
-            const refers = to_primary or for (f.cols) |c| {
-                for (cols) |x| {
-                    if (std.ascii.eqlIgnoreCase(x, c.col.?)) break;
-                } else break false;
-            } else true;
-            if (!refers) continue;
-            const from = try a.alloc([]const u8, f.cols.len);
-            for (from, f.cols) |*z, c| z.* = child.cols[@intCast(c.i_from)].name();
-            const m = catalog.metaOf(p.db, child) catch null;
-            const bare = Violation.bare(child.name);
-            const fname = pgcatalog.recorded(m, "foreign_key", from) orelse try constraints.fkeyName(a, bare, from);
-            try lines.append(a, try std.fmt.allocPrint(a, "constraint {s} on table {s} depends on index {s}", .{ fname, bare, name.text }));
-        }
-    }
-    if (lines.items.len == 0) return;
-    if (cascade) return d.l.failState(alter.nowhere, .of("0A000"), "DROP CONSTRAINT ... CASCADE of a key that foreign keys refer to is not supported", .{});
-    std.mem.sort([]const u8, lines.items, {}, struct {
-        fn lt(_: void, x: []const u8, y: []const u8) bool {
-            return std.mem.lessThan(u8, x, y);
-        }
-    }.lt);
-    for (lines.items, 0..) |z, i| {
-        if (i > 0) try out.append(a, '\n');
-        try out.appendSlice(a, z);
-    }
-    return d.l.failFields(alter.nowhere, .of("2BP01"), .{
-        .message = try std.fmt.allocPrint(a, "cannot drop constraint {s} on table {s} because other objects depend on it", .{ name.text, Violation.bare(t.tab.name) }),
-        .detail = out.items,
-        .hint = "Use DROP ... CASCADE to drop the dependent objects too.",
-    });
 }

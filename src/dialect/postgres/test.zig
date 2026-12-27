@@ -983,7 +983,6 @@ test "pg: ADD PRIMARY KEY and UNIQUE, DROP CONSTRAINT of a key" {
     // A foreign key refers to it, and holds it.
     try c.exec("CREATE TABLE ch (a int REFERENCES t); INSERT INTO ch VALUES (3)");
     try expectErrorState(&c, "ALTER TABLE t DROP CONSTRAINT t_pkey", "cannot drop constraint t_pkey on table t because other objects depend on it\nDETAIL:  constraint ch_a_fkey on table ch depends on index t_pkey\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
-    try expectErrorState(&c, "ALTER TABLE t DROP CONSTRAINT t_pkey CASCADE", "DROP CONSTRAINT ... CASCADE of a key that foreign keys refer to is not supported", "0A000");
     // UNIQUE is a constraint, one the CREATE TABLE names too; the indexes
     // after a dropped one are numbered again.
     try c.exec("DROP TABLE ch; ALTER TABLE t ADD CONSTRAINT u UNIQUE (b, c); ALTER TABLE t DROP CONSTRAINT t_c_key");
@@ -1004,6 +1003,60 @@ test "pg: constraints keep their names when a column or the table is renamed" {
     try c.expectRows("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 's'::regclass AND contype <> 'n' ORDER BY 1", "f|FOREIGN KEY (z) REFERENCES s(y)\np|PRIMARY KEY (a, z)\nu|UNIQUE (y)\n");
     try expectErrorState(&c, "INSERT INTO s VALUES (2, 2, 2)", "duplicate key value violates unique constraint \"u\"\nDETAIL:  Key (y)=(2) already exists.", "23505");
     try c.exec("ALTER TABLE s DROP CONSTRAINT f, DROP CONSTRAINT u, DROP CONSTRAINT p");
+}
+
+test "pg: DROP COLUMN takes what is of the column, and refuses what others need" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (a int PRIMARY KEY, b text UNIQUE, c int CHECK (c > 0), d int, e int, UNIQUE (a, d), CHECK (d < e))");
+    try c.exec("CREATE INDEX i1 ON t (d); CREATE INDEX i2 ON t (lower(b)); CREATE INDEX i3 ON t (c) WHERE e > 1; INSERT INTO t VALUES (5, 'x', 1, 2, 3), (7, 'y', 4, 5, 6)");
+    try c.exec("CREATE VIEW v AS SELECT a, b FROM t; CREATE VIEW v2 AS SELECT a FROM v; CREATE VIEW v3 AS SELECT count(*) AS n FROM t; CREATE VIEW v4 AS SELECT 'c' AS s, a FROM t");
+    // (It was the string 'b' in v.)
+    try expectErrorState(&c, "ALTER TABLE t DROP COLUMN b", "cannot drop column b of table t because other objects depend on it\nDETAIL:  view v depends on column b of table t\nview v2 depends on view v\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try c.expectRows("SELECT * FROM v ORDER BY a", "5|x\n7|y\n");
+    try c.exec("ALTER TABLE t DROP COLUMN d");
+    try expectIntact(&c, "t", "i2|0\ni3|0\nsqlite_autoindex_t_1|1\n");
+    try expectNotices(&c, "ALTER TABLE t DROP COLUMN b CASCADE", "00000 drop cascades to 2 other objects\nDETAIL: drop cascades to view v\ndrop cascades to view v2\n");
+    try expectIntact(&c, "t", "i3|0\n");
+    try c.exec("ALTER TABLE t DROP COLUMN e");
+    try c.expectRows("SELECT * FROM t WHERE a = 7", "7|4\n");
+    try expectErrorState(&c, "INSERT INTO t VALUES (8, -1)", "new row for relation \"t\" violates check constraint \"t_c_check\"\nDETAIL:  Failing row contains (8, -1).", "23514");
+    // The primary key's column, the rowid.
+    try c.exec("ALTER TABLE t DROP COLUMN a CASCADE; INSERT INTO t VALUES (1)");
+    try c.expectRows("SELECT c FROM t ORDER BY c", "1\n1\n4\n");
+    try c.expectRows("SELECT viewname FROM pg_views WHERE schemaname = 'public'", "v3\n");
+    try expectIntact(&c, "t", "");
+    // A generated column, and foreign keys both ways.
+    try c.exec("CREATE TABLE g (a int, b int, s int GENERATED ALWAYS AS (a + 1) STORED); INSERT INTO g VALUES (1, 2)");
+    try expectErrorState(&c, "ALTER TABLE g DROP COLUMN a", "cannot drop column a of table g because other objects depend on it\nDETAIL:  column s of table g depends on column a of table g\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try expectNotices(&c, "ALTER TABLE g DROP COLUMN a CASCADE", "00000 drop cascades to column s of table g\n");
+    try c.expectRows("SELECT * FROM g", "2\n");
+    try c.exec("CREATE TABLE p (a int PRIMARY KEY, u int UNIQUE); CREATE TABLE q (a int REFERENCES p, u int, FOREIGN KEY (u) REFERENCES p (u)); INSERT INTO p VALUES (1, 2); INSERT INTO q VALUES (1, 2)");
+    try expectErrorState(&c, "ALTER TABLE p DROP COLUMN u", "cannot drop column u of table p because other objects depend on it\nDETAIL:  constraint q_u_fkey on table q depends on column u of table p\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try c.exec("ALTER TABLE q DROP COLUMN u; ALTER TABLE p DROP COLUMN u");
+    try c.expectRows("SELECT conname FROM pg_constraint WHERE conrelid = 'q'::regclass", "q_a_fkey\n");
+    try c.exec("ALTER TABLE p ADD b int; ALTER TABLE p DROP COLUMN a CASCADE; INSERT INTO q VALUES (9)");
+}
+
+test "pg: DROP TABLE, VIEW and CONSTRAINT with dependents" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE SCHEMA s; CREATE TABLE s.p (a int PRIMARY KEY); CREATE TABLE q (a int REFERENCES s.p); CREATE VIEW s.v AS SELECT a FROM s.p; CREATE VIEW w AS SELECT a FROM s.v; INSERT INTO s.p VALUES (1); INSERT INTO q VALUES (1)");
+    try expectErrorState(&c, "DROP TABLE s.p", "cannot drop table s.p because other objects depend on it\nDETAIL:  constraint q_a_fkey on table q depends on table s.p\nview s.v depends on table s.p\nview w depends on view s.v\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try expectErrorState(&c, "DROP VIEW s.v", "cannot drop view s.v because other objects depend on it\nDETAIL:  view w depends on view s.v\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try c.exec("BEGIN; DROP TABLE s.p CASCADE; INSERT INTO q VALUES (5); ROLLBACK");
+    try c.expectRows("SELECT * FROM w", "1\n");
+    try c.exec("DROP VIEW s.v, w");
+    // Both tables, in either order, with rows.
+    try c.exec("BEGIN; DROP TABLE s.p, q; ROLLBACK; DROP TABLE q, s.p");
+    try c.exec("CREATE TABLE k (a int PRIMARY KEY); CREATE TABLE k2 (a int REFERENCES k); CREATE TABLE k3 (a int CONSTRAINT z REFERENCES k)");
+    try expectNotices(&c, "ALTER TABLE k DROP CONSTRAINT k_pkey CASCADE", "00000 drop cascades to 2 other objects\nDETAIL: drop cascades to constraint k2_a_fkey on table k2\ndrop cascades to constraint z on table k3\n");
+    try c.expectRows("SELECT count(*) FROM pg_constraint WHERE conrelid IN ('k2'::regclass, 'k3'::regclass, 'k'::regclass) AND contype <> 'n'", "0\n");
+    // Names PostgreSQL gives a CHECK and a foreign key.
+    try c.exec("CREATE TABLE r (a int PRIMARY KEY); CREATE TABLE n (a int CHECK (a > 0), b int REFERENCES r, c int, CHECK (c > a), FOREIGN KEY (c) REFERENCES r)");
+    try c.exec("ALTER TABLE n DROP CONSTRAINT n_b_fkey, DROP CONSTRAINT n_c_fkey, DROP CONSTRAINT n_a_check, DROP CONSTRAINT n_check; INSERT INTO n VALUES (-1, 5, -9)");
 }
 
 test "pg: DROP CONSTRAINT of the primary key that is the rowid keeps the column" {

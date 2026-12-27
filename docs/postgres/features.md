@@ -39,14 +39,15 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - 생성 열: `GENERATED ALWAYS AS (expr) STORED`
   - `IF NOT EXISTS`, `TEMPORARY` / `TEMP` 테이블 지원
 - **`ALTER TABLE`**
-  - `ADD COLUMN [IF NOT EXISTS]`, `DROP COLUMN [IF EXISTS]`
+  - `ADD COLUMN [IF NOT EXISTS]`
+  - `DROP COLUMN [IF EXISTS] c [CASCADE]`: 그 열이 든 인덱스(식·부분 인덱스 포함), 기본 키, `UNIQUE`, 외래 키, CHECK도 함께 지웁니다. 뷰, 다른 테이블의 외래 키, 생성 열이 그 열을 쓰면 `2BP01`과 목록(DETAIL)이고, `CASCADE`면 그것들까지 지웁니다. 마지막 남은 열은 지울 수 없습니다.
   - `RENAME COLUMN old TO new`, `RENAME TO new_table`
   - `ALTER [COLUMN] c SET DEFAULT expr / DROP DEFAULT`: 행은 값을 그대로 가집니다(ADD COLUMN 전의 행도).
   - `ALTER [COLUMN] c SET NOT NULL / DROP NOT NULL`: NULL인 행이 있으면 `column "c" of relation "t" contains null values`(23502). 기본 키 열은 `DROP NOT NULL`할 수 없습니다(42P16).
   - `ALTER [COLUMN] c [SET DATA] TYPE type [COLLATE c] [USING expr]`: 저장 타입과 타입의 CHECK를 바꾸고 값을 `USING`(없으면 열 자신)의 캐스트로 다시 씁니다. 정수 기본 키(rowid) 열을 INTEGER 아닌 타입으로 바꾸는 것은 지원하지 않습니다.
   - `ADD [CONSTRAINT name] CHECK (expr) | FOREIGN KEY (...) REFERENCES ... | UNIQUE (...)`: 있는 행을 먼저 검사합니다(`check constraint ... is violated by some row`, 외래 키 위반). 이름이 없으면 PostgreSQL의 이름(`t_a_check`, `t_a_fkey`, `t_a_key`, 겹치면 `t_a_check1` ...).
   - `ADD [CONSTRAINT name] PRIMARY KEY (...)`: 열에 `NOT NULL`을 더하고, NULL이나 겹치는 값이 있으면 실패합니다(`23502`, `23505`). 이미 기본 키가 있으면 `42P16`입니다. 더한 정수 기본 키는 rowid가 아니라 고유 인덱스입니다([차이점](differences.md)).
-  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE]`: CHECK, 외래 키, UNIQUE, PRIMARY KEY. 이름을 주지 않은 키도 PostgreSQL의 이름(`t_pkey`, `t_a_key`)으로 지웁니다. 다른 테이블의 외래 키가 참조하는 키는 `2BP01`이고, 그 외래 키까지 지우는 `CASCADE`는 지원하지 않습니다(`0A000`).
+  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE]`: CHECK, 외래 키, UNIQUE, PRIMARY KEY. 이름을 주지 않은 것도 PostgreSQL의 이름(`t_pkey`, `t_a_key`, `t_a_fkey`, `t_a_check`)으로 지웁니다. 외래 키가 참조하는 키는 `2BP01`이고, `CASCADE`면 그 외래 키도 지웁니다.
   - `ALTER [COLUMN] c ADD GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`: 열은 `NOT NULL`이고 DEFAULT가 없어야 합니다.
   - `OWNER TO role`: 받지만 효과가 없습니다(역할이 없음). `ALTER VIEW`·`ALTER SEQUENCE`·`ALTER SCHEMA`도 같습니다.
   - 한 문장에 여러 동작(`ADD COLUMN a int, ADD COLUMN b text, ALTER COLUMN c SET NOT NULL`): 동작마다 앞의 것이 바꾼 테이블에서 차례로 돌고, 하나가 실패하면 모두 되돌립니다.
@@ -60,6 +61,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - 부분 인덱스 (`WHERE active = true`)
   - `IF NOT EXISTS` 지원
 - **`CREATE VIEW`** / **`DROP VIEW`**: `CREATE OR REPLACE VIEW`, `IF EXISTS`
+- **`DROP TABLE`** / **`DROP VIEW`의 의존성**: 뷰나 다른 테이블의 외래 키가 쓰는 테이블·뷰는 `2BP01`로 거절하고, `CASCADE`면 그 뷰와 외래 키도 지웁니다.
 - **`CREATE SCHEMA`** / **`DROP SCHEMA`**: 네임스페이스 격리 및 `CASCADE` 지원
 - **`CREATE SEQUENCE`** / **`ALTER SEQUENCE [IF EXISTS]`**: `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CYCLE`, `OWNED BY {table.column | NONE}`, `ALTER`의 `RESTART [WITH n]`. 소유한 열이나 테이블을 지우면 시퀀스도 지워집니다. `AS type`은 읽기만 하고, `RENAME TO`와 `SET SCHEMA`는 지원하지 않습니다(`0A000`).
 - **`pg_dump`의 출력**: PostgreSQL 18의 `pg_dump`(텍스트 형식)가 쓴 스키마와 데이터를 psql로 `xqlite serve --pg`에 복원합니다([서버](../server.md#pg_dump-복원)).

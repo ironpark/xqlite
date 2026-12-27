@@ -31,6 +31,7 @@ xqlite MSSQL 방언과 네이티브 Microsoft SQL Server 2022 간의 주요 동�
 - **`FOR XML`**: XML 직렬화는 지원되지 않습니다 (`FOR JSON`은 완벽 지원).
 
 ### 2.3 스키마 및 관리
+- **뷰가 쓰는 열의 `DROP COLUMN`**: SQL Server에서는 열이 지워지고 뷰는 쓸 때 오류가 나지만, xqlite는 `error in view v after drop column: no such column`으로 거절합니다. 뷰를 먼저 지우거나 다시 만듭니다.
 - **`ALTER TABLE` 고급 구문**: 제약 조건 추가/삭제(`ADD CONSTRAINT`), 열 수정(`ALTER COLUMN`) 일부 기능은 제한됩니다.
 - **사용자 및 권한**: `CREATE USER`, `CREATE ROLE`, `GRANT`, `REVOKE`는 지원되지 않습니다.
 

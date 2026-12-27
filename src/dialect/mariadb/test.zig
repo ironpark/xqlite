@@ -800,3 +800,19 @@ test "mariadb: USE an attached database" {
     try c.exec("USE main");
     try c.expectRows("SELECT v FROM t", "a\n");
 }
+
+test "DROP COLUMN of a column a view names, in every dialect" {
+    const Dialect = @import("../dialect.zig").Dialect;
+    for ([_]Dialect{ .mariadb, .mssql, .oracle, .postgres }) |d| {
+        if (!d.built()) continue;
+        var c: Conn = undefined;
+        try c.open();
+        defer c.close();
+        main_mod.setDialect(c.db, d);
+        try c.exec("CREATE TABLE t (a int, b int, c int); INSERT INTO t VALUES (1, 2, 3); CREATE VIEW v AS SELECT a, b, 'c' AS s FROM t");
+        // Not a view that reads the name of the column as a string.
+        try std.testing.expectError(error.ExecFailed, c.exec("ALTER TABLE t DROP COLUMN b"));
+        try c.exec("ALTER TABLE t DROP COLUMN c");
+        try c.expectRows("SELECT * FROM v", "1|2|c\n");
+    }
+}

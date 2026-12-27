@@ -764,11 +764,11 @@ fn renameColumnIdlistNames(p: *Parse, ctx: *RenameCtx, list: ?*IdList, old: []co
 
 /// A Parse of its own for the CREATE statement an internal function
 /// rewrites (the C code's stack Parse with sqlite3ParseObjectInit()).
-const RenameParse = struct {
+pub const RenameParse = struct {
     arena_state: std.heap.ArenaAllocator,
     p: Parse,
 
-    fn init(rp: *RenameParse, db: *Sqlite3) void {
+    pub fn init(rp: *RenameParse, db: *Sqlite3) void {
         rp.arena_state = .init(db.gpa);
         rp.p = .{ .db = db, .arena = rp.arena_state.allocator() };
         rp.p.outer_parse = db.parse;
@@ -966,7 +966,7 @@ fn renameWalkTrigger(w: *Walker, trig: *Trigger) void {
 }
 
 /// Port of renameParseCleanup(): free what parsing the statement made.
-fn renameParseCleanup(rp: *RenameParse) void {
+pub fn renameParseCleanup(rp: *RenameParse) void {
     const p = &rp.p;
     const db = p.db;
     if (p.vdbe) |v| _ = aux.finalize(v);
@@ -1329,7 +1329,12 @@ fn renameTableTest(ctx: *Context, argv: []*Mem) void {
     const flags = db.flags;
     if (b_no_dqs) db.flags.clear(.{ .DqsDML = true, .DqsDDL = true });
     var rc = renameParseSql(p, zdb, db, input, b_temp);
-    db.flags = flags;
+    // Unlike SQLite: another dialect writes a view's columns in double
+    // quotes, so one the view does not find any more would be a string
+    // (its strings are in single quotes, those of SQLite's views since
+    // renameFixQuotes()).
+    if (main_mod.getDialect(db) == .sqlite) db.flags = flags;
+    defer db.flags = flags;
     if (rc == RC.OK) {
         if (!is_legacy and p.new_table != null and p.new_table.?.isView()) {
             var nc: NameContext = .{ .parse = p };

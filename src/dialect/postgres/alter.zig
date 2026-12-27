@@ -44,6 +44,7 @@ const types = @import("types.zig");
 const pgcatalog = @import("pgcatalog.zig");
 const ddl = @import("ddl.zig");
 const alterkey = @import("alterkey.zig");
+const depend = @import("depend.zig");
 const sequences = @import("sequences.zig");
 
 const Parse = int.Parse;
@@ -487,15 +488,6 @@ pub fn dropConstraint(d: *Ddl, tab: *int.Table, name: tree.Name, if_exists: bool
     const p = d.l.p;
     const shown_table = ddl.shown(p.db, tab.name);
     const t = try target(d, tab);
-    // The catalog's record of its name.
-    const forget = struct {
-        fn f(pp: *Parse, schema: []const u8, table: []const u8, n: []const u8) void {
-            if (!catalog.exists(pp.db, schema)) return;
-            catalog.codeExecFmt(pp, schema, "DELETE FROM %Q.xq_catalog WHERE tbl=%Q AND col='' AND key LIKE 'constraint:%%' AND value=%Q", &.{
-                .{ .str = schema }, .{ .str = table }, .{ .str = n },
-            });
-        }
-    }.f;
     // A UNIQUE constraint that is an index alone.
     const index = try std.mem.concat(p.arena, u8, &.{ sequences.prefix(tab.name), name.text });
     for ([_][]const u8{ index, name.text }) |n| if (build.findIndex(p.db, n, t.schema)) |ix| if (ix.table == tab and ix.on_error != .None) {
@@ -505,15 +497,47 @@ pub fn dropConstraint(d: *Ddl, tab: *int.Table, name: tree.Name, if_exists: bool
         return;
     };
     if (try pgcatalog.keyConstraint(p.arena, p.db, tab, Violation.bare(tab.name), name.text)) |k| {
-        try alterkey.drop(d, t, k, name, cascade);
-        forget(p, t.schema, tab.name, name.text);
+        if (try alterkey.drop(d, t, k, name, cascade)) forget(p, t.schema, tab.name, name.text);
         return;
     }
-    const found = try coldefFind(p.arena, t.def, name.text) orelse {
+    const found = try coldefFind(p.arena, t.def, name.text) orelse try defaultNamed(d, t, name.text) orelse {
         if (if_exists) return ddl.notice(p, "00000", "constraint \"{s}\" of relation \"{s}\" does not exist, skipping", .{ name.text, shown_table });
         return d.l.failState(nowhere, .of("42704"), "constraint \"{s}\" of relation \"{s}\" does not exist", .{ name.text, shown_table });
     };
     var edits = [_]coldef.Edit{coldef.remove(found)};
     try write(d, t, &edits);
     forget(p, t.schema, tab.name, name.text);
+}
+
+/// Remove the catalog's record of the name `n` of a constraint of `table`.
+pub fn forget(p: *Parse, schema: []const u8, table: []const u8, n: []const u8) void {
+    if (!catalog.exists(p.db, schema)) return;
+    catalog.codeExecFmt(p, schema, "DELETE FROM %Q.xq_catalog WHERE tbl=%Q AND col='' AND key LIKE 'constraint:%%' AND value=%Q", &.{
+        .{ .str = schema }, .{ .str = table }, .{ .str = n },
+    });
+}
+
+/// The CHECK or foreign key without a name of its own that PostgreSQL
+/// calls `n` (t_a_check, t_a_fkey), as pg_constraint shows it.
+fn defaultNamed(d: *Ddl, t: Target, n: []const u8) Error!?coldef.Clause {
+    const a = d.l.p.arena;
+    const bare = Violation.bare(t.tab.name);
+    for (try pgcatalog.tableChecks(a, t.sql, bare)) |c| if (std.mem.eql(u8, c.name, n)) {
+        const at = @intFromPtr(c.text.ptr) - @intFromPtr(t.sql.ptr);
+        for (t.def.columns) |col| for (col.clauses) |x| if (x.kind == TK.CHECK and x.start < at and at < x.end) return x;
+        for (t.def.constraints) |x| if (x.kind == TK.CHECK and x.start < at and at < x.end) return x;
+    };
+    var fk = t.tab.u.tab.fkey;
+    while (fk) |k| : (fk = k.next_from) {
+        if (!std.mem.eql(u8, try depend.fkeyName(a, d.l.p.db, t.tab, k), n)) continue;
+        for (t.def.constraints) |x| if (x.kind == TK.FOREIGN) {
+            const cols = coldef.clauseColumns(a, t.sql, x) catch continue;
+            if (cols.len != k.cols.len) continue;
+            for (cols, k.cols) |z, c| {
+                if (!std.ascii.eqlIgnoreCase(z, t.tab.cols[@intCast(c.i_from)].name())) break;
+            } else return x;
+        };
+        if (k.cols.len == 1) for (t.def.columns[@intCast(k.cols[0].i_from)].clauses) |x| if (x.kind == TK.REFERENCES) return x;
+    }
+    return null;
 }

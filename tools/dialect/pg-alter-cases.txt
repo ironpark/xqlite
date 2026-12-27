@@ -1,5 +1,5 @@
 -- Differential cases of PostgreSQL's ALTER TABLE of constraints and
--- identity columns, ALTER SEQUENCE and OWNER TO (xqt dialect-diff pg
+-- identity columns, what DROP takes with it, ALTER SEQUENCE and OWNER TO (xqt dialect-diff pg
 -- tools/dialect/pg-alter-cases.txt), in the format of pg-cases.txt: each
 -- case starts with a "-- case:" line and runs on an empty database, in
 -- PostgreSQL (psql, unaligned, with headers) and in `xqlite sql` with
@@ -170,3 +170,87 @@ ALTER SCHEMA nope OWNER TO postgres;
 ALTER SEQUENCE nope OWNER TO postgres;
 ALTER SEQUENCE IF EXISTS nope OWNER TO postgres;
 SELECT nextval('s');
+
+-- case: drop a column
+CREATE TABLE t (a int PRIMARY KEY, b text UNIQUE, c int CHECK (c > 0), d int, e int, CHECK (d < e));
+CREATE INDEX i1 ON t (d);
+CREATE INDEX i2 ON t (lower(b));
+CREATE INDEX i3 ON t (a) WHERE e > 1;
+INSERT INTO t VALUES (1, 'x', 2, 3, 4), (5, 'y', 6, 7, 8);
+CREATE VIEW v AS SELECT a, b FROM t;
+CREATE VIEW v2 AS SELECT a FROM v;
+CREATE VIEW v3 AS SELECT count(*) AS n FROM t;
+CREATE VIEW v4 AS SELECT a FROM t WHERE c > 1;
+ALTER TABLE t DROP COLUMN b;
+ALTER TABLE t DROP COLUMN c RESTRICT;
+ALTER TABLE t DROP COLUMN d;
+SELECT indexname FROM pg_indexes WHERE tablename = 't' ORDER BY 1;
+ALTER TABLE t DROP COLUMN b CASCADE;
+ALTER TABLE t DROP COLUMN c CASCADE;
+ALTER TABLE t DROP COLUMN e;
+SELECT indexname FROM pg_indexes WHERE tablename = 't' ORDER BY 1;
+SELECT viewname FROM pg_views WHERE schemaname = 'public' ORDER BY 1;
+SELECT * FROM t ORDER BY 1;
+
+-- case: drop a column of keys
+CREATE TABLE m (a int, b int, c int, d int, PRIMARY KEY (a, b), UNIQUE (b, c), UNIQUE (d));
+INSERT INTO m VALUES (1, 2, 3, 4);
+ALTER TABLE m DROP COLUMN b;
+INSERT INTO m VALUES (1, 3, 5);
+INSERT INTO m VALUES (1, 3, 5);
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'm'::regclass ORDER BY 1;
+CREATE TABLE f (a int PRIMARY KEY, b int, FOREIGN KEY (b) REFERENCES f (a));
+ALTER TABLE f DROP COLUMN a;
+ALTER TABLE f DROP COLUMN b;
+SELECT conname FROM pg_constraint WHERE conrelid = 'f'::regclass AND contype <> 'n';
+
+-- case: drop a column others need
+CREATE TABLE p (a int PRIMARY KEY, u int UNIQUE, x int);
+CREATE TABLE c (p int REFERENCES p, u int REFERENCES p (u), z int);
+ALTER TABLE p DROP COLUMN a;
+ALTER TABLE p DROP COLUMN u;
+ALTER TABLE p DROP CONSTRAINT p_pkey;
+ALTER TABLE p DROP COLUMN a CASCADE;
+ALTER TABLE p DROP CONSTRAINT p_u_key CASCADE;
+SELECT conname FROM pg_constraint WHERE conrelid = 'c'::regclass;
+CREATE TABLE g (a int, b int, s int GENERATED ALWAYS AS (a + 1) STORED);
+ALTER TABLE g DROP COLUMN a;
+ALTER TABLE g DROP COLUMN a CASCADE;
+SELECT * FROM g;
+
+-- case: the queries of views that name a column
+CREATE TABLE m (c int, d int, e int);
+CREATE VIEW w1 AS WITH q AS (SELECT c, d FROM m) SELECT d FROM q;
+CREATE VIEW w2 AS SELECT (SELECT max(d) FROM m) AS x;
+CREATE VIEW w3 AS SELECT 1 AS y WHERE EXISTS (SELECT 1 FROM m WHERE d > 1);
+CREATE VIEW w4 AS SELECT c FROM m UNION SELECT d FROM m;
+CREATE VIEW w5 AS SELECT c, row_number() OVER (ORDER BY d) FROM m;
+CREATE VIEW w6 AS SELECT DISTINCT ON (c) c, d FROM m ORDER BY c, d;
+CREATE VIEW w7 AS SELECT 'd' AS d, c FROM m;
+CREATE VIEW w8 AS SELECT x.c FROM m x JOIN m y USING (d);
+ALTER TABLE m DROP COLUMN d;
+ALTER TABLE m DROP COLUMN d CASCADE;
+SELECT viewname FROM pg_views WHERE schemaname = 'public' ORDER BY 1;
+
+-- case: drop a table or a view others need
+CREATE SCHEMA x;
+CREATE TABLE x.t (a int PRIMARY KEY, b text);
+CREATE TABLE c (a int REFERENCES x.t, z int);
+CREATE VIEW x.v AS SELECT b FROM x.t;
+CREATE VIEW pv AS SELECT * FROM x.v;
+CREATE VIEW pw AS SELECT v.b, t.a FROM x.v JOIN x.t USING (b);
+INSERT INTO x.t VALUES (1, 'x');
+INSERT INTO c VALUES (1, 2);
+DROP VIEW x.v;
+DROP TABLE x.t;
+DROP VIEW x.v, pv;
+DROP VIEW x.v, pv, pw;
+DROP TABLE x.t, c;
+CREATE TABLE p (a int PRIMARY KEY);
+CREATE TABLE q (a int REFERENCES p);
+INSERT INTO p VALUES (1);
+INSERT INTO q VALUES (1);
+DROP TABLE p;
+DROP TABLE IF EXISTS p, nope CASCADE;
+INSERT INTO q VALUES (77);
+SELECT * FROM q ORDER BY 1;

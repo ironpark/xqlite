@@ -4865,7 +4865,7 @@ pub const Parser = struct {
         }
         d.name = names.items[0];
         d.others = names.items[1..];
-        if (p.c.eatKw("cascade")) {} else _ = p.c.eatKw("restrict");
+        if (p.c.eatKw("cascade")) d.cascade = true else _ = p.c.eatKw("restrict");
         return p.new(tree.Drop, d);
     }
 
@@ -4958,8 +4958,9 @@ pub const Parser = struct {
             _ = p.c.eatKw("column");
             const ie = try p.c.ifExists();
             const n = try p.colId();
-            _ = p.c.eatKw("cascade") or p.c.eatKw("restrict");
-            return .{ .drop_column = .{ .if_exists = ie, .name = n } };
+            const cascade = p.c.eatKw("cascade");
+            if (!cascade) _ = p.c.eatKw("restrict");
+            return .{ .drop_column = .{ .if_exists = ie, .name = n, .cascade = cascade } };
         }
         if (p.c.eatKw("alter")) {
             _ = p.c.eatKw("column");

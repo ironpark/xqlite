@@ -1858,20 +1858,25 @@ pub fn keyConstraint(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []cons
         for (x.ai_column[0..x.n_key_col]) |c| {
             if (c >= 0) try cols.append(a, t.cols[@intCast(c)].name()) else expr = true;
         }
-        const kind = if (x.idx_type == .primarykey) "primary_key" else "unique";
-        const pname = recorded(m, kind, cols.items) orelse if (x.idx_type == .primarykey) try std.fmt.allocPrint(a, "{s}_pkey", .{bare}) else blk: {
-            var out: std.ArrayList(u8) = .empty;
-            try out.appendSlice(a, bare);
-            for (cols.items) |c| {
-                try out.append(a, '_');
-                try out.appendSlice(a, c);
-            }
-            try out.appendSlice(a, "_key");
-            break :blk out.items;
-        };
-        if (std.mem.eql(u8, pname, name)) return .{ .cols = if (expr) null else cols.items, .index = x };
+        if (std.mem.eql(u8, try keyName(a, db, t, bare, x), name)) return .{ .cols = if (expr) null else cols.items, .index = x };
     }
     return null;
+}
+
+/// The name of the constraint of `t` whose index is `x`: the one given,
+/// or PostgreSQL's (t_pkey, t_a_b_key).
+pub fn keyName(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []const u8, x: *int.Index) Oom![]const u8 {
+    var cols: std.ArrayList([]const u8) = .empty;
+    for (x.ai_column[0..x.n_key_col]) |c| if (c >= 0) try cols.append(a, t.cols[@intCast(c)].name());
+    const primary = x.idx_type == .primarykey;
+    const m = catalog.metaOf(db, t) catch null;
+    if (recorded(m, if (primary) "primary_key" else "unique", cols.items)) |n| return n;
+    if (primary) return std.fmt.allocPrint(a, "{s}_pkey", .{bare});
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, bare);
+    for (cols.items) |c| try out.print(a, "_{s}", .{c});
+    try out.appendSlice(a, "_key");
+    return out.items;
 }
 
 /// The name of a constraint CREATE TABLE recorded (dialect/constraint.zig
@@ -2230,13 +2235,13 @@ fn blobDefault(a: Allocator, z: []const u8, t: ctypes.Type, type_oid: u32) Oom!?
 const blob_forms = @import("../repr.zig");
 const repr = @import("repr.zig");
 
-const Check = struct { name: []const u8, text: []const u8 };
+pub const Check = struct { name: []const u8, text: []const u8 };
 
 /// The CHECK constraints of CREATE TABLE text `sql` (table `table`): the
 /// name of each (CONSTRAINT x, else PostgreSQL's <table>_<column>_check
 /// for a column's, <table>_check for the table's) and its expression's
 /// text.
-fn tableChecks(a: Allocator, sql: []const u8, table: []const u8) Oom![]Check {
+pub fn tableChecks(a: Allocator, sql: []const u8, table: []const u8) Oom![]Check {
     var out: std.ArrayList(Check) = .empty;
     var s = try Scanner.init(a, sql);
     // To the column list.

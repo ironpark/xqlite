@@ -32,6 +32,7 @@ xqlite MariaDB 방언과 네이티브 MariaDB 11 / MySQL 8.0 간의 주요 동�
 - **`WITH ROLLUP`**: `GROUP BY ... WITH ROLLUP` 소계 생성은 아직 미지원합니다.
 
 ### 2.3 DDL 및 스키마 관리
+- **뷰가 쓰는 열의 `DROP COLUMN`**: MariaDB에서는 열이 지워지고 뷰는 쓸 때 오류가 나지만, xqlite는 `error in view v after drop column: no such column`으로 거절합니다. 뷰를 먼저 지우거나 다시 만듭니다.
 - **복합 `ALTER TABLE`**: 단일 문장에서 여러 변경(열 추가 + 인덱스 삭제 등)을 동시에 수행하는 구문 및 `CHANGE COLUMN`, `MODIFY COLUMN` 일부 형태는 제한적입니다.
 - **파티셔닝**: `PARTITION BY HASH / RANGE / LIST` 구문은 무시되거나 에러를 반환합니다.
 - **가상 열 (Generated Columns)**: `STORED`는 지원되나 `VIRTUAL` 열은 제한적으로 동작합니다.

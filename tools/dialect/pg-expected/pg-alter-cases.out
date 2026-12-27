@@ -158,7 +158,7 @@ a|b|c|d|e
 |1|5|x|3
 |2|5|y|5
 (2 rows)
-==== case 9e9cca7b60a4b2f3 owner to
+==== case 286b4bc89ba43a46 owner to
 ERROR:  relation "nope" does not exist
 ERROR:  "t" is not a view
 ERROR:  schema "nope" does not exist
@@ -166,3 +166,91 @@ ERROR:  relation "nope" does not exist
 nextval
 1
 (1 row)
+==== case 953b97fea0abcdb8 drop a column
+ERROR:  cannot drop column b of table t because other objects depend on it
+DETAIL:  view v depends on column b of table t
+view v2 depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop column c of table t because other objects depend on it
+DETAIL:  view v4 depends on column c of table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+indexname
+i2
+i3
+t_b_key
+t_pkey
+(4 rows)
+indexname
+t_pkey
+(1 row)
+viewname
+v3
+(1 row)
+a
+1
+5
+(2 rows)
+==== case 77e1445578d4a393 drop a column of keys
+ERROR:  duplicate key value violates unique constraint "m_d_key"
+DETAIL:  Key (d)=(5) already exists.
+conname|pg_get_constraintdef
+m_a_not_null|NOT NULL a
+m_d_key|UNIQUE (d)
+(2 rows)
+ERROR:  cannot drop column a of table f because other objects depend on it
+DETAIL:  constraint f_b_fkey on table f depends on column a of table f
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+conname
+f_pkey
+(1 row)
+==== case 75632546942fa9c0 drop a column others need
+ERROR:  cannot drop column a of table p because other objects depend on it
+DETAIL:  constraint c_p_fkey on table c depends on column a of table p
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop column u of table p because other objects depend on it
+DETAIL:  constraint c_u_fkey on table c depends on column u of table p
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop constraint p_pkey on table p because other objects depend on it
+DETAIL:  constraint c_p_fkey on table c depends on index p_pkey
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+conname
+(0 rows)
+ERROR:  cannot drop column a of table g because other objects depend on it
+DETAIL:  column s of table g depends on column a of table g
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+b
+(0 rows)
+==== case 02d6543c20316fce the queries of views that name a column
+ERROR:  cannot drop column d of table m because other objects depend on it
+DETAIL:  view w1 depends on column d of table m
+view w2 depends on column d of table m
+view w3 depends on column d of table m
+view w4 depends on column d of table m
+view w5 depends on column d of table m
+view w6 depends on column d of table m
+view w8 depends on column d of table m
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+viewname
+w7
+(1 row)
+==== case 8a5d344999130356 drop a table or a view others need
+ERROR:  cannot drop view x.v because other objects depend on it
+DETAIL:  view pv depends on view x.v
+view pw depends on view x.v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table x.t because other objects depend on it
+DETAIL:  constraint c_a_fkey on table c depends on table x.t
+view x.v depends on table x.t
+view pv depends on view x.v
+view pw depends on table x.t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  view pw depends on view x.v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table p because other objects depend on it
+DETAIL:  constraint q_a_fkey on table q depends on table p
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+a
+1
+77
+(2 rows)

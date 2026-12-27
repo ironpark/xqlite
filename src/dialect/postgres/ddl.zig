@@ -22,6 +22,7 @@ const build = @import("../../sql/build.zig");
 const catalog = @import("../../catalog/catalog.zig");
 const sequence = catalog.sequence;
 const alter = @import("alter.zig");
+const depend = @import("depend.zig");
 
 const Parse = int.Parse;
 pub const Error = lower.Error;
@@ -148,6 +149,7 @@ pub const Ddl = struct {
                 _ = build.getVdbe(p);
                 return;
             },
+            .drop_column => |dc| if (try depend.dropColumn(d, tab, dc.name, dc.cascade)) return,
             else => {},
         }
         try d.l.alterTable(a);
@@ -189,10 +191,43 @@ pub const Ddl = struct {
             try names.append(p.arena, q);
         }
         if (names.items.len == 0) return;
+        if (x.kind == .table or x.kind == .view) if (try d.dropDependents(x.kind == .view, names.items, x.cascade)) return;
         var all = x.*;
         all.name = names.items[0];
         all.others = names.items[1..];
         try d.l.drop(&all);
+    }
+
+    /// DROP TABLE or VIEW of `names` (those that there are) when others
+    /// depend on them: refused, or with `cascade` all of them dropped here
+    /// (true).
+    fn dropDependents(d: *Ddl, view: bool, names: []const tree.QName, cascade: bool) Error!bool {
+        const p = d.l.p;
+        const a = p.arena;
+        var roots: std.ArrayList(depend.Object) = .empty;
+        var i_db: usize = 0;
+        for (names) |q| {
+            const t = build.findTable(p.db, q.name.text, if (q.schema) |s| s.text else null) orelse continue;
+            // (Of the other kind: the error is lower.zig's.)
+            if (t.isView() != view or t.isVirtual()) return false;
+            i_db = catalog.schemaIndex(p, catalog.schemaName(p.db, t)) orelse return error.Failed;
+            try roots.append(a, if (view) .{ .view = t } else .{ .table = t });
+        }
+        if (roots.items.len == 0) return false;
+        const kind = if (view) "view" else "table";
+        const list = try depend.find(d, i_db, roots.items, cascade, try std.fmt.allocPrint(a, "{s} {s}", .{ kind, names[0].name.text }));
+        // A foreign key from one of the tables to another goes first: the
+        // rows of the first table dropped may be referred to.
+        const between = if (view) &.{} else try depend.between(d, roots.items);
+        if (list.len == 0 and between.len == 0) return false;
+        var out: std.ArrayList([:0]const u8) = .empty;
+        try depend.drops(d, &out, list);
+        try depend.drops(d, &out, between);
+        var last: std.ArrayList(u8) = .empty;
+        for (roots.items, 0..) |r, i| try last.print(a, "{s} {s}", .{ if (i > 0) "," else if (view) "DROP VIEW" else "DROP TABLE", try depend.ref(d, if (view) r.view else r.table) });
+        try out.append(a, try a.dupeSentinel(u8, last.items, 0));
+        try alter.steps(d, out.items);
+        return true;
     }
 };
 

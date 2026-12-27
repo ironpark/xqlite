@@ -30,6 +30,7 @@ xqlite Oracle 방언과 네이티브 Oracle Database 23ai 간의 주요 동작 �
 - **동의어 (Synonyms)**: `CREATE SYNONYM`은 미지원합니다.
 - **구체화된 뷰 (Materialized Views)**: `CREATE MATERIALIZED VIEW`는 미지원합니다.
 - **파티셔닝**: `PARTITION BY RANGE / LIST / HASH`는 미지원합니다.
+- **뷰가 쓰는 열의 `DROP COLUMN`**: Oracle에서는 열이 지워지고 뷰가 무효가 되지만, xqlite는 `error in view V after drop column: no such column`으로 거절합니다. 뷰를 먼저 지우거나 다시 만듭니다.
 
 ---
 

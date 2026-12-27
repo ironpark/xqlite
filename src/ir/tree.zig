@@ -817,7 +817,7 @@ pub const AlterTable = struct {
         rename_to: Name,
         rename_column: struct { old: Name, new: Name },
         add_column: struct { if_not_exists: bool = false, def: ColumnDef },
-        drop_column: struct { if_exists: bool = false, name: Name },
+        drop_column: struct { if_exists: bool = false, name: Name, cascade: bool = false },
         /// The actions below are PostgreSQL's: its frontend codes them
         /// (postgres/alter.zig); lower.zig and render.zig have none.
         alter_column: AlterColumn,
@@ -862,6 +862,8 @@ pub const Drop = struct {
     /// The names after the first (PostgreSQL's DROP TABLE a, b), dropped
     /// in order in the one statement.
     others: []const QName = &.{},
+    /// What depends on them too (PostgreSQL's).
+    cascade: bool = false,
 };
 
 test "tree nodes" {

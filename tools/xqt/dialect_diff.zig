@@ -553,7 +553,7 @@ fn normPg(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
             in_error = true;
             continue;
         }
-        if (in_error and fieldLine(line)) {
+        if (in_error and (fieldLine(line) or dependentLine(line))) {
             try out.appendSlice(gpa, line);
             try out.append(gpa, '\n');
             skip = false;
@@ -631,6 +631,12 @@ fn rowCount(line: []const u8) ?u64 {
     if (digits.len == 0) return null;
     for (digits) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseUnsigned(u64, digits, 10) catch std.math.maxInt(u64);
+}
+
+/// A line of a DETAIL after its first: the objects a DROP is about, one a
+/// line.
+fn dependentLine(line: []const u8) bool {
+    return std.mem.startsWith(u8, line, "drop cascades to ") or std.mem.indexOf(u8, line, " depends on ") != null;
 }
 
 /// The lines of PostgreSQL's fields of an error (DETAIL, HINT,
@@ -1268,6 +1274,13 @@ test normPg {
     );
     defer a.free(got);
     try std.testing.expectEqualStrings("a|b\n1|x\nERROR: relation \"x\" does not exist\n0\n", got);
+}
+
+test "normPg: a DETAIL of several lines" {
+    const a = std.testing.allocator;
+    const out = try normPg(a, "ERROR:  cannot drop t\nDETAIL:  view v depends on table t\nview w depends on view v\nHINT:  h\na\n1\n(1 row)\n");
+    defer a.free(out);
+    try std.testing.expectEqualStrings("ERROR: cannot drop t\nDETAIL:  view v depends on table t\nview w depends on view v\nHINT:  h\na\n1\n", out);
 }
 
 test "normPg and normXqPg: notices and their DETAIL" {

@@ -487,8 +487,11 @@ test "mysql: clients that have not logged in take no session" {
     defer f.stop();
     const addr = f.srv.address();
     var silent: [16]Silent = undefined;
-    for (silent[0..15]) |*s| try s.open(addr);
-    defer for (silent[0..15]) |*s| s.stream.close(io);
+    // (Two fewer than there may be: the task of a client that was refused
+    // ends a moment after it, and `b` and `d` below follow each other.)
+    var opened: usize = 0;
+    defer for (silent[0..opened]) |*s| s.stream.close(io);
+    while (opened < 14) : (opened += 1) try silent[opened].open(addr);
 
     var a: Client = .{};
     defer a.deinit();
@@ -501,12 +504,13 @@ test "mysql: clients that have not logged in take no session" {
     defer d.deinit();
     try expectLines("err 1040 08004 Too many connections\n", (try d.connect(addr, .{ .password = "secret" })).?);
 
-    // The task of a client that left ends a moment later; then there is
-    // room for one more, and none after it.
-    for (0..400) |_| {
-        if (silent[15].open(addr)) |_| break else |_| try io.sleep(.fromMilliseconds(5), .awake);
-    } else return error.NoRoom;
-    defer silent[15].stream.close(io);
+    // Once the tasks of both are gone there is room for two more, and none
+    // after them.
+    while (opened < 16) : (opened += 1) {
+        for (0..400) |_| {
+            if (silent[opened].open(addr)) |_| break else |_| try io.sleep(.fromMilliseconds(5), .awake);
+        } else return error.NoRoom;
+    }
     var over: Silent = undefined;
     try testing.expect(std.meta.isError(over.open(addr)));
     try expectLines("cols x:VAR_STRING\nrow y\nend\n", try a.query("SELECT 'y' AS x"));

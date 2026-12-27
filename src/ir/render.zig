@@ -1122,7 +1122,7 @@ pub const Renderer = struct {
                 try r.put(" DROP COLUMN ");
                 try r.ident(dc.name.text);
             },
-            .alter_column, .add_constraint, .drop_constraint => return r.fail(at.name.name.pos, "this ALTER TABLE has no SQLite text", .{}),
+            .alter_column, .add_constraint, .drop_constraint, .owner_to => return r.fail(at.name.name.pos, "this ALTER TABLE has no SQLite text", .{}),
         }
         return r.text();
     }

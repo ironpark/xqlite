@@ -1578,6 +1578,10 @@ const Builder = struct {
                 if (c.identity) |seq| try b.ownedSequence(seq, r.oid, num, 'i');
             };
             if (cm) |c| if (c.identity != null and c.identity_kind == null) try b.ownedSequence(c.identity.?, r.oid, num, 'a');
+            // Those of ALTER SEQUENCE ... OWNED BY.
+            if (m) |x| for (x.entries) |e| {
+                if (std.mem.startsWith(u8, e.key, catalog.Key.owns) and std.ascii.eqlIgnoreCase(e.col, col.name())) try b.ownedSequence(e.value, r.oid, num, 'a');
+            };
             if (at.identity == 0) if (build.columnExpr(t, col)) |e| {
                 const text = if (generated) blk: {
                     if (generated_texts == null) generated_texts = try generatedTexts(a, r.sql orelse "");
@@ -1823,20 +1827,28 @@ fn doubled(a: Allocator, z: []const u8) Oom![]const u8 {
     return out.items;
 }
 
-/// The name of a constraint CREATE TABLE recorded (dialect/constraint.zig
-/// key()).
 /// The columns of the PRIMARY KEY or UNIQUE constraint called `name` of
 /// table `t` (`bare`: its name without a schema), as pg_constraint names
 /// them: INSERT ... ON CONFLICT ON CONSTRAINT. Null if `t` has none of
 /// that name (an index that is no constraint's is not one); an
 /// expression's column is not given (null too).
 pub fn constraintColumns(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []const u8, name: []const u8) Oom!?[]const []const u8 {
+    const k = try keyConstraint(a, db, t, bare, name) orelse return null;
+    return k.cols;
+}
+
+/// A PRIMARY KEY or UNIQUE constraint: its columns (null: an expression
+/// among them) and its index, null for the rowid (an INTEGER PRIMARY KEY).
+pub const KeyConstraint = struct { cols: ?[]const []const u8, index: ?*int.Index };
+
+/// constraintColumns(), with the index.
+pub fn keyConstraint(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []const u8, name: []const u8) Oom!?KeyConstraint {
     const m = catalog.metaOf(db, t) catch null;
     if (t.i_pkey >= 0 and t.hasRowid()) {
         const col = t.cols[@intCast(t.i_pkey)].name();
         const cols = try a.dupe([]const u8, &.{col});
         const pname = recorded(m, "primary_key", cols) orelse try std.fmt.allocPrint(a, "{s}_pkey", .{bare});
-        if (std.mem.eql(u8, pname, name)) return cols;
+        if (std.mem.eql(u8, pname, name)) return .{ .cols = cols, .index = null };
     }
     var ix = t.index;
     while (ix) |x| : (ix = x.next) {
@@ -1857,12 +1869,14 @@ pub fn constraintColumns(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []
             try out.appendSlice(a, "_key");
             break :blk out.items;
         };
-        if (std.mem.eql(u8, pname, name)) return if (expr) null else cols.items;
+        if (std.mem.eql(u8, pname, name)) return .{ .cols = if (expr) null else cols.items, .index = x };
     }
     return null;
 }
 
-fn recorded(m: ?*const catalog.TableMeta, kind: []const u8, cols: []const []const u8) ?[]const u8 {
+/// The name of a constraint CREATE TABLE recorded (dialect/constraint.zig
+/// key()).
+pub fn recorded(m: ?*const catalog.TableMeta, kind: []const u8, cols: []const []const u8) ?[]const u8 {
     const x = m orelse return null;
     var buf: [512]u8 = undefined;
     var w: std.Io.Writer = .fixed(&buf);

@@ -30,6 +30,8 @@ flowchart TD
 | `json.zig` | JSONB 바이너리 포맷 파싱 및 질의 최적화 루틴. |
 | `arrays.zig` | 다차원 배열 텍스트 직렬화 및 슬라이스/원소 접근자 처리. |
 | `ddl.zig`, `alter.zig` | DDL의 PostgreSQL 검사와 오류. `alter.zig`는 SQLite에 없는 ALTER TABLE: 여러 동작(동작마다 한 문장으로 차례로 실행, `catalog.codeExecDialect()`), `ALTER COLUMN`, `ADD`/`DROP CONSTRAINT`(`sqlite_schema`의 CREATE TABLE 텍스트를 `ir/coldef.zig`로 고치고 스키마를 다시 읽음, 행 검사는 그 앞, 새 타입의 값 쓰기는 그 뒤), 상수가 아닌 DEFAULT의 `ADD COLUMN`. |
+| `alterkey.zig` | `ADD PRIMARY KEY`·`ADD UNIQUE`와 키의 `DROP CONSTRAINT`. 고유 인덱스를 만들어 `sqlite_schema`의 행을 `sqlite_autoindex_t_N`(텍스트 NULL)으로 바꾸고 CREATE TABLE 텍스트에 제약을 더합니다. 그래서 파일은 처음부터 제약과 함께 만든 것과 같고 SQLite도 읽습니다. 지울 때는 뒤의 자동 인덱스의 번호를 당기고, rowid인 키는 값을 열에 씁니다. |
+| `sequences.zig` | `ALTER SEQUENCE`(옵션, `RESTART`, `OWNED BY`)와 `ALTER VIEW`·`SCHEMA`·`SEQUENCE ... OWNER TO`. 소유는 `xq_catalog`의 열의 행(`key 'owns:시퀀스'`)입니다. |
 | `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, `CREATE`/`ALTER`/`DROP TYPE`. |
 | `mathfuncs.zig` | 배정밀도의 삼각·쌍곡·특수 함수(`sind`, `erf`, `gamma` ...)와 그 오류, `round(x)`(짝수 쪽 반올림), PostgreSQL의 PRNG(xoroshiro128**, 세션의 `State.prng`)를 쓰는 `random()`·`random(min, max)`·`random_normal()`·`setseed()`. `exp`·`log`·`pow` 계열과 `erf`·`erfc`는 musl을 옮긴 `../libm.zig`. |
 | `ordered.zig` | 분수 배열의 `percentile_cont(float8[])`·`percentile_disc(float8[])`(`xq_pg_percentile_*_arr`). 통계·순서 집합·가상 집합 집계 자체는 방언 밖의 `../stats.zig`(실수)와 `../decimal_sql.zig`(numeric의 분산)에 있고, 파서가 `WITHIN GROUP`을 집계의 `ORDER BY`로 내립니다. |

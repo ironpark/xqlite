@@ -5,10 +5,11 @@
 //!    when the statement runs (catalog.codeExecDialect()), so that each
 //!    is compiled against what the one before made;
 //!  - ALTER COLUMN ... SET/DROP DEFAULT, SET/DROP NOT NULL, SET DATA TYPE
-//!    [USING], ADD CONSTRAINT (CHECK, FOREIGN KEY, UNIQUE) and DROP
-//!    CONSTRAINT: the CREATE TABLE text of sqlite_schema is edited
-//!    (ir/coldef.zig), as SQLite's ALTER TABLE ... ADD CONSTRAINT edits
-//!    it, and the schema read again; the rows are checked first
+//!    [USING], ADD CONSTRAINT (CHECK, FOREIGN KEY; PRIMARY KEY and UNIQUE
+//!    are alterkey.zig's) and DROP CONSTRAINT: the CREATE TABLE text of
+//!    sqlite_schema is edited (ir/coldef.zig), as SQLite's ALTER TABLE
+//!    ... ADD CONSTRAINT edits it, and the schema read again; the rows
+//!    are checked first
 //!    (sqlite_fail(), with PostgreSQL's message), and a new type's values
 //!    are written after (an UPDATE of the column to USING's cast, run
 //!    when the new schema is read, so that its type and CHECK hold).
@@ -18,8 +19,12 @@
 //! changes, each row is written with all its columns, so that the rows
 //! keep their values, as PostgreSQL's do.
 //!
-//! A UNIQUE constraint is a unique index of its name (SQLite adds no
-//! table constraint); DROP CONSTRAINT drops it.
+//! Up to v0.0.5 ADD UNIQUE made a unique index of the constraint's name
+//! and no table constraint (alterkey.zig still does for a second one on
+//! the same columns); DROP CONSTRAINT drops it.
+//!
+//! ALTER COLUMN ... ADD GENERATED AS IDENTITY makes the sequence and
+//! records it, as CREATE TABLE does (catalog.Key.identity).
 
 const std = @import("std");
 const int = @import("../../sql/sqlite_int.zig");
@@ -36,13 +41,20 @@ const dialect = @import("../dialect.zig");
 const Quoted = dialect.Quoted('"');
 const Violation = dialect.Violation;
 const types = @import("types.zig");
+const pgcatalog = @import("pgcatalog.zig");
 const ddl = @import("ddl.zig");
+const alterkey = @import("alterkey.zig");
+const sequences = @import("sequences.zig");
 
 const Parse = int.Parse;
 const TK = int.TK;
 const RC = int.RC;
 const Ddl = ddl.Ddl;
 pub const Error = lower.Error;
+
+/// The position of an error PostgreSQL reports without one (of what it
+/// finds in the catalog when ALTER TABLE runs).
+pub const nowhere: u32 = std.math.maxInt(u32);
 
 /// The table an action changes, and its CREATE TABLE text.
 pub const Target = struct {
@@ -130,6 +142,41 @@ fn failIfAny(d: *Ddl, t: Target, cond: []const u8, msg: []const u8, rc: i32) Err
     try d.l.check();
 }
 
+/// failIfAny() of the rows without a value of column `col`.
+pub fn failIfNull(d: *Ddl, t: Target, col: []const u8) Error!void {
+    const a = d.l.p.arena;
+    const msg = try std.fmt.allocPrint(a, "column \"{s}\" of relation \"{s}\" contains null values", .{ col, ddl.shown(d.l.p.db, t.tab.name) });
+    try failIfAny(d, t, try std.fmt.allocPrint(a, "{f} IS NULL", .{Quoted{ .z = col }}), msg, RC.CONSTRAINT_NOTNULL);
+}
+
+/// The text of column `i`.
+pub fn columnDef(d: *Ddl, t: Target, i: usize) Error!coldef.Column {
+    if (i >= t.def.columns.len) return d.l.fail(0, "the definition of table \"{s}\" could not be read", .{t.tab.name});
+    return t.def.columns[i];
+}
+
+/// Table constraint `tc` at the end of the table's text, with `edits`.
+pub fn append(d: *Ddl, t: Target, tc: tree.TableConstraint, edits: *std.ArrayList(coldef.Edit)) Error!void {
+    var r = d.l.renderer();
+    try r.put(", ");
+    try r.tableConstraint(tc);
+    try edits.append(d.l.p.arena, .{ .start = t.def.close, .end = t.def.close, .text = try r.text() });
+    try write(d, t, edits.items);
+}
+
+/// CREATE UNIQUE INDEX `name` on `cols`.
+pub fn createUnique(d: *Ddl, t: Target, cols: []const tree.Name, name: []const u8) Error!void {
+    const arena = d.l.p.arena;
+    const items = try arena.alloc(tree.IndexItem, cols.len);
+    for (items, cols) |*it, c| {
+        const names = try arena.alloc(tree.Name, 1);
+        names[0] = c;
+        it.* = .{ .expr = try tree.expr(arena, c.pos, c.pos, .{ .column = names }) };
+    }
+    const ci: tree.CreateIndex = .{ .unique = true, .name = .{ .schema = .{ .text = t.schema }, .name = .{ .text = name } }, .table = .{ .text = t.tab.name }, .items = items };
+    try d.l.createIndex(&ci);
+}
+
 /// Each row written with all its columns (see the top of the file), when
 /// the statement runs.
 fn fillRows(d: *Ddl, t: Target, col: []const u8) void {
@@ -201,7 +248,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
     const name = ac.name;
     const shown_table = ddl.shown(p.db, tab.name);
     const i = build.columnIndex(tab, name.text);
-    if (i < 0) return d.l.failState(name.pos, .of("42703"), "column \"{s}\" of relation \"{s}\" does not exist", .{ name.text, shown_table });
+    if (i < 0) return d.l.failState(nowhere, .of("42703"), "column \"{s}\" of relation \"{s}\" does not exist", .{ name.text, shown_table });
     const icol: usize = @intCast(i);
     const col = &tab.cols[icol];
     const t = try target(d, tab);
@@ -212,7 +259,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
     var edits: std.ArrayList(coldef.Edit) = .empty;
     switch (ac.op) {
         .set_default, .drop_default => {
-            if (identity) return d.l.failState(name.pos, .of("42601"), "column \"{s}\" of relation \"{s}\" is an identity column", .{ name.text, shown_table });
+            if (identity) return d.l.failState(nowhere, .of("42601"), "column \"{s}\" of relation \"{s}\" is an identity column", .{ name.text, shown_table });
             for (cdef.clauses) |c| if (c.kind == TK.DEFAULT) try edits.append(arena, coldef.remove(c));
             if (ac.op == .set_default) {
                 var r = d.l.renderer();
@@ -223,19 +270,25 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
         },
         .set_not_null => {
             if (col.not_null != .None) return;
-            const msg = try std.fmt.allocPrint(arena, "column \"{s}\" of relation \"{s}\" contains null values", .{ name.text, shown_table });
-            try failIfAny(d, t, try std.fmt.allocPrint(arena, "{f} IS NULL", .{Quoted{ .z = name.text }}), msg, RC.CONSTRAINT_NOTNULL);
+            try failIfNull(d, t, name.text);
             try edits.append(arena, .{ .start = cdef.end, .end = cdef.end, .text = " NOT NULL" });
         },
         .drop_not_null => {
-            if (col.col_flags.PRIMKEY) return d.l.failState(name.pos, .of("42P16"), "column \"{s}\" is in a primary key", .{name.text});
-            if (identity) return d.l.failState(name.pos, .of("42P16"), "column \"{s}\" of relation \"{s}\" is an identity column", .{ name.text, shown_table });
+            if (col.col_flags.PRIMKEY) return d.l.failState(nowhere, .of("42P16"), "column \"{s}\" is in a primary key", .{name.text});
+            if (identity) return d.l.failState(nowhere, .of("42P16"), "column \"{s}\" of relation \"{s}\" is an identity column", .{ name.text, shown_table });
             for (cdef.clauses) |c| if (c.kind == TK.NOT) try edits.append(arena, coldef.remove(c));
         },
         .set_type => |st| {
-            const storage = st.def.type orelse "ANY";
+            var storage = st.def.type orelse "ANY";
+            // The type of a primary key's one column that is INTEGER is
+            // that of the rowid, which this key is not.
+            if (tab.i_pkey < 0 and col.col_flags.PRIMKEY and std.mem.eql(u8, storage, "INTEGER")) {
+                if (build.primaryKeyIndex(tab)) |pk| if (pk.n_key_col == 1) {
+                    storage = alterkey.not_rowid;
+                };
+            }
             if (tab.i_pkey >= 0 and icol == @as(usize, @intCast(tab.i_pkey)) and !std.mem.eql(u8, storage, "INTEGER")) {
-                return d.l.failState(name.pos, .of("0A000"), "changing the type of an integer primary key column is not supported", .{});
+                return d.l.failState(nowhere, .of("0A000"), "changing the type of an integer primary key column is not supported", .{});
             }
             if (cdef.type_end > cdef.type_start) {
                 try edits.append(arena, .{ .start = cdef.type_start, .end = cdef.type_end, .text = storage });
@@ -254,6 +307,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
             const added = try r.text();
             if (added.len > 0) try edits.append(arena, .{ .start = cdef.end, .end = cdef.end, .text = added });
         },
+        .add_identity => |id| return addIdentity(d, t, icol, id, if (meta) |m| m.column(name.text) else null),
     }
     try write(d, t, edits.items);
     if (ac.op == .set_type) {
@@ -265,7 +319,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
     }
 }
 
-pub fn addConstraint(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table, tc_in: tree.TableConstraint) Error!void {
+pub fn addConstraint(d: *Ddl, tab: *int.Table, tc_in: tree.TableConstraint) Error!void {
     const p = d.l.p;
     const arena = p.arena;
     const shown_table = ddl.shown(p.db, tab.name);
@@ -284,7 +338,7 @@ pub fn addConstraint(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table, tc_in:
                 soleColumn(e, &one, &many);
                 break :blk .{ &.{}, "check" };
             },
-            .primary_key => unreachable,
+            .primary_key => .{ &.{}, "pkey" },
         };
         var out: std.ArrayList(u8) = .empty;
         try out.appendSlice(arena, Violation.bare(tab.name));
@@ -301,8 +355,17 @@ pub fn addConstraint(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table, tc_in:
         tc.name = name;
     }
     const cname = tc.name.?;
+    const index = try std.mem.concat(arena, u8, &.{ sequences.prefix(tab.name), cname });
+    if (tc.kind == .primary_key) {
+        if (tab.i_pkey >= 0 or build.primaryKeyIndex(tab) != null) {
+            return d.l.failState(nowhere, .of("42P16"), "multiple primary keys for table \"{s}\" are not allowed", .{shown_table});
+        }
+    }
+    if ((tc.kind == .primary_key or tc.kind == .unique) and (relation(d, t, cname) or try pgcatalog.keyConstraint(arena, p.db, tab, Violation.bare(tab.name), cname) != null)) {
+        return d.l.failState(nowhere, .of("42P07"), "relation \"{s}\" already exists", .{cname});
+    }
     if (try taken(d, t, cname)) {
-        return d.l.failState(a.name.name.pos, .of("42710"), "constraint \"{s}\" for relation \"{s}\" already exists", .{ cname, shown_table });
+        return d.l.failState(nowhere, .of("42710"), "constraint \"{s}\" for relation \"{s}\" already exists", .{ cname, shown_table });
     }
     switch (tc.kind) {
         .check => |e| {
@@ -318,7 +381,7 @@ pub fn addConstraint(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table, tc_in:
                 try requireColumns(d, parent, fk.ref.cols);
                 for (fk.ref.cols) |c| try refs.append(arena, c.text);
             } else for (parent.cols) |*c| if (c.col_flags.PRIMKEY) try refs.append(arena, c.name());
-            if (refs.items.len != fk.cols.len) return d.l.failState(a.name.name.pos, .of("42830"), "number of referencing and referenced columns for foreign key disagree", .{});
+            if (refs.items.len != fk.cols.len) return d.l.failState(nowhere, .of("42830"), "number of referencing and referenced columns for foreign key disagree", .{});
             try requireColumns(d, tab, fk.cols);
             // A row of the child whose key the parent does not have.
             var cond: std.ArrayList(u8) = .empty;
@@ -333,35 +396,51 @@ pub fn addConstraint(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table, tc_in:
             try failIfAny(d, t, cond.items, msg, RC.CONSTRAINT_FOREIGNKEY);
             try record(d, t, .foreign_key, fk.cols, cname);
         },
-        .unique => |u| {
-            const items = try arena.alloc(tree.IndexItem, u.len);
-            for (items, u) |*it, c| {
-                const names = try arena.alloc(tree.Name, 1);
-                names[0] = c;
-                it.* = .{ .expr = try tree.expr(arena, c.pos, c.pos, .{ .column = names }) };
-            }
-            const ci: tree.CreateIndex = .{ .unique = true, .name = .{ .schema = .{ .text = t.schema }, .name = .{ .text = cname, .pos = a.name.name.pos } }, .table = .{ .text = tab.name, .pos = a.name.name.pos }, .items = items };
-            try d.l.createIndex(&ci);
-            return record(d, t, .unique, u, cname);
-        },
-        .primary_key => unreachable,
+        .primary_key, .unique => return alterkey.add(d, t, tc, index),
     }
-    var r = d.l.renderer();
-    try r.put(", ");
-    try r.tableConstraint(tc);
-    var edits = [_]coldef.Edit{.{ .start = t.def.close, .end = t.def.close, .text = try r.text() }};
-    try write(d, t, &edits);
+    var edits: std.ArrayList(coldef.Edit) = .empty;
+    try append(d, t, tc, &edits);
+}
+
+/// ADD GENERATED ... AS IDENTITY of column `icol`, of which the catalog
+/// says `meta`.
+fn addIdentity(d: *Ddl, t: Target, icol: usize, id: tree.Identity, meta: ?*const catalog.ColumnMeta) Error!void {
+    const p = d.l.p;
+    const a = p.arena;
+    const col = &t.tab.cols[icol];
+    const shown_table = ddl.shown(p.db, t.tab.name);
+    const m = meta orelse return d.l.failState(nowhere, .of("22023"), "identity column type must be smallint, integer, or bigint", .{});
+    switch (m.type.logical) {
+        .int2, .int4, .int8 => {},
+        else => return d.l.failState(nowhere, .of("22023"), "identity column type must be smallint, integer, or bigint", .{}),
+    }
+    if (col.not_null == .None and !col.col_flags.PRIMKEY) return d.l.failState(nowhere, .of("55000"), "column \"{s}\" of relation \"{s}\" must be declared NOT NULL before identity can be added", .{ col.name(), shown_table });
+    if (m.identity_kind != null) return d.l.failState(nowhere, .of("55000"), "column \"{s}\" of relation \"{s}\" is already an identity column", .{ col.name(), shown_table });
+    if (m.identity != null or build.columnExpr(t.tab, col) != null) return d.l.failState(nowhere, .of("55000"), "column \"{s}\" of relation \"{s}\" already has a default value", .{ col.name(), shown_table });
+    var seq = id.sequence;
+    if (seq.len == 0) {
+        const base = try std.fmt.allocPrint(a, "{s}_{s}_seq", .{ t.tab.name, col.name() });
+        seq = base;
+        var n: usize = 1;
+        while (ddl.sequenceExists(p.db, seq) or ddl.relationExists(p.db, seq, t.schema)) : (n += 1) seq = try std.fmt.allocPrint(a, "{s}{d}", .{ base, n });
+    } else if (ddl.sequenceExists(p.db, seq) or ddl.relationExists(p.db, seq, catalog.main_schema)) {
+        return d.l.failState(nowhere, .of("42P07"), "relation \"{s}\" already exists", .{ddl.shown(p.db, seq)});
+    }
+    catalog.codeSet(p, t.schema, t.tab.name, col.name(), catalog.Key.identity, seq);
+    catalog.codeSet(p, t.schema, t.tab.name, col.name(), catalog.Key.identity_kind, if (id.always orelse false) "always" else "by default");
+    catalog.sequence.codeCreate(p, catalog.main_schema, seq, lower.Lowerer.seqOptions(id.opts), false);
+    try d.l.check();
 }
 
 /// Fail unless each of `cols` is a column of `tab`.
 fn requireColumns(d: *Ddl, tab: *int.Table, cols: []const tree.Name) Error!void {
     for (cols) |c| if (build.columnIndex(tab, c.text) < 0) {
-        return d.l.failState(c.pos, .of("42703"), "column \"{s}\" referenced in foreign key constraint does not exist", .{c.text});
+        return d.l.failState(nowhere, .of("42703"), "column \"{s}\" referenced in foreign key constraint does not exist", .{c.text});
     };
 }
 
 /// The catalog's record of the name of the constraint on `cols`.
-fn record(d: *Ddl, t: Target, kind: Violation.Kind, cols: []const tree.Name, cname: []const u8) Error!void {
+pub fn record(d: *Ddl, t: Target, kind: Violation.Kind, cols: []const tree.Name, cname: []const u8) Error!void {
     const a = d.l.p.arena;
     const names = try a.alloc([]const u8, cols.len);
     for (names, cols) |*z, c| z.* = c.text;
@@ -371,8 +450,16 @@ fn record(d: *Ddl, t: Target, kind: Violation.Kind, cols: []const tree.Name, cna
 /// Whether constraint name `n` is taken: by a constraint of the table,
 /// or (as the name of a UNIQUE's index) by a relation.
 fn taken(d: *Ddl, t: Target, n: []const u8) Error!bool {
+    if (try pgcatalog.keyConstraint(d.l.p.arena, d.l.p.db, t.tab, Violation.bare(t.tab.name), n) != null) return true;
     if (try coldefFind(d.l.p.arena, t.def, n) != null) return true;
-    return ddl.relationExists(d.l.p.db, n, t.schema);
+    return relation(d, t, n);
+}
+
+/// Whether a relation of the table's schema is called `n`.
+fn relation(d: *Ddl, t: Target, n: []const u8) bool {
+    const p = d.l.p;
+    const name = std.mem.concat(p.arena, u8, &.{ sequences.prefix(t.tab.name), n }) catch return true;
+    return ddl.relationExists(p.db, name, t.schema) or ddl.sequenceExists(p.db, name);
 }
 
 /// The column `e` names, in `one`, `many` if it names several.
@@ -396,7 +483,7 @@ fn coldefFind(a: std.mem.Allocator, t: coldef.Table, n: []const u8) Error!?colde
     };
 }
 
-pub fn dropConstraint(d: *Ddl, tab: *int.Table, name: tree.Name, if_exists: bool) Error!void {
+pub fn dropConstraint(d: *Ddl, tab: *int.Table, name: tree.Name, if_exists: bool, cascade: bool) Error!void {
     const p = d.l.p;
     const shown_table = ddl.shown(p.db, tab.name);
     const t = try target(d, tab);
@@ -409,16 +496,22 @@ pub fn dropConstraint(d: *Ddl, tab: *int.Table, name: tree.Name, if_exists: bool
             });
         }
     }.f;
-    // A UNIQUE constraint: its index.
-    if (build.findIndex(p.db, name.text, t.schema)) |ix| if (ix.table == tab and ix.on_error != .None) {
-        const drop: tree.Drop = .{ .kind = .index, .name = .{ .schema = .{ .text = t.schema }, .name = name } };
+    // A UNIQUE constraint that is an index alone.
+    const index = try std.mem.concat(p.arena, u8, &.{ sequences.prefix(tab.name), name.text });
+    for ([_][]const u8{ index, name.text }) |n| if (build.findIndex(p.db, n, t.schema)) |ix| if (ix.table == tab and ix.on_error != .None) {
+        const drop: tree.Drop = .{ .kind = .index, .name = .{ .schema = .{ .text = t.schema }, .name = .{ .text = n, .pos = name.pos } } };
         try d.l.drop(&drop);
         forget(p, t.schema, tab.name, name.text);
         return;
     };
+    if (try pgcatalog.keyConstraint(p.arena, p.db, tab, Violation.bare(tab.name), name.text)) |k| {
+        try alterkey.drop(d, t, k, name, cascade);
+        forget(p, t.schema, tab.name, name.text);
+        return;
+    }
     const found = try coldefFind(p.arena, t.def, name.text) orelse {
         if (if_exists) return ddl.notice(p, "00000", "constraint \"{s}\" of relation \"{s}\" does not exist, skipping", .{ name.text, shown_table });
-        return d.l.failState(name.pos, .of("42704"), "constraint \"{s}\" of relation \"{s}\" does not exist", .{ name.text, shown_table });
+        return d.l.failState(nowhere, .of("42704"), "constraint \"{s}\" of relation \"{s}\" does not exist", .{ name.text, shown_table });
     };
     var edits = [_]coldef.Edit{coldef.remove(found)};
     try write(d, t, &edits);

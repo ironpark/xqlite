@@ -191,6 +191,21 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 - `COPY FROM` 하나는 통째로 성공하거나 실패합니다. 트랜잭션 밖이면 서버가 연 트랜잭션에서 돌고 커밋한 뒤에 `COPY n`을 보냅니다. 오류의 `CONTEXT`는 PostgreSQL처럼 줄과 열을 알립니다(`COPY t, line 2, column a: "x"`). 값의 오류를 `INSERT`가 낼 때는 그 줄의 값을 열의 타입으로 하나씩 캐스트해 보고 열을 찾습니다. `CopyFail`은 `57014`입니다. 실패한 뒤에 오는 `CopyData`/`CopyDone`은 버립니다.
 - PostgreSQL과 다른 점: 서버의 파일과 프로그램(`COPY t FROM '/file'`, `PROGRAM`), `COPY FROM ... WHERE`, `ON_ERROR ignore`, `DEFAULT`는 `0A000`입니다. 외래 키는 줄마다 검사하므로, 자기 테이블을 참조하는 행은 참조되는 행 뒤에 와야 합니다(PostgreSQL은 `COPY`가 끝날 때 검사).
 
+### pg_dump 복원
+
+PostgreSQL 18의 `pg_dump`가 텍스트 형식으로 쓴 것을 psql로 넣습니다.
+
+```sh
+pg_dump --no-privileges app > app.sql
+xqlite serve app.db --pg 5433 &
+psql -h 127.0.0.1 -p 5433 -v ON_ERROR_STOP=1 -f app.sql
+```
+
+- 테이블, 기본 키·`UNIQUE`·CHECK·외래 키, 시퀀스와 `serial`·정체성 열, 인덱스, 뷰, 스키마, `public`의 열거형, 주석, `COPY`의 데이터가 들어갑니다. `OWNER TO`는 효과가 없습니다.
+- 방언이 지원하지 않는 것(함수, 트리거, 도메인, `GRANT`, 파티션, `public` 밖의 열거형 ...)이 든 덤프는 그 문장에서 실패합니다([차이점](postgres/differences.md)).
+- 자기 테이블을 참조하는 외래 키도 됩니다. `pg_dump`는 데이터를 넣은 뒤에 외래 키를 더합니다.
+- 확인은 `tools/dialect/pg-dump-cases.txt`가 합니다. PostgreSQL 18이 쓴 덤프 하나를 두 서버에 복원하고 그 뒤의 `SELECT`와 `INSERT`까지 비교합니다.
+
 ### 값과 타입
 
 - 열의 타입 OID: `boolean` 16, `int1`/`int2` 21, `int4` 23, `int8` 20, `float4` 700, `float8` 701, `numeric` 1700, `text` 25, `varchar` 1043, `char` 1042(`bpchar`), `bytes` 17(`bytea`), `date` 1082, `time` 1083, `time_tz` 1266, `timestamp` 1114, `timestamp_tz` 1184, `interval` 1186, `uuid` 2950, `json` 114, `jsonb` 3802, 모름은 `text` 25. 배열은 원소 타입의 배열 OID입니다(`pg_type.typarray`: `bool[]` 1000, `int2[]` 1005, `int4[]` 1007, `text[]` 1009, `varchar[]` 1015, `int8[]` 1016, `float8[]` 1022, `numeric[]` 1231, `jsonb[]` 3807 ...; 원소 타입을 모르는 배열(`name[]`)은 `text[]`). typmod(배열은 원소의 것): `varchar(n)`/`char(n)`은 n+4, `numeric(p,s)`는 ((p<<16)|s)+4, 시각·타임스탬프는 소수 자릿수, 그 밖은 -1. 테이블 OID와 열 번호는 0입니다.

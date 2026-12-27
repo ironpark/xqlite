@@ -583,7 +583,7 @@ zig-out/bin/xqt wire-diff pg [--out DIR] [cases-file...]     # 기록과: psql�
 zig-out/bin/xqt wire-diff pg --regress [--out DIR] [TEST...] # PostgreSQL의 기대 출력과: psql만 필요
 podman run -d --name xq-pg -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
 zig-out/bin/xqt wire-diff pg --live                          # PostgreSQL 18과 지금
-zig-out/bin/xqt wire-diff pg --record                        # tools/dialect/pg-expected/pg-wire-cases.out, pg-client-cases.out, pg-copy-cases.out을 다시 씀
+zig-out/bin/xqt wire-diff pg --record                        # tools/dialect/pg-expected/pg-wire-cases.out, pg-client-cases.out, pg-copy-cases.out, pg-dump-cases.out을 다시 씀
 ```
 
 - PostgreSQL 쪽은 `dialect-diff`처럼 기본으로 기록(`tools/dialect/pg-expected/NAME.out`, [방언 차등 테스트](#방언-차등-테스트)의 형식, `# client: psql (PostgreSQL) 18.6`도 적음)에서 옵니다. 케이스의 해시에는 그 파일의 셋업과 `mask-oids`도 들어가므로 셋업을 고치면 그 파일의 케이스가 모두 `STALE RECORDING`이 됩니다. 기록할 때 실행마다 달라지는 것(`psql:<stdin>:N:`의 줄 번호, `mask-oids` 케이스의 OID)은 지우고 적으므로, 다시 기록해도 서버의 답이 같으면 파일이 바뀌지 않습니다.

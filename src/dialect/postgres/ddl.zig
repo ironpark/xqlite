@@ -117,6 +117,7 @@ pub const Ddl = struct {
             return d.failState(s.name.name.pos, .of("42P07"), "relation \"{s}\" already exists", .{shown(d.l.p.db, name)});
         }
         d.l.createSequence(s);
+        if (s.owned_by) |o| try @import("sequences.zig").codeOwner(d.l.p, d.l.p.arena, name, o);
     }
 
     fn alterTable(d: *Ddl, a: *const tree.AlterTable) Error!void {
@@ -141,8 +142,12 @@ pub const Ddl = struct {
         switch (a.action) {
             .add_column => |ac| if (alter.variableDefault(ac.def)) return alter.addColumn(d, a, tab),
             .alter_column => |ac| return alter.alterColumn(d, tab, ac),
-            .add_constraint => |tc| return alter.addConstraint(d, a, tab, tc),
-            .drop_constraint => |dc| return alter.dropConstraint(d, tab, dc.name, dc.if_exists),
+            .add_constraint => |tc| return alter.addConstraint(d, tab, tc),
+            .drop_constraint => |dc| return alter.dropConstraint(d, tab, dc.name, dc.if_exists, dc.cascade),
+            .owner_to => {
+                _ = build.getVdbe(p);
+                return;
+            },
             else => {},
         }
         try d.l.alterTable(a);

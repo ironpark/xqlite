@@ -214,7 +214,7 @@ psql "host=127.0.0.1 port=5432 user=app dbname=app sslmode=disable"
 mariadb -h 127.0.0.1 -P 3306 -u app -psecret --skip-ssl
 ```
 
-- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, `COPY`(`STDIN`/`STDOUT`), trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS는 없습니다.
+- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, `COPY`(`STDIN`/`STDOUT`), [`pg_dump` 출력의 복원](docs/server.md#pg_dump-복원), trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS는 없습니다.
 - MySQL: `COM_QUERY`(여러 문장), 준비된 문장(이진 프로토콜), `KILL`, `mysql_native_password` 인증. SSL과 커서는 없습니다.
 - 기본으로 `127.0.0.1`에서 받습니다. `--host 0.0.0.0`, `--max-connections N`, `--user`, `--auth`(PostgreSQL의 인증 방법), `--database`는 `xqlite serve --help`에 있습니다. 자세한 것은 [서버](docs/server.md#xqlite-serve)에 있습니다.
 

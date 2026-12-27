@@ -67,30 +67,41 @@ pub const Resolved = struct {
     cycle: bool,
 };
 
+/// The default MINVALUE and MAXVALUE of an increment.
+pub fn defaultMin(increment: i64) i64 {
+    return if (increment > 0) 1 else std.math.minInt(i64);
+}
+
+pub fn defaultMax(increment: i64) i64 {
+    return if (increment > 0) std.math.maxInt(i64) else -1;
+}
+
+/// Room for a message of check().
+pub const MsgBuf = [128]u8;
+
 /// Fill in the defaults and check the options, as CREATE SEQUENCE does;
-/// the error is PostgreSQL's message.
-pub fn resolve(o: Options, msg: *[]const u8) ?Resolved {
-    if (o.increment == 0) {
-        msg.* = "INCREMENT must not be zero";
-        return null;
-    }
-    const asc = o.increment > 0;
-    const min: i64 = o.min orelse if (asc) 1 else std.math.minInt(i64);
-    const max: i64 = o.max orelse if (asc) std.math.maxInt(i64) else -1;
-    if (min >= max) {
-        msg.* = "MINVALUE must be less than MAXVALUE";
-        return null;
-    }
-    const start = o.start orelse if (asc) min else max;
-    if (start < min) {
-        msg.* = "START value cannot be less than MINVALUE";
-        return null;
-    }
-    if (start > max) {
-        msg.* = "START value cannot be greater than MAXVALUE";
-        return null;
-    }
-    return .{ .start = start, .increment = o.increment, .min = min, .max = max, .cycle = o.cycle };
+/// the error is PostgreSQL's message (in `buf`).
+pub fn resolve(o: Options, buf: *MsgBuf, msg: *[]const u8) ?Resolved {
+    const min = o.min orelse defaultMin(o.increment);
+    const max = o.max orelse defaultMax(o.increment);
+    const r: Resolved = .{ .start = o.start orelse if (o.increment > 0) min else max, .increment = o.increment, .min = min, .max = max, .cycle = o.cycle };
+    msg.* = check(r, buf) orelse return r;
+    return null;
+}
+
+/// What is wrong with the options, in PostgreSQL's words; null for
+/// nothing.
+pub fn check(r: Resolved, buf: *MsgBuf) ?[]const u8 {
+    if (r.increment == 0) return "INCREMENT must not be zero";
+    if (r.min >= r.max) return std.fmt.bufPrint(buf, "MINVALUE ({d}) must be less than MAXVALUE ({d})", .{ r.min, r.max }) catch unreachable;
+    return outside("START", r.start, r, buf);
+}
+
+/// What is wrong with the `what` ("START", "RESTART") value `v`.
+pub fn outside(comptime what: []const u8, v: i64, r: Resolved, buf: *MsgBuf) ?[]const u8 {
+    if (v < r.min) return std.fmt.bufPrint(buf, what ++ " value ({d}) cannot be less than MINVALUE ({d})", .{ v, r.min }) catch unreachable;
+    if (v > r.max) return std.fmt.bufPrint(buf, what ++ " value ({d}) cannot be greater than MAXVALUE ({d})", .{ v, r.max }) catch unreachable;
+    return null;
 }
 
 const insert_sql = "INSERT INTO %Q.xq_sequence VALUES(%Q,%lld,%lld,%lld,%lld,%lld,%d,0)";
@@ -110,7 +121,8 @@ fn insertArgs(schema: []const u8, name: []const u8, r: Resolved) [8]printf.Arg {
 /// constraint error on xq_sequence.name) unless `if_not_exists`.
 pub fn codeCreate(p: *Parse, schema: []const u8, name: []const u8, o: Options, if_not_exists: bool) void {
     var msg: []const u8 = "";
-    const r = resolve(o, &msg) orelse return util.errorMsg(p, "{s}", .{msg});
+    var buf: MsgBuf = undefined;
+    const r = resolve(o, &buf, &msg) orelse return util.errorMsgState(p, null, .of("22023"), "{s}", .{msg});
     const args = insertArgs(schema, name, r);
     const fmt = if (if_not_exists) ddl ++ ";" ++ insert_or_ignore_sql else ddl ++ ";" ++ insert_sql;
     var all: [9]printf.Arg = undefined;
@@ -124,6 +136,25 @@ pub fn codeCreate(p: *Parse, schema: []const u8, name: []const u8, o: Options, i
 pub fn codeDrop(p: *Parse, schema: []const u8, name: []const u8) void {
     if (!exists(p.db, schema)) return;
     catalog.codeExecFmt(p, schema, "DELETE FROM %Q.xq_sequence WHERE name=%Q", &.{ .{ .str = schema }, .{ .str = name } });
+}
+
+/// ALTER SEQUENCE `name`, when the statement runs: its options, and with
+/// `restart` the value nextval() returns next.
+pub fn codeAlter(p: *Parse, schema: []const u8, name: []const u8, r: Resolved, restart: ?i64) void {
+    catalog.codeExecFmt(p, schema, "UPDATE %Q.xq_sequence SET start_value=%lld,increment=%lld,min_value=%lld,max_value=%lld,cycle=%d WHERE name=%Q", &.{
+        .{ .str = schema }, .{ .int = r.start }, .{ .int = r.increment }, .{ .int = r.min }, .{ .int = r.max }, .{ .int = @intFromBool(r.cycle) }, .{ .str = name },
+    });
+    if (restart) |n| catalog.codeExecFmt(p, schema, "UPDATE %Q.xq_sequence SET last_value=%lld,is_called=0 WHERE name=%Q", &.{
+        .{ .str = schema }, .{ .int = n }, .{ .str = name },
+    });
+}
+
+/// Forget the column that owns sequence `name` (Key.owns), when the
+/// statement runs.
+pub fn codeDisown(p: *Parse, name: []const u8) void {
+    if (!catalog.exists(p.db, catalog.main_schema)) return;
+    const key = std.mem.concat(p.arena, u8, &.{ catalog.Key.owns, name }) catch return p.db.oomFault();
+    catalog.codeExecFmt(p, catalog.main_schema, "DELETE FROM main.xq_catalog WHERE key=%Q", &.{.{ .str = key }});
 }
 
 /// The expression nextval('name'), for the default value of an identity
@@ -143,12 +174,28 @@ pub fn exists(db: *Sqlite3, schema: []const u8) bool {
 
 // ============================================================== runtime
 
+/// A sequence as it is now.
+pub const Row = struct { opts: Resolved, last_value: i64 };
+
+/// Sequence `name` of `schema`, null if there is none.
+pub fn read(db: *Sqlite3, schema: []const u8, name: []const u8) Error!?Row {
+    if (!exists(db, schema)) return null;
+    var q = try catalog.Query.initFmt(db, "SELECT start_value,increment,min_value,max_value,cycle,last_value FROM %Q.xq_sequence WHERE name=%Q", &.{ .{ .str = schema }, .{ .str = name } });
+    defer q.deinit();
+    if (!try q.step()) return null;
+    return .{
+        .opts = .{ .start = api.columnInt64(q.v, 0), .increment = api.columnInt64(q.v, 1), .min = api.columnInt64(q.v, 2), .max = api.columnInt64(q.v, 3), .cycle = api.columnInt64(q.v, 4) != 0 },
+        .last_value = api.columnInt64(q.v, 5),
+    };
+}
+
 /// CREATE SEQUENCE now. error.Constraint if it exists and not
 /// `if_not_exists`; error.Error for bad options (message in the
 /// connection).
 pub fn create(db: *Sqlite3, schema: []const u8, name: []const u8, o: Options, if_not_exists: bool) Error!void {
     var msg: []const u8 = "";
-    const r = resolve(o, &msg) orelse {
+    var buf: MsgBuf = undefined;
+    const r = resolve(o, &buf, &msg) orelse {
         main_mod.errorWithMsg(db, int.RC.ERROR, "{s}", .{msg});
         return error.Error;
     };
@@ -169,6 +216,7 @@ pub fn drop(db: *Sqlite3, schema: []const u8, name: []const u8) Error!bool {
 const Failure = struct {
     buf: [320]u8 = undefined,
     len: ?usize = null,
+    state: ?int.ErrorState = null,
 
     fn set(f: *Failure, comptime fmt: []const u8, args: anytype) Error {
         f.len = if (std.fmt.bufPrint(&f.buf, fmt, args)) |z| z.len else |_| f.buf.len;
@@ -176,11 +224,13 @@ const Failure = struct {
     }
 
     fn noSuchSequence(f: *Failure, name: []const u8) Error {
+        f.state = .of("42P01");
         return f.set("relation \"{s}\" does not exist", .{name});
     }
 
     fn report(f: *const Failure, db: *Sqlite3) void {
         if (f.len) |n| main_mod.errorWithMsg(db, int.RC.ERROR, "{s}", .{f.buf[0..n]});
+        if (f.state) |s| db.err_state = s;
     }
 };
 
@@ -210,8 +260,10 @@ pub fn nextval(db: *Sqlite3, schema: []const u8, name: []const u8) Error!i64 {
         try r.bindText(1, name);
         if (!try r.step()) return failure.noSuchSequence(name);
         if (api.columnInt64(r.v, 0) != 0) {
+            failure.state = .of("2200H");
             return failure.set("nextval: reached maximum value of sequence \"{s}\" ({d})", .{ name, api.columnInt64(r.v, 1) });
         }
+        failure.state = .of("2200H");
         return failure.set("nextval: reached minimum value of sequence \"{s}\" ({d})", .{ name, api.columnInt64(r.v, 2) });
     }
     const value = api.columnInt64(q.v, 0);
@@ -249,6 +301,7 @@ pub fn setval(db: *Sqlite3, schema: []const u8, name: []const u8, value: i64, is
         defer r.deinit();
         try r.bindText(1, name);
         if (!try r.step()) return failure.noSuchSequence(name);
+        failure.state = .of("22003");
         return failure.set("setval: value {d} is out of bounds for sequence \"{s}\" ({d}..{d})", .{
             value, name, api.columnInt64(r.v, 0), api.columnInt64(r.v, 1),
         });
@@ -302,6 +355,7 @@ pub const functions = [_]int.FuncDef{
 /// of the function.
 fn resultDbError(ctx: *Context, db: *Sqlite3, err: Error) void {
     if (err == error.OutOfMemory) return api.resultErrorNomem(ctx);
+    if (db.err_state) |s| return api.resultErrorState(ctx, s, main_mod.errmsg(db));
     api.resultError(ctx, main_mod.errmsg(db));
 }
 
@@ -325,7 +379,7 @@ pub fn currvalFunc(ctx: *Context, argv: []*Mem) void {
     const v = currval(db, name) orelse {
         const msg = std.fmt.allocPrint(db.gpa, "currval of sequence \"{s}\" is not yet defined in this session", .{name}) catch return api.resultErrorNomem(ctx);
         defer db.gpa.free(msg);
-        return api.resultError(ctx, msg);
+        return api.resultErrorState(ctx, .of("55000"), msg);
     };
     api.resultInt64(ctx, v);
 }
@@ -341,6 +395,6 @@ pub fn setvalFunc(ctx: *Context, argv: []*Mem) void {
 
 pub fn lastvalFunc(ctx: *Context, _: []*Mem) void {
     const db = api.contextDbHandle(ctx);
-    const v = lastval(db) orelse return api.resultError(ctx, "lastval is not yet defined in this session");
+    const v = lastval(db) orelse return api.resultErrorState(ctx, .of("55000"), "lastval is not yet defined in this session");
     api.resultInt64(ctx, v);
 }

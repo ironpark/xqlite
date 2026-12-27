@@ -115,6 +115,10 @@ pub const Key = struct {
     /// Column: the sequence (sequence.zig) that numbers an identity,
     /// SERIAL or AUTO_INCREMENT column.
     pub const identity = "identity";
+    /// Column: this and the name of a sequence, of a sequence the column
+    /// owns without being numbered by it (PostgreSQL's ALTER SEQUENCE ...
+    /// OWNED BY); the value is the name. It goes with the column.
+    pub const owns = "owns:";
     /// Column: "always" or "by default" for an identity column.
     pub const identity_kind = "identity_kind";
     /// Column (or table, as the default of its columns): the collation
@@ -131,6 +135,10 @@ pub const Key = struct {
     /// value the name.
     pub const constraint = "constraint";
 };
+
+/// The condition on the entries whose value is a sequence that goes with
+/// the column (Key.identity, Key.owns), for the SQL of codeExecFmt().
+pub const owned_sequence = "(key='" ++ Key.identity ++ "' OR substr(key,1," ++ std.fmt.comptimePrint("{d}", .{Key.owns.len}) ++ ")='" ++ Key.owns ++ "')";
 
 /// The name of the main database, the default schema of these
 /// functions.
@@ -237,6 +245,32 @@ pub fn codeRenameTable(p: *Parse, schema: []const u8, old: []const u8, new: []co
 pub fn codeRenameColumn(p: *Parse, schema: []const u8, tbl: []const u8, old: []const u8, new: []const u8) void {
     if (!exists(p.db, schema)) return;
     codeExecFmt(p, schema, "UPDATE %Q.xq_catalog SET col=%Q WHERE tbl=%Q AND col=%Q", &.{ .{ .str = schema }, .{ .str = new }, .{ .str = tbl }, .{ .str = old } });
+    // The names of the constraints on the column (Key.constraint).
+    const tab = build.findTable(p.db, tbl, schema) orelse return;
+    const m = (metaOf(p.db, tab) catch return build.oomFault(p)) orelse return;
+    for (m.entries) |e| {
+        if (e.col.len > 0) continue;
+        const key = (renamedConstraint(p.arena, e.key, old, new) catch return build.oomFault(p)) orelse continue;
+        codeExecFmt(p, schema, "UPDATE OR REPLACE %Q.xq_catalog SET key=%Q WHERE tbl=%Q AND col='' AND key=%Q", &.{ .{ .str = schema }, .{ .str = key }, .{ .str = tbl }, .{ .str = e.key } });
+    }
+}
+
+/// The Key.constraint `key` with its column `old` called `new`; null if
+/// it is no such key, or of other columns.
+fn renamedConstraint(a: std.mem.Allocator, key: []const u8, old: []const u8, new: []const u8) std.mem.Allocator.Error!?[]const u8 {
+    if (!std.mem.startsWith(u8, key, Key.constraint ++ ":")) return null;
+    const at = (std.mem.indexOfScalarPos(u8, key, Key.constraint.len + 1, ':') orelse return null) + 1;
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, key[0..at]);
+    var found = false;
+    var it = std.mem.splitScalar(u8, key[at..], ',');
+    while (it.next()) |c| {
+        if (out.items.len > at) try out.append(a, ',');
+        const is = std.ascii.eqlIgnoreCase(c, old);
+        found = found or is;
+        try out.appendSlice(a, if (is) new else c);
+    }
+    return if (found) out.items else null;
 }
 
 /// Remove the entries of column `col` of `tbl` (after ALTER TABLE DROP

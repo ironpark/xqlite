@@ -3607,8 +3607,12 @@ pub const Parser = struct {
         } else {
             const mapped = if (eql(n, "substring") and plain and (c.args.len == 2 or c.args.len == 3)) substringName(c.args, false) else funcName(n);
             const name: Name = if (mapped.ptr == n.ptr) c.name else .{ .text = mapped, .pos = c.name.pos };
-            if ((eql(mapped, "nextval") or eql(mapped, "currval") or eql(mapped, "setval")) and c.args.len > 0 and c.args[0].kind == .string) {
-                c.args[0] = try p.sequenceArg(c.args[0]);
+            if ((eql(mapped, "nextval") or eql(mapped, "currval") or eql(mapped, "setval")) and c.args.len > 0) {
+                // nextval('s'), and nextval('s'::regclass), as pg_dump
+                // and pg_get_expr() write it.
+                const arg = c.args[0];
+                const lit = if (arg.kind == .cast and eql(arg.kind.cast.target_type, "regclass")) arg.kind.cast.e else arg;
+                if (lit.kind == .string) c.args[0] = try p.sequenceArg(lit);
             }
             const f = try p.new(tree.Func, .{
                 .name = name,
@@ -4321,7 +4325,11 @@ pub const Parser = struct {
             const t = try p.createTarget(q, false);
             if (!eql(t.db, "main")) return p.c.fail(q.schema.?.pos, "xqlite: sequences are only supported in public and in schemas of CREATE SCHEMA", .{});
             s.name = .{ .name = .{ .text = t.name, .pos = q.name.pos } };
-            s.opts = try p.seqOptions();
+            var more: SeqMore = .{};
+            s.opts = try p.seqOptions(&more);
+            if (more.owned) |names| if (names.len > 0 and p.p != null) {
+                s.owned_by = try @import("sequences.zig").ownerOf(p, t.name, names);
+            };
             return .{ .create_sequence = try p.new(tree.CreateSequence, s) };
         }
         if (p.c.isKw("unique") or p.c.isKw("index")) {
@@ -4334,10 +4342,31 @@ pub const Parser = struct {
         return p.c.syntaxError();
     }
 
-    fn seqOptions(p: *Parser) Error!tree.SeqOpts {
+    /// What the options of a sequence say beyond tree.SeqOpts.
+    pub const SeqMore = struct {
+        /// ALTER SEQUENCE: RESTART is an option.
+        alter: bool = false,
+        /// NO MINVALUE, NO MAXVALUE.
+        no_min: bool = false,
+        no_max: bool = false,
+        restart: union(enum) { no, start, with: i64 } = .no,
+        /// OWNED BY the names; none for NONE.
+        owned: ?[]const Name = null,
+        /// SEQUENCE NAME (of an identity column added, as pg_dump writes
+        /// it).
+        name: ?QName = null,
+    };
+
+    pub fn seqOptions(p: *Parser, more: *SeqMore) Error!tree.SeqOpts {
         var o: tree.SeqOpts = .{};
         while (true) {
-            if (p.c.eatKw("as")) {
+            if (more.alter and p.c.eatKw("restart")) {
+                more.restart = .start;
+                if (p.c.eatKw("with") or p.c.peek().kind == .integer or p.c.peek().kind == .op) more.restart = .{ .with = try p.signedInt() };
+            } else if (p.c.eatKw("sequence")) {
+                if (!eql((try p.anyName()).text, "name")) return p.c.syntaxError();
+                more.name = try p.qname();
+            } else if (p.c.eatKw("as")) {
                 _ = try p.typeName();
             } else if (p.c.eatKw("increment")) {
                 _ = p.c.eatKw("by");
@@ -4354,11 +4383,22 @@ pub const Parser = struct {
             } else if (p.c.eatKw("cycle")) {
                 o.cycle = true;
             } else if (p.c.eatKw("no")) {
-                if (p.c.eatKw("minvalue")) {} else if (p.c.eatKw("maxvalue")) {} else if (p.c.eatKw("cycle")) {
+                if (p.c.eatKw("minvalue")) {
+                    o.min = null;
+                    more.no_min = true;
+                } else if (p.c.eatKw("maxvalue")) {
+                    o.max = null;
+                    more.no_max = true;
+                } else if (p.c.eatKw("cycle")) {
                     o.cycle = false;
                 } else return p.c.syntaxError();
             } else if (try p.c.optKws(&.{ "owned", "by" })) {
-                if (!p.c.eatKw("none")) _ = try p.qname();
+                var names: std.ArrayList(Name) = .empty;
+                if (!p.c.eatKw("none")) {
+                    try names.append(p.arena, try p.colId());
+                    while (p.c.eat(.dot)) try names.append(p.arena, try p.anyName());
+                }
+                more.owned = names.items;
             } else break;
         }
         return o;
@@ -4497,7 +4537,9 @@ pub const Parser = struct {
                     var opts: tree.SeqOpts = .{};
                     if (p.c.peek().kind == .lparen) {
                         p.c.skip();
-                        opts = try p.seqOptions();
+                        var more: SeqMore = .{};
+                        opts = try p.seqOptions(&more);
+                        if (more.name) |q| return p.c.failState(q.name.pos, .of("0A000"), "SEQUENCE NAME of a column of CREATE TABLE is not supported", .{});
                         _ = try p.c.expect(.rparen);
                     }
                     cc.kind = .{ .identity = .{ .always = always, .opts = opts } };
@@ -4686,7 +4728,7 @@ pub const Parser = struct {
         var name: ?Name = null;
         if (p.c.eatKw("constraint")) name = try p.colId();
         const t = p.c.peek();
-        var tc: tree.TableConstraint = .{ .name = if (name) |n| n.text else null, .kind = undefined };
+        var tc: tree.TableConstraint = .{ .name = if (name) |n| n.text else null, .pos = t.start, .kind = undefined };
         if (p.c.eatKw("check")) {
             _ = try p.c.expect(.lparen);
             tc.kind = .{ .check = try p.expr0() };
@@ -4892,14 +4934,12 @@ pub const Parser = struct {
     /// several, each runs as a statement of its own (AlterTable.steps),
     /// after those before it.
     fn alterAction(p: *Parser, table: tree.QName, bare: []const u8, current: bool) Error!@FieldType(tree.AlterTable, "action") {
-        const at = p.c.peek().start;
         if (p.c.eatKw("add")) {
             if (p.c.isAnyKw(&.{ "constraint", "check", "unique", "primary", "foreign", "exclude" })) {
                 const named = p.c.isKw("constraint");
                 var tc = try p.tableConstraint(bare);
                 // PostgreSQL's name, one not taken (alter.zig).
                 if (!named) tc.name = null;
-                if (tc.kind == .primary_key) return p.unsupported(at, "ALTER TABLE ... ADD PRIMARY KEY");
                 _ = try p.c.optKws(&.{ "not", "valid" });
                 return .{ .add_constraint = tc };
             }
@@ -4911,8 +4951,9 @@ pub const Parser = struct {
             if (p.c.eatKw("constraint")) {
                 const ie = try p.c.ifExists();
                 const n = try p.colId();
-                _ = p.c.eatKw("cascade") or p.c.eatKw("restrict");
-                return .{ .drop_constraint = .{ .if_exists = ie, .name = n } };
+                const cascade = p.c.eatKw("cascade");
+                if (!cascade) _ = p.c.eatKw("restrict");
+                return .{ .drop_constraint = .{ .if_exists = ie, .name = n, .cascade = cascade } };
             }
             _ = p.c.eatKw("column");
             const ie = try p.c.ifExists();
@@ -4924,6 +4965,10 @@ pub const Parser = struct {
             _ = p.c.eatKw("column");
             const name = try p.colId();
             return .{ .alter_column = .{ .name = name, .op = try p.alterColumnOp(if (current) table else null, bare, name) } };
+        }
+        if (p.c.eatKws(&.{ "owner", "to" })) {
+            _ = try p.anyName();
+            return .owner_to;
         }
         return p.c.syntaxError();
     }
@@ -4958,7 +5003,23 @@ pub const Parser = struct {
             return p.c.syntaxError();
         }
         if (p.c.eatKw("type")) return p.alterType(bare, name);
-        if (p.c.isKw("add")) return p.unsupported(at, "ALTER TABLE ... ALTER COLUMN ... ADD GENERATED");
+        if (p.c.eatKws(&.{ "add", "generated" })) {
+            var id: tree.Identity = .{ .sequence = "" };
+            if (p.c.eatKw("always")) id.always = true else {
+                try p.c.expectKw("by");
+                try p.c.expectKw("default");
+                id.always = false;
+            }
+            try p.c.expectKw("as");
+            try p.c.expectKw("identity");
+            if (p.c.eat(.lparen)) {
+                var more: SeqMore = .{};
+                id.opts = try p.seqOptions(&more);
+                if (more.name) |q| id.sequence = (try p.createTarget(q, false)).name;
+                _ = try p.c.expect(.rparen);
+            }
+            return .{ .add_identity = id };
+        }
         return p.c.syntaxError();
     }
 

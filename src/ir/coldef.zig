@@ -215,7 +215,8 @@ pub const Edit = struct { start: usize, end: usize, text: []const u8 };
 pub fn apply(a: Allocator, sql: []const u8, edits: []Edit) Error![:0]u8 {
     std.mem.sort(Edit, edits, {}, struct {
         fn lt(_: void, x: Edit, y: Edit) bool {
-            return x.start < y.start;
+            // What is put in where a removed text starts goes first.
+            return x.start < y.start or (x.start == y.start and x.end < y.end);
         }
     }.lt);
     var out: std.ArrayList(u8) = .empty;
@@ -237,10 +238,43 @@ pub fn find(a: Allocator, t: Table, n: []const u8) Error!?Clause {
     return null;
 }
 
+/// The columns a PRIMARY KEY or UNIQUE table constraint `c` of `sql`
+/// names, dequoted.
+pub fn clauseColumns(a: Allocator, sql: [:0]const u8, c: Clause) Error![]const []const u8 {
+    var t = next(sql, c.start);
+    while (t.tk != TK.LP) t = if (t.tk == TK.ILLEGAL or t.end >= c.end) return error.Malformed else next(sql, t.end);
+    const end = t.end - 1;
+    var out: std.ArrayList([]const u8) = .empty;
+    var off = t.start + 1;
+    var first = true;
+    while (off < end) {
+        t = next(sql, off);
+        if (t.tk == TK.ILLEGAL or t.start >= end) break;
+        // (COLLATE x, ASC and DESC follow a name.)
+        if (first) try out.append(a, util.dequote(try a.dupeSentinel(u8, sql[t.start..t.end], 0)));
+        first = t.tk == TK.COMMA;
+        off = t.end;
+    }
+    return out.items;
+}
+
 /// The edit that removes clause `c` (and the white space before it; the
 /// "," before a table constraint).
 pub fn remove(c: Clause) Edit {
     return .{ .start = c.lead, .end = c.end, .text = "" };
+}
+
+test clauseColumns {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sql = "CREATE TABLE t(a, \"b \"\"c\" TEXT, CONSTRAINT \"k\" UNIQUE(\"b \"\"c\" COLLATE nocase DESC, a), PRIMARY KEY(a))";
+    const t = try parse(a, sql);
+    const u = try clauseColumns(a, sql, t.constraints[0]);
+    try std.testing.expectEqual(2, u.len);
+    try std.testing.expectEqualStrings("b \"c", u[0]);
+    try std.testing.expectEqualStrings("a", u[1]);
+    try std.testing.expectEqual(1, (try clauseColumns(a, sql, t.constraints[1])).len);
 }
 
 test "coldef: columns and clauses" {

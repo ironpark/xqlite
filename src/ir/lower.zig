@@ -1367,8 +1367,8 @@ pub const Lowerer = struct {
         if (t.restart_identity) {
             const schema = catalog.schemaName(p.db, tab);
             if (catalog.exists(p.db, schema) and sequence.exists(p.db, catalog.main_schema)) {
-                catalog.codeExecFmt(p, schema, "UPDATE main.xq_sequence SET last_value=start_value,is_called=0 WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND key=%Q)", &.{
-                    .{ .str = schema }, .{ .str = tab.name }, .{ .str = catalog.Key.identity },
+                catalog.codeExecFmt(p, schema, "UPDATE main.xq_sequence SET last_value=start_value,is_called=0 WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                    .{ .str = schema }, .{ .str = tab.name },
                 });
             }
         }
@@ -1526,7 +1526,7 @@ pub const Lowerer = struct {
                 };
             },
             .drop_column => |dc| if (dc.if_exists and columnIndex(tab, dc.name.text) == null) return,
-            .alter_column, .add_constraint, .drop_constraint => return l.fail(a.name.name.pos, "this ALTER TABLE is not supported", .{}),
+            .alter_column, .add_constraint, .drop_constraint, .owner_to => return l.fail(a.name.name.pos, "this ALTER TABLE is not supported", .{}),
             else => {},
         }
         var at = a.*;
@@ -1540,13 +1540,13 @@ pub const Lowerer = struct {
             .drop_column => |dc| {
                 const n = dc.name;
                 if (catalog.exists(p.db, db_name) and sequence.exists(p.db, catalog.main_schema)) {
-                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND col=%Q AND key=%Q)", &.{
-                        .{ .str = db_name }, .{ .str = table }, .{ .str = n.text }, .{ .str = catalog.Key.identity },
+                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND col=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                        .{ .str = db_name }, .{ .str = table }, .{ .str = n.text },
                     });
                 }
                 catalog.codeDeleteColumn(p, db_name, table, n.text);
             },
-            .alter_column, .add_constraint, .drop_constraint => unreachable,
+            .alter_column, .add_constraint, .drop_constraint, .owner_to => unreachable,
         }
     }
 
@@ -1571,14 +1571,17 @@ pub const Lowerer = struct {
                 const db_name = catalog.schemaName(p.db, t);
                 if (!catalog.exists(p.db, db_name)) return;
                 if (d.kind == .table and sequence.exists(p.db, catalog.main_schema)) {
-                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND key=%Q)", &.{
-                        .{ .str = db_name }, .{ .str = name }, .{ .str = catalog.Key.identity },
+                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                        .{ .str = db_name }, .{ .str = name },
                     });
                 }
                 catalog.codeDeleteTable(p, db_name, name);
             },
             .index => ir.ddl.dropIndex(p, try l.target(q, null), d.if_exists),
-            .sequence => sequence.codeDrop(p, catalog.main_schema, name),
+            .sequence => {
+                sequence.codeDrop(p, catalog.main_schema, name);
+                sequence.codeDisown(p, name);
+            },
         }
     }
 };

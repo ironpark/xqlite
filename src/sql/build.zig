@@ -2942,7 +2942,7 @@ fn destroyTable(p: *Parse, t: *Table) void {
 
 /// Port of sqlite3ClearStatTables(): delete the sqlite_statN rows of a
 /// dropped table or index.
-fn clearStatTables(p: *Parse, i_db: usize, typ: []const u8, name: []const u8) void {
+pub fn clearStatTables(p: *Parse, i_db: usize, typ: []const u8, name: []const u8) void {
     const db_name = p.db.dbs.items[i_db].name;
     for (1..5) |i| {
         var buf: [24]u8 = undefined;
@@ -3128,6 +3128,15 @@ pub fn dropIndex(p: *Parse, name: ?*SrcList, if_exists: bool) void {
         const code = if (i_db == 1) auth.Code.DROP_TEMP_INDEX else auth.Code.DROP_INDEX;
         if (auth.check(p, code, idx.name, idx.table.name, zdb) != auth.OK) return;
     }
+    codeDropIndex(p, idx);
+}
+
+/// Code the removal of `idx` from the schema and the file (of a
+/// constraint's index too: ALTER TABLE ... DROP CONSTRAINT of a dialect,
+/// which also takes the constraint out of the CREATE TABLE).
+pub fn codeDropIndex(p: *Parse, idx: *Index) void {
+    const db = p.db;
+    const i_db: usize = @intCast(prepare.schemaToIndex(db, idx.schema));
     const v = getVdbe(p) orelse return;
     beginWriteOperation(p, true, i_db);
     nestedParse(p, "DELETE FROM %Q." ++ int.LEGACY_SCHEMA_TABLE ++ " WHERE name=%Q AND type='index'", &.{ .{ .str = db.dbs.items[i_db].name }, .{ .str = idx.name } });

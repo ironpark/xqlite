@@ -41,6 +41,9 @@ xqlite는 SQLite 스토리지 및 VDBE 실행 엔진을 기반으로 구현되�
 - **`COPY`의 일부**: 서버의 파일·프로그램과 `WHERE`, `ON_ERROR ignore`, `DEFAULT`는 지원하지 않고(`0A000`), 외래 키를 줄마다 검사합니다([서버의 COPY](../server.md#copy)).
 
 ### 2.2 고급 스키마 및 관리 기능
+- **`ALTER TABLE`로 바꾼 정수 기본 키**: `CREATE TABLE`에 쓴 정수 하나짜리 기본 키는 rowid이지만, `ADD PRIMARY KEY`로 더한 것은 고유 인덱스입니다. 값과 오류는 같고, 키로 찾을 때 인덱스를 한 번 더 거칩니다. 그 열의 저장 타입은 `INTEGER` 대신 `INT`로 적습니다(SQLite가 rowid로 읽지 않게). 반대로 rowid인 기본 키를 `DROP CONSTRAINT`하면 값을 행마다 열에 쓰므로 테이블 전체를 다시 쓰고, 그 열이 `UNIQUE` 제약에도 들어 있으면 지원하지 않습니다(`0A000`).
+- **키에 든 열의 `DROP COLUMN`**: 기본 키나 `UNIQUE`에 든 열은 지울 수 없습니다(PostgreSQL은 그 제약까지 지움). 먼저 `DROP CONSTRAINT`합니다.
+- **겹치는 값의 DETAIL**: 있는 행 때문에 `CREATE UNIQUE INDEX`, `ADD UNIQUE`, `ADD PRIMARY KEY`가 실패할 때(`could not create unique index`) `Key (a)=(1) is duplicated.`는 붙지 않습니다.
 - **파티셔닝 (Table Partitioning)**: `PARTITION BY RANGE / LIST / HASH` 구문은 지원되지 않습니다.
 - **테이블스페이스 (Tablespaces)**: `CREATE TABLESPACE` 및 물리적 디스크 경로 지정은 지원되지 않습니다 (SQLite 단일 파일 DB 특성).
 - **역할 및 권한 (Roles & Privileges)**: `CREATE ROLE`, `GRANT`, `REVOKE` 문장은 구문 오류입니다. 접근 권한은 데이터베이스 파일의 권한을 따릅니다.

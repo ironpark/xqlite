@@ -47,6 +47,7 @@ pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     const p = ps.p.?;
     if (try @import("enums.zig").statement(ps)) return true;
+    if (try @import("sequences.zig").statement(ps)) return true;
     if (t.isKw("create") and ps.c.isKwAt(1, "schema")) {
         ir.stmt.command(p, .{ .verb = .create, .object = "SCHEMA" });
         try createSchema(ps);

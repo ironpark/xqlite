@@ -956,6 +956,111 @@ test "pg: ALTER TABLE of several actions, ALTER COLUMN, ADD and DROP CONSTRAINT"
     try c.exec("PRAGMA integrity_check");
 }
 
+/// The file is as SQLite would have written it: the schema's text and
+/// indexes agree, and so do the rows and the indexes.
+fn expectIntact(c: *Conn, table: []const u8, indexes: []const u8) !void {
+    try c.expectRows("SELECT integrity_check FROM pragma_integrity_check", "ok\n");
+    var buf: [200]u8 = undefined;
+    try c.expectRows(try std.fmt.bufPrintSentinel(&buf, "SELECT name, sql IS NULL FROM sqlite_master WHERE type = 'index' AND tbl_name = '{s}' ORDER BY name", .{table}, 0), indexes);
+}
+
+test "pg: ADD PRIMARY KEY and UNIQUE, DROP CONSTRAINT of a key" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (a int, b text, c int UNIQUE); INSERT INTO t VALUES (5, 'x', 1), (3, 'y', 2), (NULL, 'z', 3)");
+    try expectErrorCode(&c, "ALTER TABLE t ADD PRIMARY KEY (a)", "column \"a\" of relation \"t\" contains null values", RC.CONSTRAINT_NOTNULL);
+    try c.exec("UPDATE t SET a = 5 WHERE a IS NULL");
+    try expectErrorState(&c, "ALTER TABLE t ADD PRIMARY KEY (a)", "could not create unique index \"t_pkey\"", "23505");
+    try expectIntact(&c, "t", "sqlite_autoindex_t_1|1\n");
+    try c.exec("DELETE FROM t WHERE b = 'z'; ALTER TABLE t ADD PRIMARY KEY (a)");
+    try expectErrorState(&c, "ALTER TABLE t ADD PRIMARY KEY (b)", "multiple primary keys for table \"t\" are not allowed", "42P16");
+    try expectErrorState(&c, "INSERT INTO t VALUES (NULL, 'n', 9)", "null value in column \"a\" of relation \"t\" violates not-null constraint\nDETAIL:  Failing row contains (null, n, 9).", "23502");
+    try expectErrorState(&c, "INSERT INTO t VALUES (3, 'n', 9)", "duplicate key value violates unique constraint \"t_pkey\"\nDETAIL:  Key (a)=(3) already exists.", "23505");
+    try c.exec("INSERT INTO t VALUES (3, 'n', 9) ON CONFLICT ON CONSTRAINT t_pkey DO UPDATE SET b = 'up'");
+    try c.expectRows("SELECT a, b FROM t WHERE a = 3", "3|up\n");
+    try expectIntact(&c, "t", "sqlite_autoindex_t_1|1\nsqlite_autoindex_t_2|1\n");
+    // A foreign key refers to it, and holds it.
+    try c.exec("CREATE TABLE ch (a int REFERENCES t); INSERT INTO ch VALUES (3)");
+    try expectErrorState(&c, "ALTER TABLE t DROP CONSTRAINT t_pkey", "cannot drop constraint t_pkey on table t because other objects depend on it\nDETAIL:  constraint ch_a_fkey on table ch depends on index t_pkey\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try expectErrorState(&c, "ALTER TABLE t DROP CONSTRAINT t_pkey CASCADE", "DROP CONSTRAINT ... CASCADE of a key that foreign keys refer to is not supported", "0A000");
+    // UNIQUE is a constraint, one the CREATE TABLE names too; the indexes
+    // after a dropped one are numbered again.
+    try c.exec("DROP TABLE ch; ALTER TABLE t ADD CONSTRAINT u UNIQUE (b, c); ALTER TABLE t DROP CONSTRAINT t_c_key");
+    try expectIntact(&c, "t", "sqlite_autoindex_t_1|1\nsqlite_autoindex_t_2|1\n");
+    try c.expectRows("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 't'::regclass AND contype <> 'n' ORDER BY 1", "t_pkey|PRIMARY KEY (a)\nu|UNIQUE (b, c)\n");
+    try c.exec("ALTER TABLE t DROP CONSTRAINT u, DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (b, a)");
+    try c.expectRows("SELECT a FROM t WHERE b = 'x'", "5\n");
+    try expectIntact(&c, "t", "sqlite_autoindex_t_1|1\n");
+    try c.expectRows("SELECT count(*) FROM xq_catalog WHERE tbl = 't' AND key LIKE 'constraint:%'", "1\n");
+}
+
+test "pg: constraints keep their names when a column or the table is renamed" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (a int, b int, c int, CONSTRAINT p PRIMARY KEY (a, b), CONSTRAINT f FOREIGN KEY (b) REFERENCES t (c)); ALTER TABLE t ADD CONSTRAINT u UNIQUE (c)");
+    try c.exec("ALTER TABLE t RENAME b TO z; ALTER TABLE t RENAME c TO y; ALTER TABLE t RENAME TO s; INSERT INTO s VALUES (1, 2, 2)");
+    try c.expectRows("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 's'::regclass AND contype <> 'n' ORDER BY 1", "f|FOREIGN KEY (z) REFERENCES s(y)\np|PRIMARY KEY (a, z)\nu|UNIQUE (y)\n");
+    try expectErrorState(&c, "INSERT INTO s VALUES (2, 2, 2)", "duplicate key value violates unique constraint \"u\"\nDETAIL:  Key (y)=(2) already exists.", "23505");
+    try c.exec("ALTER TABLE s DROP CONSTRAINT f, DROP CONSTRAINT u, DROP CONSTRAINT p");
+}
+
+test "pg: DROP CONSTRAINT of the primary key that is the rowid keeps the column" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (id serial PRIMARY KEY, b int); CREATE INDEX i ON t (id, b); CREATE UNIQUE INDEX j ON t (b) WHERE id > 1");
+    try c.exec("INSERT INTO t VALUES (5, 1), (7, 2); SELECT setval('t_id_seq', 7); ALTER TABLE t DROP CONSTRAINT t_pkey");
+    try c.expectRows("SELECT id, b FROM t ORDER BY id", "5|1\n7|2\n");
+    try c.expectRows("SELECT b FROM t WHERE id = 7", "2\n");
+    try c.exec("INSERT INTO t (b) VALUES (3); INSERT INTO t VALUES (5, 9)");
+    try expectIntact(&c, "t", "i|0\nj|0\n");
+    try c.exec("DELETE FROM t WHERE b = 9; ALTER TABLE t ADD PRIMARY KEY (id)");
+    try c.expectRows("SELECT id, b FROM t ORDER BY id", "5|1\n7|2\n8|3\n");
+    try expectIntact(&c, "t", "i|0\nj|0\nsqlite_autoindex_t_1|1\n");
+    try c.exec("CREATE TABLE k (a int PRIMARY KEY, b int, UNIQUE (a, b))");
+    try expectErrorState(&c, "ALTER TABLE k DROP CONSTRAINT k_pkey", "dropping the primary key of an integer column that has other constraints is not supported", "0A000");
+    // The type of a key's column changed to an integer: still an index.
+    try c.exec("CREATE TABLE s (a text PRIMARY KEY); INSERT INTO s VALUES ('5'), ('3'); ALTER TABLE s ALTER a TYPE int USING a::int");
+    try c.expectRows("SELECT a FROM s WHERE a = 5", "5\n");
+    try expectIntact(&c, "s", "sqlite_autoindex_s_1|1\n");
+}
+
+test "pg: ALTER SEQUENCE, OWNED BY and ADD GENERATED AS IDENTITY" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (id int NOT NULL, b text); CREATE SEQUENCE s; ALTER SEQUENCE s OWNED BY t.id; ALTER TABLE t ALTER id SET DEFAULT nextval('public.s'::regclass)");
+    try c.exec("INSERT INTO t (b) VALUES ('a'), ('b'); ALTER SEQUENCE s INCREMENT BY 10; INSERT INTO t (b) VALUES ('c'); ALTER SEQUENCE s RESTART WITH 7; INSERT INTO t (b) VALUES ('d')");
+    try c.expectRows("SELECT id FROM t", "1\n2\n12\n7\n");
+    try c.expectRows("SELECT pg_get_serial_sequence('t', 'id')", "public.s\n");
+    try expectErrorState(&c, "ALTER SEQUENCE s MAXVALUE 10 RESTART 11", "RESTART value (11) cannot be greater than MAXVALUE (10)", "22023");
+    try expectErrorState(&c, "ALTER SEQUENCE s MINVALUE 5 MAXVALUE 3", "MINVALUE (5) must be less than MAXVALUE (3)", "22023");
+    try expectErrorState(&c, "ALTER SEQUENCE s OWNED BY t.nosuch", "column \"nosuch\" of relation \"t\" does not exist", "42703");
+    try expectErrorState(&c, "ALTER SEQUENCE nosuch RESTART", "relation \"nosuch\" does not exist", "42P01");
+    try expectNotices(&c, "ALTER SEQUENCE IF EXISTS nosuch RESTART", "00000 relation \"nosuch\" does not exist, skipping\n");
+    // It goes with its owner, or stays when it has none.
+    try c.exec("CREATE SEQUENCE k OWNED BY t.b; ALTER SEQUENCE k OWNED BY NONE; DROP TABLE t; SELECT nextval('k')");
+    try expectErrorState(&c, "SELECT nextval('s')", "relation \"s\" does not exist", "42P01");
+    // An identity column.
+    try c.exec("CREATE TABLE q (a int, b bigint NOT NULL, c text NOT NULL, d int NOT NULL DEFAULT 1)");
+    try expectErrorState(&c, "ALTER TABLE q ALTER a ADD GENERATED ALWAYS AS IDENTITY", "column \"a\" of relation \"q\" must be declared NOT NULL before identity can be added", "55000");
+    try expectErrorState(&c, "ALTER TABLE q ALTER c ADD GENERATED ALWAYS AS IDENTITY", "identity column type must be smallint, integer, or bigint", "22023");
+    try expectErrorState(&c, "ALTER TABLE q ALTER d ADD GENERATED ALWAYS AS IDENTITY", "column \"d\" of relation \"q\" already has a default value", "55000");
+    try c.exec("ALTER TABLE q ALTER b ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.qq START WITH 100 INCREMENT BY 5 NO MINVALUE NO MAXVALUE CACHE 1)");
+    try c.exec("INSERT INTO q (c) VALUES ('x'), ('y')");
+    try c.expectRows("SELECT b FROM q", "100\n105\n");
+    try expectErrorState(&c, "ALTER SEQUENCE qq OWNED BY q.a", "cannot change ownership of identity sequence\nDETAIL:  Sequence \"qq\" is linked to table \"q\".", "0A000");
+    // A default cast to an enum, as pg_dump writes it.
+    try c.exec("CREATE TYPE color AS ENUM ('red', 'blue'); CREATE TABLE e (c public.color DEFAULT 'red'::public.color); INSERT INTO e DEFAULT VALUES");
+    try c.expectRows("SELECT c, (SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'e'::regclass) FROM e", "red|'red'::color\n");
+    // One owner: OWNER TO changes nothing, of what there is.
+    try c.exec("CREATE VIEW v AS SELECT 1 AS a; ALTER TABLE q OWNER TO postgres; ALTER VIEW v OWNER TO postgres; ALTER SEQUENCE qq OWNER TO \"x y\"; ALTER SCHEMA public OWNER TO CURRENT_USER");
+    try expectErrorState(&c, "ALTER VIEW q OWNER TO postgres", "\"q\" is not a view", "42809");
+    try expectErrorState(&c, "ALTER SCHEMA nosuch OWNER TO postgres", "schema \"nosuch\" does not exist", "3F000");
+}
+
 test "pg: enum types" {
     var c: Conn = undefined;
     try openPg(&c);

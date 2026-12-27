@@ -1,0 +1,172 @@
+-- Differential cases of PostgreSQL's ALTER TABLE of constraints and
+-- identity columns, ALTER SEQUENCE and OWNER TO (xqt dialect-diff pg
+-- tools/dialect/pg-alter-cases.txt), in the format of pg-cases.txt: each
+-- case starts with a "-- case:" line and runs on an empty database, in
+-- PostgreSQL (psql, unaligned, with headers) and in `xqlite sql` with
+-- `.dialect postgres`; the rows, column names and error messages (the
+-- "ERROR:" line) must be the same. The expected output is PostgreSQL 18's.
+
+-- case: add a primary key
+CREATE TABLE p (a int, b text, c int);
+INSERT INTO p VALUES (1, 'x', 1), (1, 'y', 2), (NULL, 'z', 3);
+ALTER TABLE p ADD PRIMARY KEY (zz);
+ALTER TABLE p ADD PRIMARY KEY (b, b);
+ALTER TABLE p ADD PRIMARY KEY (c);
+ALTER TABLE p ADD PRIMARY KEY (b);
+INSERT INTO p VALUES (4, 'w', 3);
+INSERT INTO p VALUES (4, 'w', NULL);
+SELECT * FROM p WHERE c = 2;
+SELECT conname, contype, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'p'::regclass ORDER BY 1;
+ALTER TABLE p DROP CONSTRAINT p_pkey;
+INSERT INTO p VALUES (4, 'w', 3);
+INSERT INTO p VALUES (4, 'w', NULL);
+SELECT * FROM p ORDER BY c, b;
+
+-- case: a primary key of nulls
+CREATE TABLE p (a int);
+INSERT INTO p VALUES (1), (NULL);
+ALTER TABLE p ADD PRIMARY KEY (a);
+
+-- case: change the primary key
+CREATE TABLE t (id int PRIMARY KEY, tenant int, v text UNIQUE);
+CREATE INDEX i ON t (tenant, id);
+INSERT INTO t VALUES (7, 1, 'a'), (3, 2, 'b');
+ALTER TABLE t DROP CONSTRAINT t_pkey, ADD PRIMARY KEY (tenant, id);
+SELECT * FROM t ORDER BY id;
+SELECT * FROM t WHERE tenant = 2 AND id = 3;
+INSERT INTO t VALUES (7, 2, 'c');
+INSERT INTO t VALUES (7, 1, 'd');
+ALTER TABLE t DROP CONSTRAINT t_v_key;
+INSERT INTO t VALUES (8, 1, 'a');
+SELECT id, v FROM t WHERE v = 'a' ORDER BY id;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 't'::regclass AND contype IN ('p', 'u') ORDER BY 1;
+
+-- case: names of keys
+CREATE TABLE a (x int, y int);
+CREATE TABLE b (x int);
+ALTER TABLE a ADD CONSTRAINT b PRIMARY KEY (x);
+ALTER TABLE a ADD CONSTRAINT k UNIQUE (x), ADD UNIQUE (x, y), ADD UNIQUE (y);
+ALTER TABLE a ADD CONSTRAINT k PRIMARY KEY (y);
+ALTER TABLE a DROP CONSTRAINT nope;
+INSERT INTO a VALUES (1, 1) ON CONFLICT ON CONSTRAINT k DO NOTHING;
+INSERT INTO a VALUES (1, 2);
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'a'::regclass ORDER BY 1;
+
+-- case: names of keys after a rename
+CREATE TABLE t (a int, b int, c int, CONSTRAINT p PRIMARY KEY (a, b), CONSTRAINT u UNIQUE (c));
+ALTER TABLE t ADD CONSTRAINT v UNIQUE (b, c);
+ALTER TABLE t RENAME c TO z;
+ALTER TABLE t RENAME a TO x;
+ALTER TABLE t RENAME TO s;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 's'::regclass AND contype <> 'n' ORDER BY 1;
+ALTER TABLE s DROP CONSTRAINT u;
+ALTER TABLE s DROP CONSTRAINT v;
+SELECT conname FROM pg_constraint WHERE conrelid = 's'::regclass AND contype <> 'n';
+
+-- case: a key a foreign key refers to
+CREATE TABLE a (id int PRIMARY KEY, u int UNIQUE);
+CREATE TABLE b (a int REFERENCES a, u int REFERENCES a (u));
+ALTER TABLE a DROP CONSTRAINT a_pkey;
+ALTER TABLE a DROP CONSTRAINT a_u_key;
+DROP TABLE b;
+ALTER TABLE a DROP CONSTRAINT a_pkey, DROP CONSTRAINT a_u_key;
+CREATE TABLE c (x text, y text);
+ALTER TABLE c ADD PRIMARY KEY (x, y);
+CREATE TABLE d (x text, y text);
+ALTER TABLE d ADD FOREIGN KEY (x, y) REFERENCES c;
+INSERT INTO d VALUES ('1', '2');
+
+-- case: keys in a schema
+CREATE SCHEMA x;
+CREATE TABLE x.t (a int, b int);
+CREATE TABLE t (a int, b int);
+ALTER TABLE x.t ADD CONSTRAINT k UNIQUE (a), ADD PRIMARY KEY (b);
+ALTER TABLE t ADD CONSTRAINT k UNIQUE (a), ADD PRIMARY KEY (b);
+INSERT INTO x.t VALUES (1, 1), (1, 2);
+INSERT INTO x.t VALUES (1, 1), (2, 1);
+ALTER TABLE x.t DROP CONSTRAINT k;
+INSERT INTO x.t VALUES (1, 1), (1, 2);
+SELECT * FROM x.t;
+
+-- case: the type of a key's column
+CREATE TABLE s (a text PRIMARY KEY, b int);
+INSERT INTO s VALUES ('5', 1), ('30', 2);
+ALTER TABLE s ALTER a TYPE int USING a::int;
+SELECT a FROM s ORDER BY a;
+INSERT INTO s VALUES (5, 3);
+SELECT * FROM s WHERE a = 30;
+
+-- case: the options of a sequence
+CREATE SEQUENCE s;
+ALTER SEQUENCE s INCREMENT 0;
+ALTER SEQUENCE s MINVALUE 5 MAXVALUE 3;
+ALTER SEQUENCE s START 0;
+ALTER SEQUENCE s MINVALUE 5;
+ALTER SEQUENCE s MAXVALUE 10 RESTART 11;
+ALTER SEQUENCE s RESTART 0;
+ALTER SEQUENCE nope RESTART;
+ALTER SEQUENCE IF EXISTS nope RESTART;
+SELECT nextval('s'), nextval('s');
+ALTER SEQUENCE s INCREMENT BY 10;
+SELECT nextval('s');
+ALTER SEQUENCE s RESTART;
+SELECT nextval('s');
+ALTER SEQUENCE s RESTART WITH 7;
+SELECT nextval('s'::regclass);
+ALTER SEQUENCE s INCREMENT -1 NO MINVALUE NO MAXVALUE;
+ALTER SEQUENCE s RESTART -5 INCREMENT -1 NO MINVALUE NO MAXVALUE START -1;
+SELECT nextval('public.s'::regclass), nextval('s');
+ALTER SEQUENCE s NO MAXVALUE MINVALUE -7 CYCLE;
+SELECT nextval('s');
+SELECT nextval('s');
+CREATE SEQUENCE r MINVALUE 5 START 3;
+CREATE SEQUENCE r MAXVALUE 5 START 9;
+
+-- case: the owner of a sequence
+CREATE TABLE t (a int, b int);
+CREATE TABLE q (a serial);
+CREATE SEQUENCE s;
+ALTER SEQUENCE s OWNED BY t.nope;
+ALTER SEQUENCE s OWNED BY nope.a;
+ALTER SEQUENCE s OWNED BY t;
+ALTER SEQUENCE s OWNED BY t.a;
+CREATE SEQUENCE r OWNED BY t.b;
+SELECT pg_get_serial_sequence('t', 'a'), pg_get_serial_sequence('t', 'b'), pg_get_serial_sequence('q', 'a');
+ALTER SEQUENCE s OWNED BY NONE;
+SELECT pg_get_serial_sequence('t', 'a');
+ALTER SEQUENCE s OWNED BY t.a;
+ALTER TABLE t DROP COLUMN b;
+SELECT nextval('r');
+DROP TABLE t;
+SELECT nextval('s');
+
+-- case: add an identity
+CREATE TABLE q (a int, b int NOT NULL, c int NOT NULL DEFAULT 5, d text NOT NULL, e int NOT NULL);
+ALTER TABLE q ALTER a ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER c ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER d ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER zz ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER b ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER b ADD GENERATED ALWAYS AS IDENTITY;
+ALTER TABLE q ALTER e ADD GENERATED BY DEFAULT AS IDENTITY (SEQUENCE NAME q_b_seq START 3);
+ALTER TABLE q ALTER e ADD GENERATED BY DEFAULT AS IDENTITY (SEQUENCE NAME q_zz START 3 INCREMENT BY 2);
+SELECT pg_get_serial_sequence('q', 'b'), pg_get_serial_sequence('q', 'e');
+INSERT INTO q (d) VALUES ('x'), ('y');
+INSERT INTO q (b, d) VALUES (1, 'x');
+SELECT * FROM q;
+
+-- case: owner to
+CREATE TABLE t (a int);
+CREATE VIEW v AS SELECT 1 AS a;
+CREATE SEQUENCE s;
+CREATE SCHEMA x;
+ALTER TABLE t OWNER TO postgres;
+ALTER VIEW v OWNER TO postgres;
+ALTER SEQUENCE s OWNER TO CURRENT_USER;
+ALTER SCHEMA x OWNER TO postgres;
+ALTER VIEW nope OWNER TO postgres;
+ALTER VIEW t OWNER TO postgres;
+ALTER SCHEMA nope OWNER TO postgres;
+ALTER SEQUENCE nope OWNER TO postgres;
+ALTER SEQUENCE IF EXISTS nope OWNER TO postgres;
+SELECT nextval('s');

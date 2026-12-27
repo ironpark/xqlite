@@ -848,7 +848,12 @@ const Fixer = struct {
                 return f.call(n);
             },
             .cast => {
-                const x = try f.fix(n.args[0]);
+                const e = n.args[0];
+                // 'red'::color, stored as the text of a label (enums.zig).
+                if (e.kind == .func and e.args.len == 3 and e.args[2].kind == .str and std.ascii.eqlIgnoreCase(e.text, "xq_pg_enum_in")) {
+                    return f.castTo(try f.fix(e.args[0]), try pgc.quoteIdent(f.a, e.args[2].text), true);
+                }
+                const x = try f.fix(e);
                 return f.castTo(x, n.text, true);
             },
             .case_ => {

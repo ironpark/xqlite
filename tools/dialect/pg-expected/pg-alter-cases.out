@@ -1,0 +1,168 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-alter-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 1d837164e97e69df add a primary key
+ERROR:  column "zz" of relation "p" does not exist
+ERROR:  column "b" appears twice in primary key constraint
+LINE 1: ALTER TABLE p ADD PRIMARY KEY (b, b);
+                          ^
+ERROR:  multiple primary keys for table "p" are not allowed
+ERROR:  duplicate key value violates unique constraint "p_pkey"
+DETAIL:  Key (c)=(3) already exists.
+ERROR:  null value in column "c" of relation "p" violates not-null constraint
+DETAIL:  Failing row contains (4, w, null).
+a|b|c
+1|y|2
+(1 row)
+conname|contype|pg_get_constraintdef
+p_c_not_null|n|NOT NULL c
+p_pkey|p|PRIMARY KEY (c)
+(2 rows)
+ERROR:  null value in column "c" of relation "p" violates not-null constraint
+DETAIL:  Failing row contains (4, w, null).
+a|b|c
+1|x|1
+1|y|2
+4|w|3
+|z|3
+(4 rows)
+==== case 3c4d1a5be1e84a41 a primary key of nulls
+ERROR:  column "a" of relation "p" contains null values
+==== case d5b868ef6ba62ef7 change the primary key
+id|tenant|v
+3|2|b
+7|1|a
+(2 rows)
+id|tenant|v
+3|2|b
+(1 row)
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (tenant, id)=(1, 7) already exists.
+id|v
+7|a
+8|a
+(2 rows)
+conname|pg_get_constraintdef
+t_pkey|PRIMARY KEY (tenant, id)
+(1 row)
+==== case f2c860920f01967d names of keys
+ERROR:  relation "b" already exists
+ERROR:  relation "k" already exists
+ERROR:  constraint "nope" of relation "a" does not exist
+ERROR:  duplicate key value violates unique constraint "k"
+DETAIL:  Key (x)=(1) already exists.
+conname|pg_get_constraintdef
+a_x_y_key|UNIQUE (x, y)
+a_y_key|UNIQUE (y)
+k|UNIQUE (x)
+(3 rows)
+==== case 9275567b897acfd1 names of keys after a rename
+conname|pg_get_constraintdef
+p|PRIMARY KEY (x, b)
+u|UNIQUE (z)
+v|UNIQUE (b, z)
+(3 rows)
+conname
+p
+(1 row)
+==== case b9beadb538afdf2a a key a foreign key refers to
+ERROR:  cannot drop constraint a_pkey on table a because other objects depend on it
+DETAIL:  constraint b_a_fkey on table b depends on index a_pkey
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop constraint a_u_key on table a because other objects depend on it
+DETAIL:  constraint b_u_fkey on table b depends on index a_u_key
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  insert or update on table "d" violates foreign key constraint "d_x_y_fkey"
+DETAIL:  Key (x, y)=(1, 2) is not present in table "c".
+==== case bbf10febb8645746 keys in a schema
+ERROR:  duplicate key value violates unique constraint "k"
+DETAIL:  Key (a)=(1) already exists.
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (b)=(1) already exists.
+a|b
+1|1
+1|2
+(2 rows)
+==== case 6bc7601761745ed9 the type of a key's column
+a
+5
+30
+(2 rows)
+ERROR:  duplicate key value violates unique constraint "s_pkey"
+DETAIL:  Key (a)=(5) already exists.
+a|b
+30|2
+(1 row)
+==== case c1a855e28b23cad5 the options of a sequence
+ERROR:  INCREMENT must not be zero
+ERROR:  MINVALUE (5) must be less than MAXVALUE (3)
+ERROR:  START value (0) cannot be less than MINVALUE (1)
+ERROR:  START value (1) cannot be less than MINVALUE (5)
+ERROR:  RESTART value (11) cannot be greater than MAXVALUE (10)
+ERROR:  RESTART value (0) cannot be less than MINVALUE (1)
+ERROR:  relation "nope" does not exist
+nextval|nextval
+1|2
+(1 row)
+nextval
+12
+(1 row)
+nextval
+1
+(1 row)
+nextval
+7
+(1 row)
+ERROR:  START value (1) cannot be greater than MAXVALUE (-1)
+nextval|nextval
+-5|-6
+(1 row)
+nextval
+-7
+(1 row)
+nextval
+-1
+(1 row)
+ERROR:  START value (3) cannot be less than MINVALUE (5)
+ERROR:  START value (9) cannot be greater than MAXVALUE (5)
+==== case 8545cee3a4170fe0 the owner of a sequence
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  invalid OWNED BY option
+HINT:  Specify OWNED BY table.column or OWNED BY NONE.
+pg_get_serial_sequence|pg_get_serial_sequence|pg_get_serial_sequence
+public.s|public.r|public.q_a_seq
+(1 row)
+pg_get_serial_sequence
+
+(1 row)
+ERROR:  relation "r" does not exist
+LINE 1: SELECT nextval('r');
+                       ^
+ERROR:  relation "s" does not exist
+LINE 1: SELECT nextval('s');
+                       ^
+==== case fa5be4a061c44a62 add an identity
+ERROR:  column "a" of relation "q" must be declared NOT NULL before identity can be added
+ERROR:  column "c" of relation "q" already has a default value
+ERROR:  identity column type must be smallint, integer, or bigint
+ERROR:  column "zz" of relation "q" does not exist
+ERROR:  column "b" of relation "q" is already an identity column
+ERROR:  relation "q_b_seq" already exists
+pg_get_serial_sequence|pg_get_serial_sequence
+public.q_b_seq|public.q_zz
+(1 row)
+ERROR:  cannot insert a non-DEFAULT value into column "b"
+DETAIL:  Column "b" is an identity column defined as GENERATED ALWAYS.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+a|b|c|d|e
+|1|5|x|3
+|2|5|y|5
+(2 rows)
+==== case 9e9cca7b60a4b2f3 owner to
+ERROR:  relation "nope" does not exist
+ERROR:  "t" is not a view
+ERROR:  schema "nope" does not exist
+ERROR:  relation "nope" does not exist
+nextval
+1
+(1 row)

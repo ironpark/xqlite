@@ -735,6 +735,8 @@ pub const Identity = struct {
 
 pub const TableConstraint = struct {
     name: ?[]const u8 = null,
+    /// Where its kind is written.
+    pos: u32 = 0,
     kind: union(enum) {
         check: *Expr,
         unique: []Name,
@@ -799,7 +801,11 @@ pub const CreateSequence = struct {
     if_not_exists: bool = false,
     name: QName,
     opts: SeqOpts = .{},
+    /// OWNED BY table.column (PostgreSQL's).
+    owned_by: ?SeqOwner = null,
 };
+
+pub const SeqOwner = struct { table: QName, column: Name };
 
 /// ALTER TABLE with one action. IF EXISTS (of the table, of a dropped
 /// column) and IF NOT EXISTS (of an added column) make the statement do
@@ -816,7 +822,9 @@ pub const AlterTable = struct {
         /// (postgres/alter.zig); lower.zig and render.zig have none.
         alter_column: AlterColumn,
         add_constraint: TableConstraint,
-        drop_constraint: struct { if_exists: bool = false, name: Name },
+        drop_constraint: struct { if_exists: bool = false, name: Name, cascade: bool = false },
+        /// OWNER TO: nothing changes (a database has one owner).
+        owner_to,
     },
     /// Several actions (PostgreSQL's ALTER TABLE t a, b): one statement
     /// of the dialect's text per action, run in order when the statement
@@ -838,6 +846,9 @@ pub const AlterColumn = struct {
         /// declared type, and the constraints of the type: a CHECK, a
         /// COLLATE), `using` what the values become (null: a cast).
         set_type: struct { def: ColumnDef, using: *Expr },
+        /// ADD GENERATED ... AS IDENTITY; an empty sequence name is the
+        /// dialect's to choose.
+        add_identity: Identity,
     },
 };
 

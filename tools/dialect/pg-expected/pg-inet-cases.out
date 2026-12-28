@@ -1,0 +1,1526 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-inet-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 3d597d9872360af0 inet input and output
+inet|inet|inet|inet|inet|inet
+10.1.2.3|10.1.2.3|10.1.2.3/8|192.168.0.0/16|1.2.3.4|10.1.2.3
+(1 row)
+inet|inet|inet|inet
+1.2.3.4/8|10.0.0.0/8|0.0.0.0/0|255.255.255.255
+(1 row)
+inet|inet|inet|inet|inet|inet
+::1|2001:db8::1|::ffff:1.2.3.4|::ffff:1.2.3.4|::1.2.3.4/96|::
+(1 row)
+inet|inet|inet|inet|inet
+1:0:0:2::3|1::|fe80::1:2/64|1:2:3:4:5:6:7:8|1:2:3:4:5:6:102:304
+(1 row)
+ERROR:  invalid input syntax for type inet: " 1.2.3.4"
+LINE 1: SELECT ' 1.2.3.4'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.4 "
+LINE 1: SELECT '1.2.3.4 '::inet;
+               ^
+ERROR:  invalid input syntax for type inet: ""
+LINE 1: SELECT ''::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "abc"
+LINE 1: SELECT 'abc'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3"
+LINE 1: SELECT '1.2.3'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.256"
+LINE 1: SELECT '1.2.3.256'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.4.5"
+LINE 1: SELECT '1.2.3.4.5'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.4/33"
+LINE 1: SELECT '1.2.3.4/33'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.4/"
+LINE 1: SELECT '1.2.3.4/'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1.2.3.4/-1"
+LINE 1: SELECT '1.2.3.4/-1'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "::1/129"
+LINE 1: SELECT '::1/129'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "::1/08"
+LINE 1: SELECT '::1/08'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1::2::3"
+LINE 1: SELECT '1::2::3'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "12345::"
+LINE 1: SELECT '12345::'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1:2:3"
+LINE 1: SELECT '1:2:3'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "1:2:3:4:5:6:7:8:9"
+LINE 1: SELECT '1:2:3:4:5:6:7:8:9'::inet;
+               ^
+ERROR:  invalid input syntax for type inet: "::1.2.3.256"
+LINE 1: SELECT '::1.2.3.256'::inet;
+               ^
+inet|inet|inet|inet
+1.2.3.4|1.2.3.4/24|1.2.3.4|1.2.3.4
+(1 row)
+ERROR:  invalid input syntax for type inet: "x"
+==== case 9c9486ac94d47d51 cidr input and output
+cidr|cidr|cidr|cidr|cidr|cidr|cidr|cidr
+10.0.0.0/8|10.1.0.0/16|192.168.1.0/24|172.16.0.0/16|10.1.2.3/32|224.0.0.0/4|225.0.0.0/8|240.0.0.0/32
+(1 row)
+cidr|cidr|cidr|cidr|cidr|cidr
+10.1.0.0/16|192.168.1.0/32|192.168.1.0/25|10.0.0.0/8|0.0.0.0/0|0.0.0.0/0
+(1 row)
+cidr|cidr|cidr|cidr
+::1/128|2001:db8::/32|::ffff:1.2.3.0/120|::/0
+(1 row)
+ERROR:  invalid cidr value: "10.0.0.1/8"
+LINE 1: SELECT '10.0.0.1/8'::cidr;
+               ^
+DETAIL:  Value has bits set to right of mask.
+ERROR:  invalid cidr value: "2001:db8::1/32"
+LINE 1: SELECT '2001:db8::1/32'::cidr;
+               ^
+DETAIL:  Value has bits set to right of mask.
+ERROR:  invalid input syntax for type cidr: "10."
+LINE 1: SELECT '10.'::cidr;
+               ^
+ERROR:  invalid input syntax for type cidr: "x"
+LINE 1: SELECT 'x'::cidr;
+               ^
+ERROR:  invalid input syntax for type cidr: "10.0.0.0/33"
+LINE 1: SELECT '10.0.0.0/33'::cidr;
+               ^
+cidr|cidr
+10.0.0.0/8|10.1.2.3/32
+(1 row)
+ERROR:  invalid cidr value: "192.168.1.226/24"
+DETAIL:  Value has bits set to right of mask.
+==== case 17322ef504f378a9 casts of inet and cidr
+cidr|cidr|cidr|cidr
+10.0.0.0/8|10.0.0.1/32|2001:db8::/32|10.0.0.0/8
+(1 row)
+inet|inet|inet|inet
+10.0.0.0/8|10.0.0.1|::1|10.0.0.1
+(1 row)
+text|text|text|text|text|text
+10.0.0.1/32|10.0.0.1/8|::1/128|10.0.0.1/32|10.0.0.1/32|10.0.0.0/8
+(1 row)
+varchar|varchar|length
+10.0.0.1/32|10.0|11
+(1 row)
+?column?|?column?|?column?
+10.0.0.1/32x|x10.0.0.1/32|10.0.0.1/32
+(1 row)
+concat|format
+10.0.0.1/10.0.0.0/8|10.0.0.1 ::1/128
+(1 row)
+to_json|to_jsonb|json_build_object
+"10.0.0.1"|"10.0.0.1/32"|{"a" : "10.0.0.1"}
+(1 row)
+pg_typeof|pg_typeof|pg_typeof
+inet|cidr|cidr
+(1 row)
+inet|cidr|cidr|text
+|||
+(1 row)
+==== case 6c7fe5f62b9860bf inet stored into columns
+i|c|t|v
+10.1.2.3/8|10.0.0.0/8|x|y
+192.168.0.0/16|192.168.0.0/24||
+2001:db8::1|2001:db8::/32||
+(3 rows)
+ERROR:  invalid input syntax for type inet: "nope"
+LINE 1: INSERT INTO a (i) VALUES ('nope');
+                                  ^
+ERROR:  invalid cidr value: "10.1.2.3/8"
+LINE 1: INSERT INTO a (c) VALUES ('10.1.2.3/8');
+                                  ^
+DETAIL:  Value has bits set to right of mask.
+ERROR:  invalid input syntax for type inet: "1.2.3"
+LINE 1: INSERT INTO a (i) VALUES ('1.2.3.4'), ('1.2.3');
+                                               ^
+i|c|t|v
+|10.0.0.0/8||
+||1.2.3.4/32|1.2.3.4/32
+||2001:db8::1/128|2001:db8::1/128
+10.0.0.0/8|||
+10.0.0.0/8|||
+10.1.2.3/8|10.0.0.0/8|x|y
+10.0.0.1|||
+192.168.0.0/16|192.168.0.0/24||
+2001:db8::1|2001:db8::/32||
+(9 rows)
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: UPDATE a SET i = 'x';
+                         ^
+i|c
+10.9.8.7|10.9.0.0/16
+(1 row)
+==== case 58b35872605883c5 inet order of a query
+n|i
+18|0.0.0.0/0
+13|9.1.2.3/8
+7|10.1.2.3/8
+8|10.1.2.3/8
+11|10.1.2.3/16
+10|10.1.2.3/24
+9|10.1.2.3
+12|11.1.2.3/8
+3|192.168.1.0/24
+1|192.168.1.226/24
+5|192.168.1.255/24
+4|192.168.1.0/25
+6|192.168.1.255/25
+2|192.168.1.226
+16|::4.3.2.1/24
+14|10:23::f1/64
+15|10:23::ffff
+17|
+(18 rows)
+n|c
+7|10.0.0.0/8
+12|10.0.0.0/8
+13|10.0.0.0/8
+8|10.0.0.0/32
+11|10.1.0.0/16
+10|10.1.2.0/24
+9|10.1.2.3/32
+1|192.168.1.0/24
+3|192.168.1.0/24
+5|192.168.1.0/24
+4|192.168.1.0/25
+6|192.168.1.128/25
+2|192.168.1.226/32
+18|::/0
+16|::ffff:1.2.3.4/128
+14|10:23::f1/128
+15|10:23::8000/113
+17|
+(18 rows)
+n|i
+17|
+15|10:23::ffff
+14|10:23::f1/64
+16|::4.3.2.1/24
+2|192.168.1.226
+6|192.168.1.255/25
+4|192.168.1.0/25
+5|192.168.1.255/24
+1|192.168.1.226/24
+3|192.168.1.0/24
+12|11.1.2.3/8
+9|10.1.2.3
+10|10.1.2.3/24
+11|10.1.2.3/16
+7|10.1.2.3/8
+8|10.1.2.3/8
+13|9.1.2.3/8
+18|0.0.0.0/0
+(18 rows)
+k
+0.0.0.0/0
+9.1.2.3/8
+10.1.2.3/8
+10.1.2.3/8
+10.1.2.3/16
+10.1.2.3/24
+10.1.2.3
+11.1.2.3/8
+::4.3.2.1/24
+10:23::f1/64
+10:23::ffff
+
+(12 rows)
+n|i
+15|10:23::ffff
+14|10:23::f1/64
+16|::4.3.2.1/24
+2|192.168.1.226
+6|192.168.1.255/25
+4|192.168.1.0/25
+5|192.168.1.255/24
+1|192.168.1.226/24
+3|192.168.1.0/24
+12|11.1.2.3/8
+9|10.1.2.3
+10|10.1.2.3/24
+11|10.1.2.3/16
+7|10.1.2.3/8
+8|10.1.2.3/8
+13|9.1.2.3/8
+18|0.0.0.0/0
+17|
+(18 rows)
+c
+10.0.0.0/8
+10.0.0.0/32
+10.1.0.0/16
+10.1.2.0/24
+10.1.2.3/32
+192.168.1.0/24
+192.168.1.0/25
+192.168.1.128/25
+192.168.1.226/32
+::/0
+::ffff:1.2.3.4/128
+10:23::f1/128
+10:23::8000/113
+
+(14 rows)
+i
+
+10:23::ffff
+10:23::f1/64
+::4.3.2.1/24
+192.168.1.226
+192.168.1.255/25
+192.168.1.0/25
+192.168.1.255/24
+192.168.1.226/24
+192.168.1.0/24
+11.1.2.3/8
+10.1.2.3
+10.1.2.3/24
+10.1.2.3/16
+10.1.2.3/8
+9.1.2.3/8
+0.0.0.0/0
+(17 rows)
+c|count|min|max
+10.0.0.0/8|3|9.1.2.3/8|11.1.2.3/8
+10.0.0.0/32|1|10.1.2.3/8|10.1.2.3/8
+10.1.0.0/16|1|10.1.2.3/16|10.1.2.3/16
+10.1.2.0/24|1|10.1.2.3/24|10.1.2.3/24
+10.1.2.3/32|1|10.1.2.3|10.1.2.3
+192.168.1.0/24|3|192.168.1.0/24|192.168.1.255/24
+192.168.1.0/25|1|192.168.1.0/25|192.168.1.0/25
+192.168.1.128/25|1|192.168.1.255/25|192.168.1.255/25
+192.168.1.226/32|1|192.168.1.226|192.168.1.226
+::/0|1|0.0.0.0/0|0.0.0.0/0
+::ffff:1.2.3.4/128|1|::4.3.2.1/24|::4.3.2.1/24
+10:23::f1/128|1|10:23::f1/64|10:23::f1/64
+10:23::8000/113|1|10:23::ffff|10:23::ffff
+|1||
+(14 rows)
+min|max|min|max
+0.0.0.0/0|10:23::ffff|10.0.0.0/8|10:23::8000/113
+(1 row)
+max|min
+192.168.1.226|0.0.0.0/0
+(1 row)
+n
+18
+7
+8
+9
+10
+11
+14
+15
+12
+3
+4
+1
+2
+5
+6
+13
+16
+17
+(18 rows)
+i
+0.0.0.0/0
+10.1.2.3/16
+10.1.2.3/24
+10.1.2.3/32
+10.1.2.3/8
+(5 rows)
+i
+0.0.0.0/0
+9.1.2.3/8
+10.0.0.0/8
+10.1.2.3/8
+10.0.0.0
+10.1.0.0/16
+10.1.2.3/16
+10.1.2.0/24
+10.1.2.3/24
+10.1.2.3
+11.1.2.3/8
+192.168.1.0/24
+192.168.1.226/24
+192.168.1.255/24
+192.168.1.0/25
+192.168.1.128/25
+192.168.1.255/25
+192.168.1.226
+::/0
+::4.3.2.1/24
+::ffff:1.2.3.4
+10:23::f1/64
+10:23::f1
+10:23::8000/113
+10:23::ffff
+
+(26 rows)
+c
+1.0.0.0/8
+10.0.0.0/8
+10.0.0.0/8
+(3 rows)
+i
+0.0.0.0/0
+9.1.2.3/8
+10.1.2.3/8
+10.1.2.3/16
+10.1.2.3/24
+11.1.2.3/8
+192.168.1.226/24
+192.168.1.255/24
+192.168.1.255/25
+::4.3.2.1/24
+10:23::f1/64
+10:23::ffff
+(12 rows)
+c
+10.1.2.3
+192.168.1.0/24
+192.168.1.0/25
+192.168.1.226
+
+(5 rows)
+i
+10.1.2.3/8
+10.1.2.3/8
+10.1.2.3/16
+10.1.2.3/24
+(4 rows)
+c|n
+10.0.0.0/8|13
+10.0.0.0/32|8
+10.1.0.0/16|11
+10.1.2.0/24|10
+10.1.2.3/32|9
+192.168.1.0/24|5
+192.168.1.0/25|4
+192.168.1.128/25|6
+192.168.1.226/32|2
+::/0|18
+::ffff:1.2.3.4/128|16
+10:23::f1/128|14
+10:23::8000/113|15
+|17
+(14 rows)
+n
+18
+13
+7
+8
+11
+17
+10
+9
+12
+3
+1
+5
+4
+6
+2
+16
+14
+15
+(18 rows)
+n
+7
+12
+13
+8
+11
+10
+9
+3
+5
+1
+4
+6
+2
+18
+16
+14
+15
+17
+(18 rows)
+n
+18
+13
+7
+8
+11
+(5 rows)
+string_agg
+0.0.0.0,9.1.2.3,10.1.2.3,10.1.2.3,10.1.2.3,10.1.2.3,10.1.2.3,11.1.2.3,192.168.1.0,192.168.1.226,192.168.1.255,192.168.1.0,192.168.1.255,192.168.1.226,::4.3.2.1,10:23::f1,10:23::ffff
+(1 row)
+array_agg
+{192.168.1.226,192.168.1.255/25,192.168.1.0/25,192.168.1.255/24,192.168.1.226/24,192.168.1.0/24}
+(1 row)
+column1
+9.0.0.1
+10.0.0.0/8
+10.0.0.2
+(3 rows)
+==== case 0d60a6bf0d3ece87 inet windows
+n|rank|dense_rank
+1|3|3
+2|2|4
+3|5|2
+4|1|5
+5|6|1
+6|3|3
+(6 rows)
+n|sum
+4|4
+2|6
+1|13
+6|13
+3|16
+5|21
+(6 rows)
+n|min|max
+1|10.0.0.9|::/0
+2|9.0.0.9|::/0
+3|10.0.0.9|::/0
+4|9.0.0.9|::/0
+5|::1|::/0
+6|10.0.0.9|::/0
+(6 rows)
+n|row_number
+4|1
+2|2
+1|1
+3|2
+6|1
+5|1
+(6 rows)
+n|lag|first_value
+1|9.0.0.10|9.0.0.0/8
+2|9.0.0.9|9.0.0.0/8
+3|10.0.0.9|9.0.0.0/8
+4||9.0.0.0/8
+5|10.0.0.10|9.0.0.0/8
+6|10.0.0.9|9.0.0.0/8
+(6 rows)
+n|count
+1|4
+2|2
+3|5
+4|1
+5|1
+6|4
+(6 rows)
+==== case 4db9d9c9d007a159 inet comparisons
+n
+3
+4
+(2 rows)
+n
+1
+2
+6
+(3 rows)
+n
+1
+3
+4
+(3 rows)
+n
+1
+2
+6
+(3 rows)
+n
+1
+(1 row)
+n
+2
+(1 row)
+n
+4
+(1 row)
+n
+2
+3
+4
+6
+(4 rows)
+n
+2
+4
+6
+(3 rows)
+n
+2
+4
+6
+(3 rows)
+n
+1
+3
+(2 rows)
+n
+1
+3
+(2 rows)
+n
+2
+(1 row)
+n
+1
+6
+(2 rows)
+n
+(0 rows)
+n
+3
+4
+(2 rows)
+n
+1
+3
+6
+(3 rows)
+n
+2
+4
+(2 rows)
+n
+1
+3
+4
+6
+(4 rows)
+n
+1
+(1 row)
+n
+2
+4
+(2 rows)
+n
+2
+(1 row)
+n
+2
+3
+4
+6
+(4 rows)
+n
+2
+4
+(2 rows)
+n
+2
+3
+4
+6
+(4 rows)
+n
+1
+3
+6
+(3 rows)
+n
+2
+4
+6
+(3 rows)
+n
+1
+2
+4
+6
+(4 rows)
+n
+2
+3
+4
+6
+(4 rows)
+n
+1
+3
+6
+(3 rows)
+n
+1
+3
+4
+(3 rows)
+n
+1
+(1 row)
+n
+1
+2
+(2 rows)
+n
+1
+4
+(2 rows)
+n|?column?|?column?|?column?
+1|f|f|f
+2|t|t|f
+3|t|f|f
+4|t|t|f
+5|t|t|t
+6|t|t|f
+(6 rows)
+n|n
+2|2
+4|4
+6|1
+6|6
+(4 rows)
+n|n
+1|3
+1|4
+2|1
+2|3
+2|4
+2|6
+3|4
+6|1
+6|3
+6|4
+(10 rows)
+n|n
+1|1
+2|2
+3|3
+4|4
+6|6
+(5 rows)
+n
+1
+3
+4
+6
+(4 rows)
+n
+4
+(1 row)
+?column?|?column?|?column?|?column?
+f|t|t|t
+(1 row)
+==== case 274484013d09273b inet literals that are no address
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE i = 'x';
+                                  ^
+ERROR:  invalid input syntax for type inet: "1.2.3"
+LINE 1: SELECT * FROM a WHERE i > '1.2.3';
+                                  ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE 'x' <> i;
+                              ^
+ERROR:  invalid input syntax for type inet: "10"
+LINE 1: SELECT * FROM a WHERE c = '10';
+                                  ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE c < 'x';
+                                  ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE i IN ('1.2.3.4', 'x');
+                                               ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE i IN ('x');
+                                    ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE i BETWEEN '1.2.3.4' AND 'x';
+                                                      ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT * FROM a WHERE (i, 1) = ('x', 1);
+                                        ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT greatest(i, 'x') FROM a;
+                           ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT coalesce(i, 'x') FROM a;
+                           ^
+ERROR:  invalid cidr value: "10.0.0.1/8"
+LINE 1: SELECT coalesce(c, '10.0.0.1/8') FROM a;
+                           ^
+DETAIL:  Value has bits set to right of mask.
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT nullif(i, 'x') FROM a;
+                         ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT CASE WHEN n = 1 THEN i ELSE 'x' END FROM a;
+                                           ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT CASE i WHEN 'x' THEN 1 END FROM a;
+                           ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT i FROM a UNION SELECT 'x';
+                                     ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT i << 'x' FROM a;
+                    ^
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT host('x');
+                    ^
+ERROR:  invalid input syntax for type bigint: "x"
+LINE 1: SELECT i + 'x' FROM a;
+                   ^
+==== case b0630dcf3cd128ad inet operators of other types
+ERROR:  operator does not exist: inet = text
+LINE 1: SELECT * FROM a WHERE i = t;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: text = cidr
+LINE 1: SELECT * FROM a WHERE t = c;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet < integer
+LINE 1: SELECT * FROM a WHERE i < n;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet <= text
+LINE 1: SELECT * FROM a WHERE i BETWEEN '1.2.3.4' AND t;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet = integer
+LINE 1: SELECT * FROM a WHERE i IN (n);
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet << integer
+LINE 1: SELECT i << 3 FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: integer << inet
+LINE 1: SELECT n << i FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet && text
+LINE 1: SELECT i && t FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: integer <<= integer
+LINE 1: SELECT 1 <<= 2;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet >>= integer
+LINE 1: SELECT i >>= n FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet + numeric
+LINE 1: SELECT i + 1.5 FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet % integer
+LINE 1: SELECT i % 3 FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet * integer
+LINE 1: SELECT i * 2 FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: inet + inet
+LINE 1: SELECT i + i FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: integer - inet
+LINE 1: SELECT n - i FROM a;
+                 ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: - inet
+LINE 1: SELECT -i FROM a;
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+ERROR:  operator does not exist: ~ text
+LINE 1: SELECT ~t FROM a;
+               ^
+HINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.
+ERROR:  function host(text) does not exist
+LINE 1: SELECT host(t) FROM a;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function masklen(integer) does not exist
+LINE 1: SELECT masklen(n) FROM a;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function set_masklen(text, integer) does not exist
+LINE 1: SELECT set_masklen(t, 3) FROM a;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function inet_merge(inet, text) does not exist
+LINE 1: SELECT inet_merge(i, t) FROM a;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  cannot cast type inet to macaddr
+LINE 1: SELECT i::macaddr FROM a;
+                ^
+==== case c7889209d1143393 containment of networks
+n|?column?|?column?|?column?|?column?|?column?|?column?
+1|t|t|f|f|t|t
+2|t|t|f|f|t|t
+3|f|f|t|t|t|t
+4|f|t|f|t|t|t
+5|t|t|f|f|t|t
+6|f|f|f|f|f|f
+7||||||
+8|f|f|t|t|t|t
+(8 rows)
+n
+1
+(1 row)
+n
+1
+2
+(2 rows)
+n
+2
+3
+8
+(3 rows)
+n
+2
+3
+8
+(3 rows)
+n
+1
+2
+3
+8
+(4 rows)
+n
+1
+2
+3
+(3 rows)
+n
+1
+2
+3
+(3 rows)
+n|n
+1|1
+1|2
+1|3
+2|2
+4|7
+4|8
+5|5
+5|6
+6|4
+6|7
+6|8
+(11 rows)
+ERROR:  invalid input syntax for type inet: "x"
+?column?|?column?|?column?
+||
+(1 row)
+?column?|?column?|?column?|?column?|?column?|?column?|?column?
+8|4|2|7|-6|4|t
+(1 row)
+==== case c5eea786ab887790 inet arithmetic
+?column?|?column?
+255.255.255.252|245.255.255.255/8
+245.255.255.255/8|
+63.87.254.250/24|63.87.254.255/24
+ffff:ffff:ffff:ffff:ffff:0:fefd:fcfb/96|dffe:f247:ffff:ffff:ffff:ffff:ffff:ffff/32
+(4 rows)
+?column?|?column?|?column?|?column?
+::ffff:1.2.4.48/96|::ffff:1.2.4.48/96|::ffff:1.2.1.216/96|2001:db8::12c/32
+(1 row)
+?column?|?column?|?column?|?column?|?column?
+192.168.1.10/24|192.168.1.10/24|192.168.1.1/24|192.168.1.6/24|192.168.1.3/24
+(1 row)
+?column?|?column?|?column?|?column?|?column?
+192.168.2.5/24|192.168.0.5/24|192.168.1.12/24|192.168.1.12/24|192.168.1.0/24
+(1 row)
+?column?
+0.0.0.0
+(1 row)
+ERROR:  result is out of range
+?column?|?column?|?column?
+0|6|5
+(1 row)
+ERROR:  cannot subtract inet values of different sizes
+?column?|?column?|?column?|?column?|?column?|?column?
+192.168.0.0|192.168.255.255|192.168.1.0/24|192.168.1.5/24|0.0.0.5|192.0.0.0/24
+(1 row)
+ERROR:  cannot AND inet values of different sizes
+ERROR:  cannot OR inet values of different sizes
+ERROR:  result is out of range
+ERROR:  result is out of range
+ERROR:  result is out of range
+?column?|?column?
+9223372036854775807|-9223372036854775808
+(1 row)
+ERROR:  result is out of range
+?column?|?column?
+::8000:0:0:fffe|::1000:0:0:1
+(1 row)
+?column?|?column?
+::1000:0:0:0|0:ffff:ffff:ffff:8000::
+(1 row)
+?column?|?column?|?column?|?column?
+|||
+(1 row)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof
+inet|bigint|inet|inet|boolean
+(1 row)
+?column?|?column?|host
+t|1|0.0.0.4
+t|1|10.0.0.1
+t|1|192.168.1.6
+t|1|::ffff:1.2.3.5
+(4 rows)
+==== case 141d6dc4be18986d inet functions
+n|host|text|family|masklen
+1|192.168.1.226|192.168.1.226/24|4|24
+2|192.168.1.226|192.168.1.226/32|4|32
+3|10.1.2.3|10.1.2.3/8|4|8
+4|10.1.2.3|10.1.2.3/20|4|20
+5|10:23::f1|10:23::f1/64|6|64
+6|::1|::1/128|6|128
+7|::ffff:1.2.3.4|::ffff:1.2.3.4/100|6|100
+8|0.0.0.0|0.0.0.0/0|4|0
+9|2001:db8:0:1::5|2001:db8:0:1::5/50|6|50
+10||||
+(10 rows)
+n|host|text|family|masklen
+1|192.168.1.0|192.168.1.0/24|4|24
+2|192.168.1.226|192.168.1.226/32|4|32
+3|10.0.0.0|10.0.0.0/8|4|8
+4|10.1.0.0|10.1.0.0/20|4|20
+5|10:23::|10:23::/64|6|64
+6|::1|::1/128|6|128
+7|::ffff:0.0.0.0|::ffff:0.0.0.0/96|6|96
+8|0.0.0.0|0.0.0.0/0|4|0
+9|::|::/0|6|0
+10||||
+(10 rows)
+n|broadcast|network|netmask|hostmask
+1|192.168.1.255/24|192.168.1.0/24|255.255.255.0|0.0.0.255
+2|192.168.1.226|192.168.1.226/32|255.255.255.255|0.0.0.0
+3|10.255.255.255/8|10.0.0.0/8|255.0.0.0|0.255.255.255
+4|10.1.15.255/20|10.1.0.0/20|255.255.240.0|0.0.15.255
+5|10:23::ffff:ffff:ffff:ffff/64|10:23::/64|ffff:ffff:ffff:ffff::|::ffff:ffff:ffff:ffff
+6|::1|::1/128|ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff|::
+7|::ffff:15.255.255.255/100|::ffff:0.0.0.0/100|ffff:ffff:ffff:ffff:ffff:ffff:f000:0|::15.255.255.255
+8|255.255.255.255/0|0.0.0.0/0|0.0.0.0|255.255.255.255
+9|2001:db8:0:3fff:ffff:ffff:ffff:ffff/50|2001:db8::/50|ffff:ffff:ffff:c000::|::3fff:ffff:ffff:ffff:ffff
+10||||
+(10 rows)
+n|broadcast|network|netmask|hostmask
+1|192.168.1.255/24|192.168.1.0/24|255.255.255.0|0.0.0.255
+2|192.168.1.226|192.168.1.226/32|255.255.255.255|0.0.0.0
+3|10.255.255.255/8|10.0.0.0/8|255.0.0.0|0.255.255.255
+4|10.1.15.255/20|10.1.0.0/20|255.255.240.0|0.0.15.255
+5|10:23::ffff:ffff:ffff:ffff/64|10:23::/64|ffff:ffff:ffff:ffff::|::ffff:ffff:ffff:ffff
+6|::1|::1/128|ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff|::
+7|::ffff:255.255.255.255/96|::ffff:0.0.0.0/96|ffff:ffff:ffff:ffff:ffff:ffff::|::255.255.255.255
+8|255.255.255.255/0|0.0.0.0/0|0.0.0.0|255.255.255.255
+9|ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/0|::/0|::|ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+10||||
+(10 rows)
+n|abbrev|abbrev
+1|192.168.1.226/24|192.168.1/24
+2|192.168.1.226|192.168.1.226/32
+3|10.1.2.3/8|10/8
+4|10.1.2.3/20|10.1.0/20
+5|10:23::f1/64|10:23::/64
+6|::1|::1/128
+7|::ffff:1.2.3.4/100|::ffff/96
+8|0.0.0.0/0|0/0
+9|2001:db8:0:1::5/50|::/0
+10||
+(10 rows)
+n|set_masklen|set_masklen|set_masklen|set_masklen
+1|192.168.1.226/24|192.168.1.0/24|192.168.1.226|0.0.0.0/0
+2|192.168.1.226/24|192.168.1.0/24|192.168.1.226|0.0.0.0/0
+3|10.1.2.3/24|10.0.0.0/24|10.1.2.3|0.0.0.0/0
+4|10.1.2.3/24|10.1.0.0/24|10.1.2.3|0.0.0.0/0
+5|10:23::f1/24|10::/24|10:23::f1|::/0
+6|::1/24|::/24|::1|::/0
+7|::ffff:1.2.3.4/24|::/24|::ffff:1.2.3.4|::/0
+8|0.0.0.0/24|0.0.0.0/24|0.0.0.0|0.0.0.0/0
+9|2001:db8:0:1::5/24|::/24|2001:db8:0:1::5|::/0
+10||||
+(10 rows)
+ERROR:  invalid mask length: 33
+ERROR:  invalid mask length: -2
+ERROR:  invalid mask length: 129
+n|inet_same_family|inet_same_family
+1|t|t
+2|t|t
+3|t|t
+4|t|t
+5|f|t
+6|f|t
+7|f|t
+8|t|t
+9|f|t
+10||
+(10 rows)
+n|inet_merge|inet_merge
+1|192.168.1.0/24|192.168.0.0/22
+2|192.168.1.226/32|192.168.0.0/22
+3|10.0.0.0/8|0.0.0.0/0
+4|10.1.0.0/20|0.0.0.0/0
+8|0.0.0.0/0|0.0.0.0/0
+(5 rows)
+ERROR:  cannot merge addresses from different families
+inet_merge|inet_merge|inet_merge
+192.168.0.0/22|0.0.0.0/0|::/126
+(1 row)
+host|abbrev|network|family|masklen
+10.1.2.3|10.1.0.0/16|10.0.0.0/8|6|32
+(1 row)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof
+text|cidr|inet|integer|text|cidr|inet|cidr|boolean
+(1 row)
+abbrev|abbrev|abbrev|abbrev|abbrev|abbrev|abbrev|abbrev
+10/7|10.128/9|::1.2.3.4/128|2001:db8::1/80|1::2/64|8000::/1|::/20|::ffff:1.2/112
+(1 row)
+==== case e8a9e500c8260bee inet values of one type
+coalesce|coalesce|coalesce|coalesce
+10.1.2.3/8|10.1.2.3/8|10.0.0.0/8|10.0.0.0/8
+1.2.3.4|9.0.0.1|9.0.0.1|9.0.0.1/32
+9.0.0.1|9.0.0.1|9.0.0.1|9.0.0.1/32
+(3 rows)
+greatest|least|greatest|least
+10.1.2.3/8|10.0.0.0/8|10.1.2.3/8|9.10.0.0/32
+9.0.0.1|9.0.0.1|9.10.0.0|9.0.0.1/32
+9.0.0.1|9.0.0.1|9.10.0.0|9.0.0.1/32
+(3 rows)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof
+cidr|inet|inet|cidr
+(1 row)
+greatest|least|greatest
+10.0.0.0/8|10.1.2.3/8|
+9.10.0.0/16||
+9.10.0.0/16|9.0.0.1|
+(3 rows)
+nullif|nullif|nullif
+|10.1.2.3/8|10.0.0.0/8
+||
+9.0.0.1||
+(3 rows)
+c|case|case
+10.1.2.3/8|10.1.2.3/8|10.0.0.0/8
+9.0.0.1|::1|
+9.0.0.1|::1|
+(3 rows)
+case|case
+a|2
+c|
+b|1
+(3 rows)
+array|array
+{10.1.2.3/8,::1,10.0.0.0/8}|{10.0.0.0/8,1.0.0.0/8}
+{NULL,::1,9.0.0.1}|{9.0.0.1/32,1.0.0.0/8}
+{9.0.0.1,::1,9.0.0.1}|{9.0.0.1/32,1.0.0.0/8}
+(3 rows)
+inet|cidr
+{2001:db8::1,10.0.0.0/8,NULL}|{10.0.0.0/8,192.168.1.0/24}
+(1 row)
+ERROR:  invalid input syntax for type inet: "x"
+LINE 1: SELECT '{1.2.3.4,x}'::inet[];
+               ^
+ERROR:  invalid cidr value: "10.0.0.1/8"
+LINE 1: SELECT '{10.0.0.1/8}'::cidr[];
+               ^
+DETAIL:  Value has bits set to right of mask.
+n
+3
+(1 row)
+n
+3
+(1 row)
+n
+1
+3
+(2 rows)
+n
+1
+3
+(2 rows)
+n
+2
+3
+(2 rows)
+n
+3
+(1 row)
+i
+9.0.0.1
+10.0.0.9
+10.0.0.10
+(3 rows)
+?column?|?column?
+t|f
+(1 row)
+l
+{9.0.0.9,1.1.1.1}
+{10.0.0.9}
+{10.0.0.10}
+(3 rows)
+array_agg|array_length
+{10.1.2.3/8,NULL,9.0.0.1}|3
+(1 row)
+array_agg|pg_typeof
+9.0.0.1|cidr[]
+(1 row)
+==== case b180630f892cafc6 inet in views and checks
+ERROR:  new row for relation "a" violates check constraint "a_i_check"
+DETAIL:  Failing row contains (5, 0.9.9.9, 10.0.0.0/8).
+ERROR:  new row for relation "a" violates check constraint "a_c_check"
+DETAIL:  Failing row contains (5, 1.2.3.4, 11.0.0.0/8).
+n|i|gt|inside|o|e|g|next|inv|net|t|x
+5|1.2.3.4|f|f|f|t|9.0.0.1|1.2.3.5|254.253.252.251|1.2.3.4/32|1.2.3.4/32|1.2.3.4/32!
+2|9.0.0.10|f|f|f|f|10.0.0.0/8|9.0.0.11|246.255.255.245|9.0.0.10/32|9.0.0.10/32|9.0.0.10/32!
+1|10.0.0.9|t|t|t|f|10.0.0.9|10.0.0.10|245.255.255.246|10.0.0.9/32|10.0.0.9/32|10.0.0.9/32!
+3|10.0.0.10|t|t|t|f|10.0.0.10|10.0.0.11|245.255.255.245|10.0.0.10/32|10.0.0.10/32|10.0.0.10/32!
+4|||||f|10.0.0.0/8|||||
+(5 rows)
+i|c|r
+10.0.0.10|10.0.0.0/8|4
+10.0.0.9|10.0.0.0/8|3
+9.0.0.10|10.0.0.0/8|2
+1.2.3.4|9.0.0.1/32|1
+(4 rows)
+lo|hi|mc|k
+1.2.3.4|10.0.0.10|10.0.0.0/8|2
+(1 row)
+i
+1.2.3.4
+9.0.0.1
+9.0.0.10
+10.0.0.0/8
+10.0.0.9
+10.0.0.10
+
+(7 rows)
+co|ca|nu|inl|ins|ab|sm|h
+1.2.3.4|1.2.3.4|1.2.3.4|f|f|9.0.0.1/32|0.0.0.0/4|1.2.3.4
+9.0.0.10|10.0.0.0/8|9.0.0.10|t|f|10/8|0.0.0.0/4|9.0.0.10
+10.0.0.0/8|||||10/8|0.0.0.0/4|
+10.0.0.9|10.0.0.9|10.0.0.9|f|f|10/8|0.0.0.0/4|10.0.0.9
+10.0.0.10|10.0.0.10|10.0.0.10|f|f|10/8|0.0.0.0/4|10.0.0.10
+(5 rows)
+n
+3
+(1 row)
+==== case 307f8a12466e8ab8 inet view definitions
+pg_get_viewdef
+ SELECT (i < '10.0.0.5'::inet) AS a,
+    (i << '10.0.0.0/8'::inet) AS b,
+    (i = (c)::inet) AS d,
+    (i <<= (c)::inet) AS e,
+    ((c)::inet && i) AS f,
+    (~ i) AS g,
+    (i + n) AS h,
+    (n + i) AS j,
+    (i - i) AS k,
+    (i >> (c)::inet) AS l,
+    (i >>= '1.2.3.4'::inet) AS m,
+    (i & '255.0.0.0'::inet) AS o,
+    (i | (c)::inet) AS p
+   FROM a;
+(1 row)
+pg_get_viewdef
+ SELECT (i)::text AS l,
+    (i)::cidr AS o,
+    (t)::inet AS m,
+    broadcast((c)::inet) AS n,
+    masklen('10.0.0.0/8'::inet) AS z,
+    (i = ANY (ARRAY['10.0.0.0/8'::inet, '1.1.1.1'::inet])) AS z1,
+    (((c)::inet = ANY ((ARRAY['10.0.0.0/8'::cidr, '1.1.1.1/32'::cidr])::inet[])) OR ((c)::inet = i)) AS z2,
+    ((i >= (c)::inet) AND (i <= '1.1.1.1'::inet)) AS z3,
+    (i || 'x'::text) AS p,
+    GREATEST(i, (c)::inet, '::1'::inet) AS q,
+    host(i) AS s,
+    network(i) AS t,
+    abbrev(c) AS u,
+    abbrev(i) AS v,
+    set_masklen(c, 3) AS w,
+    set_masklen(i, 3) AS x,
+    ((c)::inet = '10.0.0.0/8'::inet) AS y
+   FROM a
+  ORDER BY i;
+(1 row)
+pg_get_viewdef
+ SELECT c,
+    min(i) AS a,
+    max((c)::inet) AS b,
+    count(*) AS n
+   FROM a
+  GROUP BY c
+ HAVING (max(i) > '::1'::inet)
+  ORDER BY c DESC;
+(1 row)
+pg_get_viewdef
+ SELECT COALESCE(i, (c)::inet) AS a,
+    (i IS DISTINCT FROM '1.1.1.1'::inet) AS b,
+        CASE
+            WHEN (i > (c)::inet) THEN i
+            ELSE (c)::inet
+        END AS c
+   FROM a
+  WHERE ((i IS NOT NULL) AND (i > (c)::inet));
+(1 row)
+==== case e6e63435fc602538 inet indexes
+ERROR:  duplicate key value violates unique constraint "a_c_key"
+DETAIL:  Key (c)=(10.0.0.0/8) already exists.
+n
+1
+3
+(2 rows)
+n
+1
+(1 row)
+n
+2
+(1 row)
+n
+1
+(1 row)
+n
+1
+(1 row)
+n
+4
+(1 row)
+i
+9.0.0.9
+9.0.0.10
+10.0.0.9
+10.0.0.10
+(4 rows)
+min|max|min|max
+9.0.0.9|10.0.0.10|9.0.0.1|10.0.0.0/9
+(1 row)
+n|i|c
+2|1.2.3.4|1.2.3.5/32
+(1 row)
+indexdef
+CREATE UNIQUE INDEX a_c_key ON public.a USING btree (c)
+CREATE INDEX ah ON public.a USING btree (host(i), ((i << '10.0.0.0/8'::inet)))
+CREATE INDEX ai ON public.a USING btree (i)
+CREATE INDEX ap ON public.a USING btree (n) WHERE (i > '9.0.0.10'::inet)
+CREATE UNIQUE INDEX au ON public.a USING btree (network(i), n)
+(5 rows)
+==== case 1a14b4556d0a7b63 inet catalog
+attname|atttypid|format_type|attlen
+i|869|inet|-1
+c|650|cidr|-1
+m|829|macaddr|6
+e|774|macaddr8|8
+l|1041|inet[]|-1
+(5 rows)
+oid|typname|typlen|typcategory|typarray
+650|cidr|-1|I|651
+774|macaddr8|8|U|775
+829|macaddr|6|U|1040
+869|inet|-1|I|1041
+(4 rows)
+column_name|data_type|udt_name
+i|inet|inet
+c|cidr|cidr
+m|macaddr|macaddr
+e|macaddr8|macaddr8
+l|ARRAY|_inet
+(5 rows)
+==== case b64924b9a62b3959 macaddr
+macaddr|macaddr|macaddr|macaddr|macaddr|macaddr|macaddr|macaddr
+08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03
+(1 row)
+ERROR:  invalid octet value in "macaddr" value: "08:00:2b:01:02:300"
+LINE 1: SELECT '08:00:2b:01:02:300'::macaddr;
+               ^
+ERROR:  invalid input syntax for type macaddr: "08:00:2b:01:02"
+LINE 1: SELECT '08:00:2b:01:02'::macaddr;
+               ^
+ERROR:  invalid input syntax for type macaddr: "not even close"
+LINE 1: SELECT 'not even close'::macaddr;
+               ^
+ERROR:  invalid input syntax for type macaddr: "x"
+LINE 1: INSERT INTO a VALUES (6, 'x');
+                                 ^
+n|m
+3|00:00:00:00:00:01
+2|08:00:2b:01:02:02
+1|08:00:2b:01:02:03
+4|ff:ff:ff:ff:ff:ff
+5|
+(5 rows)
+n
+1
+(1 row)
+n
+1
+4
+(2 rows)
+n
+2
+3
+(2 rows)
+n
+1
+4
+(2 rows)
+ERROR:  invalid input syntax for type macaddr: "x"
+LINE 1: SELECT n FROM a WHERE m < 'x';
+                                  ^
+?column?|?column?|?column?|trunc
+f7:ff:d4:fe:fd:fc|08:00:2b:00:00:00|08:00:2b:01:02:ff|08:00:2b:00:00:00
+f7:ff:d4:fe:fd:fd|08:00:2b:00:00:00|08:00:2b:01:02:ff|08:00:2b:00:00:00
+ff:ff:ff:ff:ff:fe|00:00:00:00:00:00|00:00:00:00:00:ff|00:00:00:00:00:00
+00:00:00:00:00:00|ff:ff:ff:00:00:00|ff:ff:ff:ff:ff:ff|ff:ff:ff:00:00:00
+|||
+(5 rows)
+m|?column?|m|macaddr8_set7bit|greatest|coalesce
+08:00:2b:01:02:03|08:00:2b:01:02:03|08:00:2b:ff:fe:01:02:03|0a:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03|08:00:2b:01:02:03
+08:00:2b:01:02:02|08:00:2b:01:02:02|08:00:2b:ff:fe:01:02:02|0a:00:2b:ff:fe:01:02:02|08:00:2b:01:02:02|08:00:2b:01:02:02
+00:00:00:00:00:01|00:00:00:00:00:01|00:00:00:ff:fe:00:00:01|02:00:00:ff:fe:00:00:01|08:00:2b:01:02:02|00:00:00:00:00:01
+ff:ff:ff:ff:ff:ff|ff:ff:ff:ff:ff:ff|ff:ff:ff:ff:fe:ff:ff:ff|ff:ff:ff:ff:fe:ff:ff:ff|ff:ff:ff:ff:ff:ff|ff:ff:ff:ff:ff:ff
+||||08:00:2b:01:02:02|08:00:2b:01:02:02
+(5 rows)
+ERROR:  function max(macaddr) does not exist
+LINE 1: SELECT max(m) FROM a;
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator does not exist: macaddr = integer
+LINE 1: SELECT n FROM a WHERE m = n;
+                                ^
+HINT:  No operator matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  operator is not unique: macaddr = macaddr8
+LINE 1: SELECT n FROM a WHERE m = m::macaddr8;
+                                ^
+HINT:  Could not choose a best candidate operator. You might need to add explicit type casts.
+m|count
+|1
+ff:ff:ff:ff:ff:ff|1
+08:00:2b:01:02:03|1
+08:00:2b:01:02:02|1
+00:00:00:00:00:01|1
+(5 rows)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof
+macaddr|macaddr|macaddr|macaddr8
+(1 row)
+==== case ae21cd0c01b9285f macaddr8
+macaddr8|macaddr8|macaddr8|macaddr8|macaddr8|macaddr8|macaddr8
+08:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03:04:05
+(1 row)
+ERROR:  invalid input syntax for type macaddr8: "08:00-2b:01:02:03:04:05"
+LINE 1: SELECT '08:00-2b:01:02:03:04:05'::macaddr8;
+               ^
+ERROR:  invalid input syntax for type macaddr8: "08:00:2b:01:02:03:04"
+LINE 1: SELECT '08:00:2b:01:02:03:04'::macaddr8;
+               ^
+ERROR:  invalid input syntax for type macaddr8: "123    08:00:2b:01:02:03"
+LINE 1: SELECT '123    08:00:2b:01:02:03'::macaddr8;
+               ^
+ERROR:  invalid input syntax for type macaddr8: "zz"
+LINE 1: SELECT 'zz'::macaddr8;
+               ^
+ERROR:  macaddr8 data out of range to convert to macaddr
+HINT:  Only addresses that have FF and FE as values in the 4th and 5th bytes from the left, for example xx:xx:xx:ff:fe:xx:xx:xx, are eligible to be converted from macaddr8 to macaddr.
+n|e|m
+1|08:00:2b:01:02:03:04:05|08:00:2b:01:02:03
+2|08:00:2b:ff:fe:01:02:03|
+3|08:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03
+(3 rows)
+n
+2
+3
+(2 rows)
+n
+1
+(1 row)
+?column?|?column?|?column?|trunc|macaddr8_set7bit
+f7:ff:d4:fe:fd:fc:fb:fa|08:00:2b:00:00:00:00:00|08:00:2b:01:02:03:04:ff|08:00:2b:00:00:00:00:00|0a:00:2b:01:02:03:04:05
+f7:ff:d4:00:01:fe:fd:fc|08:00:2b:00:00:00:00:00|08:00:2b:ff:fe:01:02:ff|08:00:2b:00:00:00:00:00|0a:00:2b:ff:fe:01:02:03
+f7:ff:d4:00:01:fe:fd:fc|08:00:2b:00:00:00:00:00|08:00:2b:ff:fe:01:02:ff|08:00:2b:00:00:00:00:00|0a:00:2b:ff:fe:01:02:03
+(3 rows)
+e
+08:00:2b:01:02:03
+(1 row)
+ERROR:  macaddr8 data out of range to convert to macaddr
+HINT:  Only addresses that have FF and FE as values in the 4th and 5th bytes from the left, for example xx:xx:xx:ff:fe:xx:xx:xx, are eligible to be converted from macaddr8 to macaddr.
+e|macaddr
+08:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03
+(1 row)
+a|b|c|d|e|f|g
+f7:ff:d4:00:01:fe:fd:fc|08:00:2b:ff:fe:01:02:03|08:00:2b:00:00:00:00:00|f|||08:00:2b:01:02:03
+f7:ff:d4:00:01:fe:fd:fc|08:00:2b:ff:fe:01:02:03|08:00:2b:00:00:00:00:00|f|08:00:2b:ff:fe:01:02:03|f7:ff:d4:fe:fd:fc|08:00:2b:01:02:03
+(2 rows)
+pg_get_viewdef
+ SELECT (~ e) AS a,
+    (e & '08:00:2b:ff:fe:01:02:03'::macaddr8) AS b,
+    trunc(e) AS c,
+    (e > '08:00:2b:ff:fe:01:02:03'::macaddr8) AS d,
+    (m)::macaddr8 AS e,
+    (~ m) AS f,
+    (e)::macaddr AS g
+   FROM a
+  WHERE (n > 1);
+(1 row)
+==== case 39893f354c0a5338 addresses in materialized views and through views
+a|m|n|nx|w
+10.0.0.9|ok|192.168.0.0/16|10.0.0.10|10.0.0.9/32
+10.0.0.10|happy|10.0.0.0/8|10.0.0.11|10.0.0.10/32
+(2 rows)
+a|m|n|nx|w
+10.0.0.9|ok|192.168.0.0/16|10.0.0.10|10.0.0.9/32
+10.0.0.10|happy|10.0.0.0/8|10.0.0.11|10.0.0.10/32
+(2 rows)
+max|min
+10.0.0.10|ok
+(1 row)
+attname|format_type
+a|inet
+n|cidr
+nx|inet
+w|cidr
+(4 rows)
+id|a|m|nx
+4|10.0.0.11|ok|10.0.0.12
+(1 row)
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (5, 11.0.0.11, ok, null).
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (5, 10.0.0.11, sad, null).
+id|a|m|nx|a
+1|10.0.0.11|happy|10.0.0.12|10.0.0.10
+4|10.0.0.12|happy|10.0.0.13|10.0.0.11
+(2 rows)
+ERROR:  invalid input syntax for type inet: "nope"
+LINE 1: UPDATE v SET a = 'nope';
+                         ^
+id|a|m|nx
+2|10.0.0.9|ok|10.0.0.10
+(1 row)
+id|a|m|nx
+4|10.0.0.12|happy|10.0.0.13
+1|10.0.0.11|happy|10.0.0.12
+(2 rows)
+a|m|n|nx|w
+10.0.0.12|happy||10.0.0.13|10.0.0.12/32
+10.0.0.11|happy|10.0.0.0/8|10.0.0.12|10.0.0.11/32
+(2 rows)
+id|a|m|n
+3|9.0.0.1|sad|
+4|10.0.0.12|happy|
+7|10.2.2.2|ok|
+1|10.9.9.9|happy|10.0.0.0/8
+(4 rows)

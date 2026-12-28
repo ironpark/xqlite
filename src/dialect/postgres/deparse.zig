@@ -28,6 +28,7 @@ const uuid_mod = @import("uuid.zig");
 const parser = @import("parser.zig");
 const integer = @import("integer.zig");
 const operators = @import("operators.zig");
+const net = @import("pgtext").net;
 
 const Allocator = std.mem.Allocator;
 const Oom = error{OutOfMemory};
@@ -63,6 +64,10 @@ pub const Scope = struct {
     /// generated column's): PostgreSQL's assignment cast to it, which it
     /// does not show but parenthesizes under in pretty mode.
     as_type: u32 = 0,
+    /// The names of the enum types (none known without).
+    types: Types = .{},
+
+    pub const Types = struct { s: ?*const pgc.Snapshot = null, path: []const u32 = &.{} };
 };
 
 /// The PostgreSQL text of SQLite expression text `z` over `scope` in both
@@ -103,7 +108,7 @@ fn fixTree(a: Allocator, n: *Node, scope: Scope) Error!*Node {
     var f: Fixer = .{ .a = a, .scope = scope };
     var t = try f.fix(n);
     if (scope.as_type != 0) {
-        const ty = typeName(scope.as_type);
+        const ty = try typeName(a, scope, scope.as_type);
         if (t.kind == .str and t.ty.len == 0) {
             t = try f.coerce(t, ty);
         } else if (t.ty.len > 0 and !eql(t.ty, ty)) {
@@ -137,14 +142,19 @@ fn orNone(comptime None: type, e: Error) Oom!None {
 /// them (indexprs) and as pg_get_indexdef() prints a column (in
 /// parentheses unless a function call). An index column has no
 /// assignment cast: scope.as_type is not read.
-pub const IndexTexts = struct { expr: Texts = .{}, column: Texts = .{} };
+pub const IndexTexts = struct {
+    expr: Texts = .{},
+    column: Texts = .{},
+    /// Its type (format_type()'s spelling), "" where not known.
+    type: []const u8 = "",
+};
 
 pub fn indexTexts(a: Allocator, z: []const u8, scope0: Scope) Oom!IndexTexts {
     var scope = scope0;
     scope.as_type = 0;
     const t = try readFixed(a, z, scope, null) orelse return .{};
     const e = try printBoth(a, t, scope);
-    var out: IndexTexts = .{ .expr = e, .column = e };
+    var out: IndexTexts = .{ .expr = e, .column = e, .type = t.ty };
     if (t.kind != .func) {
         if (e.plain) |x| out.column.plain = try std.fmt.allocPrint(a, "({s})", .{x});
         if (e.pretty) |x| out.column.pretty = try std.fmt.allocPrint(a, "({s})", .{x});
@@ -280,6 +290,8 @@ const Parser = struct {
     z: []const u8,
     toks: []Tok,
     i: usize = 0,
+    /// Where the string constants read are put, if anywhere (Constants).
+    strings: ?*Constants = null,
 
     fn init(a: Allocator, z: []const u8) Error!Parser {
         return .{ .a = a, .z = z, .toks = try tokenize(a, z) };
@@ -545,7 +557,9 @@ const Parser = struct {
             },
             .string => {
                 p.i += 1;
-                return p.node(.{ .kind = .str, .text = try stringValue(p.a, t.text) });
+                const x = try p.node(.{ .kind = .str, .text = try stringValue(p.a, t.text) });
+                if (p.strings) |s| try s.append(p.a, .{ .start = t.start, .end = t.end, .text = x.text, .node = x });
+                return x;
             },
             .blob => return error.Unsupported,
             .punct => {
@@ -716,6 +730,10 @@ const T = struct {
     const date = "date";
     const ts = "timestamp without time zone";
     const tstz = "timestamp with time zone";
+    const inet = "inet";
+    const cidr = "cidr";
+    const macaddr = "macaddr";
+    const macaddr8 = "macaddr8";
 };
 
 const Cat = enum { unknown, int, numeric, float, string, other };
@@ -740,8 +758,9 @@ fn isArray(ty: []const u8) bool {
 }
 
 /// The type a column of `oid` shows (format_type() without its typmod).
-fn typeName(oid: u32) []const u8 {
+pub fn typeName(a: Allocator, scope: Scope, oid: u32) Oom![]const u8 {
     if (pgc.builtinType(oid)) |t| return t.fmt;
+    if (scope.types.s) |s| if (s.enumOf(oid)) |f| return s.enumText(a, scope.types.path, f);
     return T.text;
 }
 
@@ -763,10 +782,37 @@ const Fixer = struct {
         return f.a.dupe(*Node, xs);
     }
 
-    fn colType(f: *Fixer, n: *const Node) []const u8 {
+    /// The type of the enum called `name` (enums.zig's calls name it).
+    fn enumName(f: *Fixer, name: []const u8) Oom![]const u8 {
+        const array = isArray(name);
+        if (f.scope.types.s) |s| if (@import("enumcat.zig").byDecl(s.enums, name)) |t| return s.enumText(f.a, f.scope.types.path, t);
+        const base = if (array) name[0 .. name.len - 2] else name;
+        return std.mem.concat(f.a, u8, &.{ try pgc.quoteIdent(f.a, base), if (array) "[]" else "" });
+    }
+
+    /// 'red'::color, '{red}'::color[] of xq_pg_enum_in(x, labels, type)
+    /// and xq_pg_enum_array() (enums.zig); null for another expression.
+    fn enumInput(f: *Fixer, e: *const Node) Error!?*Node {
+        if (e.kind != .func or e.args.len != 3 or e.args[2].kind != .str) return null;
+        const arr = ieql(e.text, "xq_pg_enum_array");
+        if (!arr and !ieql(e.text, "xq_pg_enum_in")) return null;
+        const ty = try std.mem.concat(f.a, u8, &.{ e.args[2].text, if (arr) "[]" else "" });
+        return try f.castTo(try f.fix(e.args[0]), try f.enumName(ty), true);
+    }
+
+    fn isEnum(f: *Fixer, ty: []const u8) bool {
+        const s = f.scope.types.s orelse return false;
+        for (s.enums) |*t| {
+            const z = s.enumText(f.a, f.scope.types.path, .{ .t = t, .array = false }) catch return false;
+            if (eql(z, ty)) return true;
+        }
+        return false;
+    }
+
+    fn colType(f: *Fixer, n: *const Node) Oom![]const u8 {
         for (f.scope.items) |it| {
             if (n.qual) |q| if (!ieql(q, it.name)) continue;
-            for (it.attrs) |at| if (ieql(at.name, n.text)) return typeName(at.type_oid);
+            for (it.attrs) |at| if (ieql(at.name, n.text)) return typeName(f.a, f.scope, at.type_oid);
         }
         return "";
     }
@@ -774,7 +820,7 @@ const Fixer = struct {
     fn fix(f: *Fixer, n: *Node) Error!*Node {
         switch (n.kind) {
             .col => {
-                n.ty = f.colType(n);
+                n.ty = try f.colType(n);
                 if (n.ty.len == 0) n.ty = T.text;
                 return n;
             },
@@ -835,6 +881,9 @@ const Fixer = struct {
             .distinct => {
                 n.args[0] = try f.fix(n.args[0]);
                 n.args[1] = try f.fix(n.args[1]);
+                for (n.args) |*x| if (eql(x.*.ty, T.cidr)) {
+                    x.* = try f.castTo(x.*, T.inet, false);
+                };
                 _ = try f.common(n.args, false);
                 n.ty = T.boolean;
                 if (n.flag) {
@@ -844,8 +893,18 @@ const Fixer = struct {
                 return n;
             },
             .func => {
+                if (try f.enumInput(n)) |x| return x;
                 for (n.args) |*x| x.* = try f.fix(x.*);
                 // greatest(), least() of an enum's values (enums.zig).
+                inline for (.{ "enum_first", "enum_last", "enum_range" }) |g| if (n.args.len > 2 and std.ascii.eqlIgnoreCase(n.text, "xq_pg_" ++ g)) {
+                    const own = n.args[0 .. n.args.len - 2];
+                    const ty = try f.enumName(n.args[n.args.len - 1].text);
+                    for (own) |*x| x.* = try f.coerce(x.*, ty);
+                    n.text = g;
+                    n.args = own;
+                    n.ty = if (comptime eql(g, "enum_range")) try std.mem.concat(f.a, u8, &.{ ty, "[]" }) else ty;
+                    return n;
+                };
                 inline for (.{ .{ "xq_pg_enum_greatest", "greatest" }, .{ "xq_pg_enum_least", "least" } }) |g| {
                     if (n.args.len > 1 and std.ascii.eqlIgnoreCase(n.text, g[0])) {
                         n.text = g[1];
@@ -857,9 +916,7 @@ const Fixer = struct {
             .cast => {
                 const e = n.args[0];
                 // 'red'::color, stored as the text of a label (enums.zig).
-                if (e.kind == .func and e.args.len == 3 and e.args[2].kind == .str and std.ascii.eqlIgnoreCase(e.text, "xq_pg_enum_in")) {
-                    return f.castTo(try f.fix(e.args[0]), try pgc.quoteIdent(f.a, e.args[2].text), true);
-                }
+                if (try f.enumInput(e)) |x| return x;
                 const x = try f.fix(e);
                 return f.castTo(x, n.text, true);
             },
@@ -867,6 +924,11 @@ const Fixer = struct {
                 for (n.args) |*x| x.* = try f.fix(x.*);
                 var results: std.ArrayList(*Node) = .empty;
                 const start: usize = if (n.base) 1 else 0;
+                // CASE m WHEN 'ok': as m = 'ok'.
+                if (n.base) if (isEnum(f, n.args[0].ty)) {
+                    var w: usize = 1;
+                    while (w + 1 < n.args.len) : (w += 2) n.args[w] = try f.coerce(n.args[w], n.args[0].ty);
+                };
                 var i = start;
                 while (i + 1 < n.args.len) : (i += 2) {
                     if (!n.base) n.args[i] = try f.boolArg(n.args[i]);
@@ -921,9 +983,22 @@ const Fixer = struct {
                 // Fewer than two constants: every item on its own, in order.
                 var each: []const *Node = n.args[1..];
                 if (consts.items.len > 2) {
-                    _ = try f.common(consts.items, true);
+                    // (A cidr's: an array of cidrs, compared as inets.)
+                    const of_cidr = eql(x.ty, T.cidr) or (x.kind == .cast and eql(x.ty, T.inet) and eql(x.args[0].ty, T.cidr));
+                    const cidr = of_cidr and for (consts.items[1..]) |item| {
+                        if (item.kind != .str) break false;
+                    } else true;
+                    if (cidr) for (consts.items[1..]) |item| {
+                        item.ty = "";
+                        try f.typeConst(item, T.cidr);
+                    };
+                    if (!cidr) _ = try f.common(consts.items, true);
                     const elems = try f.list(consts.items[1..]);
-                    const arr = try f.node(.{ .kind = .array, .args = elems, .ty = try std.fmt.allocPrint(f.a, "{s}[]", .{consts.items[0].ty}) });
+                    var arr = try f.node(.{ .kind = .array, .args = elems, .ty = try std.fmt.allocPrint(f.a, "{s}[]", .{if (cidr) T.cidr else consts.items[0].ty}) });
+                    if (cidr) {
+                        consts.items[0] = try f.castTo(consts.items[0], T.inet, false);
+                        arr = try f.castTo(arr, "inet[]", false);
+                    }
                     try terms.append(f.a, try f.node(.{ .kind = .any, .text = op, .flag = n.flag, .args = try f.list(&.{ consts.items[0], arr }), .ty = T.boolean }));
                     each = cols.items;
                 }
@@ -996,6 +1071,10 @@ const Fixer = struct {
             try f.typeConst(x, ty);
             return x;
         }
+        if (x.kind == .null_ and x.ty.len == 0) {
+            x.ty = ty;
+            return x;
+        }
         if (eql(x.ty, ty) and !explicit) return x;
         const xc = cat(x.ty);
         const tc = cat(ty);
@@ -1023,6 +1102,8 @@ const Fixer = struct {
                 ty = T.float8;
             } else if (a == .string and b == .string and !eql(ty, x.ty)) {
                 ty = T.text;
+            } else if (eql(ty, T.cidr) and eql(x.ty, T.inet)) {
+                ty = T.inet;
             }
         }
         if (ty.len == 0) ty = T.text;
@@ -1076,6 +1157,9 @@ const Fixer = struct {
             n.ty = l.ty;
             return n;
         }
+        // (A cidr is compared as an inet.)
+        if (eql(l.ty, T.cidr)) l = try f.castTo(l, T.inet, false);
+        if (eql(r.ty, T.cidr)) r = try f.castTo(r, T.inet, false);
         const lc = cat(l.ty);
         const rc = cat(r.ty);
         var ty: []const u8 = l.ty;
@@ -1145,6 +1229,7 @@ const Fixer = struct {
         }
         if (!std.ascii.startsWithIgnoreCase(name, "xq_")) return f.plainCall(n);
         const lname = try std.ascii.allocLowerString(f.a, name);
+        if (try f.networkCall(n, lname)) |x| return x;
         // A call told the type of an argument (overload.zig's kind_calls:
         // xq_pg_to_char(d, t, 7)): PostgreSQL's call.
         if (@import("overload.zig").kindEngine(lname)) |k| if (args.len == 3 and args[2].kind == .int) {
@@ -1357,10 +1442,56 @@ const Fixer = struct {
         }
         const e = row orelse return error.Unsupported;
         var xs: [2]*Node = undefined;
-        for (e.args, args, 0..) |t, x, i| xs[i] = if (t == .text_array) x else try f.asType(x, t.name());
+        for (e.args, args, 0..) |t, x, i| xs[i] = if (t == .text_array) x else if (t == .inet) try f.coerce(x, T.inet) else try f.asType(x, t.name());
         const ty = e.result.name();
         if (args.len == 1) return f.node(.{ .kind = .prefix, .text = e.op.text(), .args = try f.list(xs[0..1]), .ty = ty });
         return f.node(.{ .kind = .op, .text = e.op.text(), .args = try f.list(xs[0..2]), .ty = ty });
+    }
+
+    /// A call of netops.zig's of a network address: its cast or the
+    /// constant it reads, PostgreSQL's function. null for another call.
+    fn networkCall(f: *Fixer, n: *Node, lname: []const u8) Error!?*Node {
+        const args = n.args;
+        if (args.len == 0) return null;
+        const casts = [_]struct { []const u8, []const u8 }{
+            .{ "xq_pg_inet_in", T.inet },                .{ "xq_pg_inet", T.inet },         .{ "xq_pg_cidr_key", T.inet },
+            .{ "xq_pg_cidr_in", T.cidr },                .{ "xq_pg_cidr", T.cidr },         .{ "xq_pg_inet_to_cidr", T.cidr },
+            .{ "xq_pg_macaddr", T.macaddr },             .{ "xq_pg_macaddr8", T.macaddr8 }, .{ "xq_pg_inet_text", T.inet },
+            .{ "xq_pg_macaddr8_to_macaddr", T.macaddr },
+        };
+        for (casts) |c| if (args.len == 1 and eql(lname, c[0])) return try f.castTo(args[0], c[1], false);
+        const functions = [_]struct { []const u8, []const u8, []const u8 }{
+            .{ "xq_pg_cidr_abbrev", "abbrev", T.text },
+            .{ "xq_pg_cidr_set_masklen", "set_masklen", T.cidr },
+            .{ "xq_pg_macaddr_trunc", "trunc", T.macaddr },
+            .{ "xq_pg_macaddr8_trunc", "trunc", T.macaddr8 },
+        };
+        for (functions) |x| if (eql(lname, x[0])) {
+            n.text = x[1];
+            n.ty = x[2];
+            return n;
+        };
+        const greatest = eql(lname, "xq_pg_inet_greatest");
+        if (!greatest and !eql(lname, "xq_pg_inet_least")) return null;
+        n.text = if (greatest) "greatest" else "least";
+        return try f.plainCall(n);
+    }
+
+    /// The functions of an inet: their arguments one, their type.
+    fn networkFunction(f: *Fixer, n: *Node) Error!bool {
+        const functions = [_]struct { []const u8, []const u8 }{
+            .{ "abbrev", T.text },   .{ "broadcast", T.inet },           .{ "family", T.int4 },      .{ "host", T.text },
+            .{ "hostmask", T.inet }, .{ "inet_merge", T.cidr },          .{ "masklen", T.int4 },     .{ "netmask", T.inet },
+            .{ "network", T.cidr },  .{ "inet_same_family", T.boolean }, .{ "set_masklen", T.inet }, .{ "macaddr8_set7bit", T.macaddr8 },
+        };
+        for (functions) |x| if (eql(n.text, x[0])) {
+            for (n.args) |*a| if (eql(a.*.ty, T.cidr)) {
+                a.* = try f.castTo(a.*, T.inet, false);
+            };
+            n.ty = x[1];
+            return true;
+        };
+        return false;
     }
 
     /// The datetime operators of the engine (xq_pg_iv_interval_pl(a, b):
@@ -1477,6 +1608,7 @@ const Fixer = struct {
     fn plainCall(f: *Fixer, n: *Node) Error!*Node {
         const lname = try std.ascii.allocLowerString(f.a, n.text);
         n.text = lname;
+        if (try f.networkFunction(n)) return n;
         const text_funcs = [_][]const u8{ "upper", "lower", "btrim", "ltrim", "rtrim", "substr", "substring", "replace", "left", "right", "md5", "repeat", "reverse", "initcap", "lpad", "rpad", "translate", "split_part", "quote_ident", "quote_literal", "to_tsvector", "regexp_replace", "regexp_substr", "similar_to_escape" };
         const int_text_funcs = [_][]const u8{ "length", "char_length", "character_length", "octet_length", "bit_length", "strpos", "ascii" };
         const int_funcs = [_][]const u8{ "cardinality", "array_length", "array_ndims", "array_position", "array_upper", "array_lower" };
@@ -1591,6 +1723,11 @@ fn normalize(a: Allocator, z: []const u8, ty: []const u8) Oom![]const u8 {
         const t = uuid_mod.format(&b);
         return a.dupe(u8, &t);
     }
+    var buf: [net.max_len]u8 = undefined;
+    if (eql(ty, T.inet)) return a.dupe(u8, net.format(&buf, net.parse(z, .inet) orelse return z, .inet));
+    if (eql(ty, T.cidr)) return a.dupe(u8, net.format(&buf, net.parse(z, .cidr) orelse return z, .cidr));
+    if (eql(ty, T.macaddr)) return a.dupe(u8, net.formatMac(&buf, &(net.parseMac(z, 6) catch return z)));
+    if (eql(ty, T.macaddr8)) return a.dupe(u8, net.formatMac(&buf, &(net.parseMac(z, 8) catch return z)));
     return z;
 }
 
@@ -1969,8 +2106,9 @@ pub fn viewDef(
     ctx: anytype,
     comptime resolve: fn (@TypeOf(ctx), []const u8) Oom!?Resolved,
     pretty: bool,
+    types: Scope.Types,
 ) Oom!?[]const u8 {
-    return viewDefErr(a, sql, names, ctx, resolve, pretty, null) catch |e| orNone(?[]const u8, e);
+    return viewDefErr(a, sql, names, ctx, resolve, pretty, null, types, null) catch |e| orNone(?[]const u8, e);
 }
 
 /// The column of a table each result column of a view is, where it is
@@ -1983,7 +2121,76 @@ pub fn viewSources(
     comptime resolve: fn (@TypeOf(ctx), []const u8) Oom!?Resolved,
 ) Oom!?[]const ?pgc.Attr {
     var out: std.ArrayList(?pgc.Attr) = .empty;
-    _ = viewDefErr(a, sql, &.{}, ctx, resolve, false, &out) catch |e| return orNone(?[]const ?pgc.Attr, e);
+    _ = viewDefErr(a, sql, &.{}, ctx, resolve, false, &out, .{}, null) catch |e| return orNone(?[]const ?pgc.Attr, e);
+    return out.items;
+}
+
+/// The string constants of a text, each with its type once fixed (its
+/// Node's): where ALTER TYPE ... RENAME VALUE finds an enum's labels
+/// (enums.zig).
+pub const Constant = struct {
+    start: usize,
+    end: usize,
+    text: []const u8,
+    node: *const Node,
+
+    /// format_type()'s spelling of its type, "" if not known.
+    pub fn typeOf(c: Constant) []const u8 {
+        return c.node.ty;
+    }
+};
+
+const Constants = std.ArrayList(Constant);
+
+/// Those of the expression of `z` at `from` (what follows it is not
+/// read), null where it is beyond this module.
+pub fn exprConstants(a: Allocator, z: []const u8, from: usize, scope: Scope) Oom!?[]const Constant {
+    var out: Constants = .empty;
+    exprConstantsErr(a, z, from, scope, &out) catch |e| return orNone(?[]const Constant, e);
+    return out.items;
+}
+
+fn exprConstantsErr(a: Allocator, z: []const u8, from: usize, scope: Scope, out: *Constants) Error!void {
+    var p = try Parser.init(a, z);
+    p.strings = out;
+    while (!p.atEnd() and p.peek().start < from) p.i += 1;
+    _ = try fixTree(a, try p.expr(), scope);
+}
+
+/// Those of CREATE INDEX text `z`.
+pub fn indexConstants(a: Allocator, z: []const u8, scope: Scope) Oom!?[]const Constant {
+    var out: Constants = .empty;
+    indexConstantsErr(a, z, scope, &out) catch |e| return orNone(?[]const Constant, e);
+    return out.items;
+}
+
+fn indexConstantsErr(a: Allocator, z: []const u8, scope: Scope, out: *Constants) Error!void {
+    var p = try Parser.init(a, z);
+    p.strings = out;
+    while (!p.atEnd() and !Parser.isWord(p.peek(), "ON")) p.i += 1;
+    try p.expectWord("ON");
+    _ = try p.ident();
+    try p.expect("(");
+    while (true) {
+        _ = try fixTree(a, try p.expr(), scope);
+        if (!p.word("DESC")) _ = p.word("ASC");
+        if (!p.punct(",")) break;
+    }
+    try p.expect(")");
+    if (p.word("WHERE")) _ = try fixTree(a, try p.expr(), scope);
+    if (!p.atEnd()) return error.Unsupported;
+}
+
+/// Those of CREATE VIEW text `sql` (viewDef()'s).
+pub fn viewConstants(
+    a: Allocator,
+    sql: []const u8,
+    ctx: anytype,
+    comptime resolve: fn (@TypeOf(ctx), []const u8) Oom!?Resolved,
+    types: Scope.Types,
+) Oom!?[]const Constant {
+    var out: Constants = .empty;
+    _ = viewDefErr(a, sql, &.{}, ctx, resolve, false, null, types, &out) catch |e| return orNone(?[]const Constant, e);
     return out.items;
 }
 
@@ -2057,8 +2264,11 @@ fn viewDefErr(
     comptime resolve: fn (@TypeOf(ctx), []const u8) Oom!?Resolved,
     pretty: bool,
     sources: ?*std.ArrayList(?pgc.Attr),
+    types: Scope.Types,
+    strings: ?*Constants,
 ) Error!?[]const u8 {
     var p = try Parser.init(a, sql);
+    p.strings = strings;
     // CREATE [TEMP] VIEW name [(cols)] AS
     while (!p.atEnd() and !Parser.isWord(p.peek(), "AS")) {
         if (Parser.isPunct(p.peek(), "(")) {
@@ -2161,7 +2371,7 @@ fn viewDefErr(
             break;
         }
     }
-    const scope: Scope = .{ .items = items.items, .qualify = items.items.len > 1 };
+    const scope: Scope = .{ .items = items.items, .qualify = items.items.len > 1, .types = types };
     var where: ?*Node = null;
     if (p.word("WHERE")) where = try p.expr();
     var group: std.ArrayList(GroupItem) = .empty;

@@ -1,0 +1,1130 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-ddlerr-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 3c91f72e3541be74 create table errors
+ERROR:  column "a" specified more than once
+ERROR:  multiple primary keys for table "t" are not allowed
+LINE 1: CREATE TABLE t (a int PRIMARY KEY, b int PRIMARY KEY);
+                                                 ^
+ERROR:  column "b" named in key does not exist
+LINE 1: CREATE TABLE t (a int, PRIMARY KEY (b));
+                               ^
+ERROR:  column "b" named in key does not exist
+LINE 1: CREATE TABLE t (a int, UNIQUE (b));
+                               ^
+ERROR:  column "a" appears twice in unique constraint
+LINE 1: CREATE TABLE t (a int, UNIQUE (a, a));
+                               ^
+ERROR:  column "a" appears twice in primary key constraint
+LINE 1: CREATE TABLE t (a int, PRIMARY KEY (a, a));
+                               ^
+ERROR:  column "b" does not exist
+LINE 1: CREATE TABLE t (a int, CHECK (b > 0));
+                                      ^
+ERROR:  type "nosuchtype" does not exist
+LINE 1: CREATE TABLE t (a nosuchtype);
+                          ^
+ERROR:  cannot use column reference in DEFAULT expression
+LINE 1: CREATE TABLE t (a int DEFAULT b);
+                                      ^
+ERROR:  invalid input syntax for type integer: "x"
+LINE 1: CREATE TABLE t (a int DEFAULT 'x');
+                                      ^
+ERROR:  conflicting NULL/NOT NULL declarations for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int NOT NULL NULL);
+                                       ^
+ERROR:  multiple default values specified for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int DEFAULT 1 DEFAULT 2);
+                                        ^
+ERROR:  argument of CHECK must be type boolean, not type integer
+LINE 1: CREATE TABLE t (a int CHECK (a));
+                                     ^
+ERROR:  aggregate functions are not allowed in check constraints
+LINE 1: CREATE TABLE t (a int CHECK (count(a) > 1));
+                                     ^
+ERROR:  cannot use subquery in check constraint
+LINE 1: CREATE TABLE t (a int CHECK (a > (SELECT 1)));
+                                         ^
+ERROR:  relation "t" already exists
+ERROR:  relation "t" already exists
+ERROR:  relation "t" already exists
+ERROR:  relation "t" already exists
+==== case 71a1b2d9455691f6 foreign key errors in create table
+ERROR:  relation "nope" does not exist
+ERROR:  column "nope" referenced in foreign key constraint does not exist
+ERROR:  there is no unique constraint matching given keys for referenced table "p"
+ERROR:  foreign key constraint "c_a_fkey" cannot be implemented
+DETAIL:  Key columns "a" of the referencing table and "a" of the referenced table are of incompatible types: text and integer.
+ERROR:  number of referencing and referenced columns for foreign key disagree
+ERROR:  column "z" referenced in foreign key constraint does not exist
+ERROR:  there is no unique constraint matching given keys for referenced table "p"
+ERROR:  there is no primary key for referenced table "q"
+ERROR:  referenced relation "v" is not a table
+ERROR:  foreign key constraint "c_b_fkey" cannot be implemented
+DETAIL:  Key columns "b" of the referencing table and "a" of the referenced table are of incompatible types: numeric and integer.
+ERROR:  foreign key constraint "d_a_fkey" cannot be implemented
+DETAIL:  Key columns "a" of the referencing table and "a" of the referenced table are of incompatible types: date and integer.
+ERROR:  there is no unique constraint matching given keys for referenced table "p"
+==== case 36ff1cf34b89540c add foreign key errors
+ERROR:  relation "nope" does not exist
+ERROR:  column "nope" referenced in foreign key constraint does not exist
+ERROR:  there is no unique constraint matching given keys for referenced table "p"
+ERROR:  foreign key constraint "c_t_fkey" cannot be implemented
+DETAIL:  Key columns "t" of the referencing table and "a" of the referenced table are of incompatible types: text and integer.
+ERROR:  number of referencing and referenced columns for foreign key disagree
+ERROR:  column "nope" referenced in foreign key constraint does not exist
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(1) is not present in table "p".
+ERROR:  constraint "k" for relation "c" already exists
+ERROR:  relation "nope" does not exist
+ERROR:  insert or update on table "c" violates foreign key constraint "c_g_fkey"
+DETAIL:  Key (g)=(9) is not present in table "p".
+conname
+c_e_fkey
+k
+(2 rows)
+ERROR:  update or delete on table "p" violates foreign key constraint "k" on table "c"
+DETAIL:  Key (a)=(1) is still referenced from table "c".
+==== case b133149ad912b962 add column errors
+ERROR:  column "a" of relation "t" already exists
+ERROR:  column "c" of relation "t" contains null values
+ERROR:  could not create unique index "t_d_key"
+DETAIL:  Key (d)=(1) is duplicated.
+ERROR:  column "d" of relation "t" contains null values
+ERROR:  check constraint "t_f_check" of relation "t" is violated by some row
+ERROR:  type "nosuch" does not exist
+LINE 1: ALTER TABLE t ADD COLUMN h nosuch;
+                                   ^
+ERROR:  relation "nope" does not exist
+conname
+t_c_key
+t_check
+t_e_check
+(3 rows)
+a|b|c|e|g
+1|2|||
+1|3|||
+(2 rows)
+==== case fd541ba5ee3fbd0e not null
+conname
+cnn
+t_a_not_null
+t_d_not_null
+t_pkey
+(4 rows)
+ERROR:  null value in column "a" of relation "t" violates not-null constraint
+DETAIL:  Failing row contains (null, 1, 1, 1).
+ERROR:  null value in column "c" of relation "t" violates not-null constraint
+DETAIL:  Failing row contains (1, 1, null, 1).
+ERROR:  column "a" of relation "t" contains null values
+ERROR:  column "d" is in a primary key
+ERROR:  column "d" is in a primary key
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  cannot create not-null constraint "bnn" on column "b" of table "t"
+DETAIL:  A not-null constraint named "t_b_not_null" already exists for this column.
+conname
+t_b_not_null
+t_d_not_null
+t_pkey
+(3 rows)
+==== case 3ea5753b10118a15 defaults
+ERROR:  invalid input syntax for type integer: "x"
+ERROR:  cannot use column reference in DEFAULT expression
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  column "g" of relation "t" is a generated column
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION instead.
+ERROR:  column "g" of relation "t" is a generated column
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... DROP EXPRESSION instead.
+ERROR:  column "i" of relation "t" is an identity column
+ERROR:  column "i" of relation "t" is an identity column
+HINT:  Use ALTER TABLE ... ALTER COLUMN ... DROP IDENTITY instead.
+ERROR:  cannot use subquery in DEFAULT expression
+ERROR:  aggregate functions are not allowed in DEFAULT expressions
+ERROR:  cannot insert a non-DEFAULT value into column "g"
+DETAIL:  Column "g" is a generated column.
+ERROR:  cannot insert a non-DEFAULT value into column "i"
+DETAIL:  Column "i" is an identity column defined as GENERATED ALWAYS.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+ERROR:  column "g" can only be updated to DEFAULT
+DETAIL:  Column "g" is a generated column.
+==== case cc501cabc798bc53 rename
+ERROR:  relation "u" already exists
+ERROR:  relation "v" already exists
+ERROR:  relation "i" already exists
+ERROR:  column "b" of relation "t" already exists
+ERROR:  column "nope" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  relation "nope" does not exist
+==== case abf8f81d4b7b3cd3 drop constraint and column
+ERROR:  constraint "nope" of relation "t" does not exist
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  constraint "ck" for relation "t" already exists
+ERROR:  constraint "ck" for relation "t" already exists
+ERROR:  relation "t" already exists
+ERROR:  column "nope" does not exist
+ERROR:  argument of CHECK must be type boolean, not type integer
+ERROR:  column "nope" named in key does not exist
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  aggregate functions are not allowed in check constraints
+ERROR:  multiple primary keys for table "t" are not allowed
+==== case 7479b2fd8f5edfd8 indexes
+ERROR:  relation "nope" does not exist
+ERROR:  column "nope" does not exist
+ERROR:  relation "i" already exists
+ERROR:  functions in index expression must be marked IMMUTABLE
+ERROR:  functions in index expression must be marked IMMUTABLE
+ERROR:  aggregate functions are not allowed in index expressions
+LINE 1: CREATE INDEX j ON t (count(a));
+                             ^
+ERROR:  column "nope" does not exist
+LINE 1: CREATE INDEX j ON t (a) WHERE nope > 1;
+                                      ^
+ERROR:  cannot create index on relation "v"
+DETAIL:  This operation is not supported for views.
+indexname
+i
+t_a_b_idx
+t_a_idx
+t_a_idx1
+t_b_idx
+t_coalesce_idx
+t_expr_expr1_idx
+t_expr_idx
+t_lower_a_idx
+t_lower_idx
+t_upper_upper1_idx
+(11 rows)
+ERROR:  index "i" does not exist
+==== case 028cc11959d93b53 views
+ERROR:  column "nope" does not exist
+LINE 1: CREATE VIEW v AS SELECT nope FROM t;
+                                ^
+ERROR:  relation "nope" does not exist
+LINE 1: CREATE VIEW v AS SELECT a FROM nope;
+                                       ^
+ERROR:  column "a" specified more than once
+ERROR:  CREATE VIEW specifies more column names than columns
+ERROR:  relation "v2" already exists
+ERROR:  cannot drop columns from view
+ERROR:  cannot drop columns from view
+ERROR:  cannot drop columns from view
+ERROR:  cannot change name of view column "x" to "a"
+HINT:  Use ALTER VIEW ... RENAME COLUMN ... to change name of view column instead.
+ERROR:  "t" is not a view
+ERROR:  cannot drop table t because other objects depend on it
+DETAIL:  view v depends on table t
+view v2 depends on table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+==== case b9dcbc2527f683b5 sequences
+ERROR:  relation "s" already exists
+ERROR:  INCREMENT must not be zero
+ERROR:  MINVALUE (10) must be less than MAXVALUE (5)
+ERROR:  START value (5) cannot be greater than MAXVALUE (3)
+ERROR:  nextval: reached maximum value of sequence "s2" (2)
+ERROR:  currval of sequence "s" is not yet defined in this session
+ERROR:  relation "nope" does not exist
+LINE 1: SELECT nextval('nope');
+                       ^
+ERROR:  setval: value 99 is out of bounds for sequence "s2" (1..2)
+ERROR:  relation "nope" does not exist
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  relation "s" does not exist
+LINE 1: SELECT nextval('s');
+                       ^
+==== case 8af17ac154183b25 schemas
+ERROR:  schema "a" already exists
+ERROR:  unacceptable schema name "pg_x"
+DETAIL:  The prefix "pg_" is reserved for system schemas.
+ERROR:  schema "nosuch" does not exist
+LINE 1: CREATE TABLE nosuch.t (a int);
+                     ^
+ERROR:  relation "t" already exists
+ERROR:  new row for relation "t" violates check constraint "t_a_check"
+DETAIL:  Failing row contains (0, 1).
+ERROR:  duplicate key value violates unique constraint "t_b_key"
+DETAIL:  Key (b)=(1) already exists.
+conname
+t_a_check
+t_b_key
+(2 rows)
+conname
+t_a_check
+t_b_key
+(2 rows)
+ERROR:  table "nope" does not exist
+ERROR:  index "nope" does not exist
+ERROR:  schema "nope" does not exist
+ERROR:  cannot drop schema a because other objects depend on it
+DETAIL:  table a.t depends on schema a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+==== case d1b5f944037d38d5 column declarations that conflict
+ERROR:  conflicting NULL/NOT NULL declarations for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int NULL PRIMARY KEY);
+                                   ^
+ERROR:  conflicting NULL/NOT NULL declarations for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int PRIMARY KEY NULL);
+                                          ^
+ERROR:  conflicting NULL/NOT NULL declarations for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int NULL GENERATED ALWAYS AS IDENTITY);
+                                   ^
+ERROR:  conflicting NULL/NOT NULL declarations for column "a" of table "t"
+LINE 1: CREATE TABLE t (a serial NULL);
+                                 ^
+ERROR:  both default and identity specified for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int DEFAULT 1 GENERATED ALWAYS AS IDENTITY...
+                                        ^
+ERROR:  multiple default values specified for column "a" of table "t"
+ERROR:  both default and generation expression specified for column "a" of table "t"
+LINE 1: CREATE TABLE t (a int DEFAULT 1 GENERATED ALWAYS AS (1) STOR...
+                                        ^
+ERROR:  both identity and generation expression specified for column "a" of table "t"
+LINE 1: ...ABLE t (b int, a int GENERATED ALWAYS AS IDENTITY GENERATED ...
+                                                             ^
+ERROR:  multiple identity specifications for column "a" of table "t"
+LINE 1: ...ABLE t (b int, a int GENERATED ALWAYS AS IDENTITY GENERATED ...
+                                                             ^
+ERROR:  multiple generation clauses specified for column "a" of table "t"
+LINE 1: ...LE t (b int, a int GENERATED ALWAYS AS (b) STORED GENERATED ...
+                                                             ^
+==== case dd9164af4f6db0cc generated columns
+ERROR:  cannot use generated column "a" in column generation expression
+LINE 1: ... ALWAYS AS (b) STORED, c int GENERATED ALWAYS AS (a) STORED)...
+                                                             ^
+DETAIL:  A generated column cannot reference another generated column.
+ERROR:  cannot use generated column "a" in column generation expression
+LINE 1: CREATE TABLE t (b int, a int GENERATED ALWAYS AS (a) STORED)...
+                                                          ^
+DETAIL:  A generated column cannot reference another generated column.
+ERROR:  column "nope" does not exist
+LINE 1: CREATE TABLE t (b int, a int GENERATED ALWAYS AS (nope) STOR...
+                                                          ^
+ERROR:  generation expression is not immutable
+ERROR:  aggregate functions are not allowed in column generation expressions
+LINE 1: CREATE TABLE t (b int, a int GENERATED ALWAYS AS (sum(b)) ST...
+                                                          ^
+ERROR:  cannot use subquery in column generation expression
+LINE 1: CREATE TABLE t (b int, a int GENERATED ALWAYS AS ((SELECT 1)...
+                                                          ^
+ERROR:  column "a" is of type integer but default expression is of type boolean
+HINT:  You will need to rewrite or cast the expression.
+b|a
+1|2
+(1 row)
+==== case 795fd7ccc4878464 defaults of another type
+ERROR:  column "b" is of type integer but default expression is of type boolean
+HINT:  You will need to rewrite or cast the expression.
+ERROR:  column "b" is of type boolean but default expression is of type integer
+HINT:  You will need to rewrite or cast the expression.
+ERROR:  column "b" is of type date but default expression is of type integer
+HINT:  You will need to rewrite or cast the expression.
+ERROR:  cannot use column reference in DEFAULT expression
+LINE 1: CREATE TABLE u (a int UNIQUE, b int UNIQUE DEFAULT a);
+                                                           ^
+ERROR:  cannot use subquery in DEFAULT expression
+LINE 1: CREATE TABLE u (a int DEFAULT (SELECT 1));
+                                      ^
+ERROR:  aggregate functions are not allowed in DEFAULT expressions
+LINE 1: CREATE TABLE u (a int DEFAULT sum(1));
+                                      ^
+ERROR:  window functions are not allowed in DEFAULT expressions
+LINE 1: CREATE TABLE u (a int DEFAULT row_number() OVER ());
+                                      ^
+==== case fcd2bc025eea0c82 checks
+ERROR:  window functions are not allowed in check constraints
+LINE 1: CREATE TABLE t (b int CHECK (row_number() OVER () > 1));
+                                     ^
+ERROR:  column t.nope does not exist
+LINE 1: CREATE TABLE t (b int CHECK (b > 1), CHECK (t.nope > 1));
+                                                    ^
+ERROR:  missing FROM-clause entry for table "x"
+LINE 1: CREATE TABLE t (b int, CHECK (x.b > 1));
+                                      ^
+ERROR:  check constraint "x" already exists
+ERROR:  constraint "x" for relation "u" already exists
+ERROR:  column "nope" named in key does not exist
+LINE 1: CREATE TABLE u (a int, b text, UNIQUE (a), PRIMARY KEY (nope...
+                                                   ^
+ERROR:  new row for relation "t" violates check constraint "t_b_check1"
+DETAIL:  Failing row contains (3).
+==== case 600268b44710831d a foreign key to its own table
+ERROR:  there is no unique constraint matching given keys for referenced table "t1"
+ERROR:  there is no primary key for referenced table "t3"
+ERROR:  foreign key constraint "t4_b_fkey" cannot be implemented
+DETAIL:  Key columns "b" of the referencing table and "a" of the referenced table are of incompatible types: text and integer.
+ERROR:  there is no unique constraint matching given keys for referenced table "t5"
+ERROR:  foreign key referenced-columns list must not contain duplicates
+==== case c65106dc840e3498 index predicates and expressions
+ERROR:  argument of WHERE must be type boolean, not type integer
+LINE 1: CREATE INDEX ON t (a) WHERE a;
+                                    ^
+ERROR:  aggregate functions are not allowed in index predicates
+LINE 1: CREATE INDEX ON t (a) WHERE sum(a) > 1;
+                                    ^
+ERROR:  cannot use subquery in index predicate
+LINE 1: CREATE INDEX ON t (a) WHERE a = (SELECT 1);
+                                        ^
+ERROR:  cannot use subquery in index predicate
+LINE 1: CREATE INDEX ON t (a) WHERE a IN (SELECT 1);
+                                      ^
+ERROR:  aggregate functions are not allowed in index expressions
+LINE 1: CREATE INDEX ON t ((sum(a)));
+                            ^
+ERROR:  window functions are not allowed in index expressions
+LINE 1: CREATE INDEX ON t ((row_number() OVER ()));
+                            ^
+ERROR:  functions in index predicate must be marked IMMUTABLE
+ERROR:  column "nope" does not exist
+ERROR:  column "nope" does not exist
+LINE 1: CREATE INDEX ON t (a) WHERE nope IS NULL;
+                                    ^
+ERROR:  column "nope" does not exist
+LINE 1: CREATE INDEX ON t ((nope + 1));
+                            ^
+ERROR:  cannot create index on relation "s"
+DETAIL:  This operation is not supported for sequences.
+ERROR:  cannot open relation "i"
+DETAIL:  This operation is not supported for indexes.
+indexname
+i
+t_lower_idx
+(2 rows)
+==== case 73040eb395289774 alter of another kind of relation
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action DROP COLUMN cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ALTER COLUMN ... SET NOT NULL cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ALTER COLUMN ... DROP NOT NULL cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action DROP CONSTRAINT cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "i"
+DETAIL:  This operation is not supported for indexes.
+ERROR:  ALTER action ALTER COLUMN ... SET DEFAULT cannot be performed on relation "i"
+DETAIL:  This operation is not supported for indexes.
+ERROR:  ALTER action ALTER COLUMN ... SET DEFAULT cannot be performed on relation "i"
+DETAIL:  This operation is not supported for indexes.
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "s"
+DETAIL:  This operation is not supported for sequences.
+ERROR:  ALTER action DROP COLUMN cannot be performed on relation "s"
+DETAIL:  This operation is not supported for sequences.
+==== case 185f3d7708f9836f the types of a foreign key when a column changes
+ERROR:  foreign key constraint "c_a_fkey" cannot be implemented
+DETAIL:  Key columns "a" of the referencing table and "a" of the referenced table are of incompatible types: text and integer.
+ERROR:  foreign key constraint "c_a_fkey" cannot be implemented
+DETAIL:  Key columns "a" of the referencing table and "a" of the referenced table are of incompatible types: integer and text.
+ERROR:  foreign key constraint "c_b_fkey" cannot be implemented
+DETAIL:  Key columns "b" of the referencing table and "b" of the referenced table are of incompatible types: text and integer.
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(2) is not present in table "p".
+==== case 6d173b3677140ba0 alter type
+ERROR:  column "a" cannot be cast automatically to type integer
+HINT:  You might need to specify "USING a::integer".
+ERROR:  invalid input syntax for type integer: "x"
+ERROR:  column "nope" does not exist
+LINE 1: ALTER TABLE t ALTER a TYPE text USING nope;
+                                              ^
+ERROR:  column "b" cannot be cast automatically to type date
+HINT:  You might need to specify "USING b::date".
+ERROR:  column "c" cannot be cast automatically to type boolean
+HINT:  You might need to specify "USING c::boolean".
+ERROR:  aggregate functions are not allowed in transform expressions
+LINE 1: ALTER TABLE t ALTER c TYPE text USING sum(c);
+                                              ^
+ERROR:  cannot use subquery in transform expression
+LINE 1: ALTER TABLE t ALTER c TYPE text USING (SELECT 1);
+                                              ^
+ERROR:  type "nosuch" does not exist
+LINE 1: ALTER TABLE t ALTER c TYPE nosuch;
+                                   ^
+ERROR:  column "nope" of relation "t" does not exist
+a|b|c
+1|1|2
+1|2|5
+(2 rows)
+==== case 65330429d207e860 dropping with IF EXISTS and wrong names
+ERROR:  table "nope" does not exist
+ERROR:  cannot drop table t because other objects depend on it
+DETAIL:  view v depends on table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "t" is not a view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "v" is not an index
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "i" is not a sequence
+HINT:  Use DROP INDEX to remove an index.
+ERROR:  view "v" does not exist
+ERROR:  schema "a" does not exist
+==== case c630ff804e727cbd not null constraints
+ERROR:  cannot create not-null constraint "x" on column "b" of table "t"
+DETAIL:  A not-null constraint named "t_b_not_null" already exists for this column.
+ERROR:  column "nope" of relation "t" does not exist
+conname
+ann
+t_b_not_null
+(2 rows)
+ERROR:  null value in column "a" of relation "t" violates not-null constraint
+DETAIL:  Failing row contains (null, 1).
+ERROR:  column "a" of relation "t" contains null values
+ERROR:  relation "u" already exists
+conname
+z
+(1 row)
+==== case cace3be9b99c2f6f alter type used by a view
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view v depends on column "a"
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view v2 depends on column "b"
+ERROR:  cannot alter type of a column used by a generated column
+DETAIL:  Column "c" is used by generated column "g".
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view v depends on column "a"
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view v3 depends on column "a"
+ERROR:  column "nope" of relation "t" does not exist
+ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on relation "v4"
+DETAIL:  This operation is not supported for views.
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view s.w depends on column "a"
+==== case b64053168c5660ef alter type of keys and checks
+ERROR:  foreign key constraint "q_b_fkey" cannot be implemented
+DETAIL:  Key columns "b" of the referencing table and "b" of the referenced table are of incompatible types: integer and text.
+ERROR:  foreign key constraint "q_b_fkey" cannot be implemented
+DETAIL:  Key columns "b" of the referencing table and "b" of the referenced table are of incompatible types: text and bigint.
+a|b|c
+1|2|3
+(1 row)
+==== case 28c667b79487f21d wrong kind of object
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "i" is not a table
+HINT:  Use DROP INDEX to remove an index.
+ERROR:  "s" is not a table
+HINT:  Use DROP SEQUENCE to remove a sequence.
+ERROR:  "t" is not a view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "i" is not a view
+HINT:  Use DROP INDEX to remove an index.
+ERROR:  "s" is not a view
+HINT:  Use DROP SEQUENCE to remove a sequence.
+ERROR:  "t" is not an index
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "v" is not an index
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "s" is not an index
+HINT:  Use DROP SEQUENCE to remove a sequence.
+ERROR:  "t" is not a sequence
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "v" is not a sequence
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "i" is not a sequence
+HINT:  Use DROP INDEX to remove an index.
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "t" is not a view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "t" is not an index
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "t" is not a sequence
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  table "nope" does not exist
+ERROR:  view "nope" does not exist
+ERROR:  index "nope" does not exist
+ERROR:  sequence "nope" does not exist
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  schema "nosuch" does not exist
+ERROR:  type "nope" does not exist
+ERROR:  schema "nope" does not exist
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  table "nope" does not exist
+ERROR:  index "nope" does not exist
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "i"
+DETAIL:  This operation is not supported for indexes.
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "s"
+DETAIL:  This operation is not supported for sequences.
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  cannot open relation "t"
+DETAIL:  This operation is not supported for tables.
+==== case 80540e6c82623810 could not create unique index
+ERROR:  could not create unique index "i"
+DETAIL:  Key (a)=(1) is duplicated.
+ERROR:  could not create unique index "t_b_idx"
+DETAIL:  Key (b)=(x) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key (lower(b), a)=(x, 1) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key (lower(b))=(x) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key (a, c)=(1, 1.50) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key (d)=(2020-01-01) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key ((a + 1))=(2) is duplicated.
+ERROR:  could not create unique index "i"
+DETAIL:  Key ((a > 1), a)=(f, 1) is duplicated.
+ERROR:  could not create unique index "t_a_key"
+DETAIL:  Key (a)=(1) is duplicated.
+ERROR:  could not create unique index "t_a_d_key"
+DETAIL:  Key (a, d)=(1, 2020-01-01) is duplicated.
+ERROR:  could not create unique index "t_pkey"
+DETAIL:  Key (a)=(1) is duplicated.
+ERROR:  could not create unique index "zz"
+DETAIL:  Key (a, c)=(1, 1.50) is duplicated.
+ERROR:  could not create unique index "zz"
+DETAIL:  Key (a, c)=(1, 1.50) is duplicated.
+ERROR:  could not create unique index "t_pkey"
+DETAIL:  Key (b)=(x) is duplicated.
+ERROR:  relation "i" already exists
+ERROR:  could not create unique index "t_c_key"
+DETAIL:  Key (c)=(1.50) is duplicated.
+==== case 1dc9d1a2c6dc1adf unique index on an expression
+ERROR:  duplicate key value violates unique constraint "i"
+DETAIL:  Key (lower(a))=(x) already exists.
+ERROR:  duplicate key value violates unique constraint "i"
+DETAIL:  Key (lower(a))=(x) already exists.
+ERROR:  duplicate key value violates unique constraint "i"
+DETAIL:  Key ((m > 'ok'::mood))=(f) already exists.
+ERROR:  could not create unique index "i"
+DETAIL:  Key ((d + 1))=(2020-02-02) is duplicated.
+ERROR:  index "i" does not exist
+ERROR:  could not create unique index "i"
+DETAIL:  Key ((f * 2::double precision))=(3) is duplicated.
+ERROR:  index "i" does not exist
+ERROR:  could not create unique index "i"
+DETAIL:  Key (((a || '-'::text) || n::text))=(X-1) is duplicated.
+ERROR:  index "i" does not exist
+ERROR:  could not create unique index "i"
+DETAIL:  Key (COALESCE(a, 'z'::text), length(a))=(X, 1) is duplicated.
+ERROR:  index "i" does not exist
+ERROR:  could not create unique index "i"
+DETAIL:  Key ((n = 1))=(t) is duplicated.
+ERROR:  duplicate key value violates unique constraint "j"
+DETAIL:  Key ("A a", upper("A a"), "B")=(q, Q, 1) already exists.
+==== case eda0957f83673e6b names of checks
+conname|pg_get_constraintdef
+p_check|CHECK ((a > m))
+p_check1|CHECK (((a < 1000) AND (m <> 5)))
+p_check2|CHECK ((1 > 0))
+p_m_check|CHECK ((m > 0))
+p_m_check1|CHECK ((m < 100))
+(5 rows)
+ERROR:  new row for relation "p" violates check constraint "p_m_check"
+DETAIL:  Failing row contains (1, -1).
+ERROR:  new row for relation "p" violates check constraint "p_check"
+DETAIL:  Failing row contains (1, 2).
+ERROR:  new row for relation "p" violates check constraint "p_m_check1"
+DETAIL:  Failing row contains (500, 200).
+ERROR:  new row for relation "p" violates check constraint "p_check1"
+DETAIL:  Failing row contains (2000, 1).
+conname|pg_get_constraintdef
+p_check|CHECK ((a > m))
+p_check1|CHECK (((a < 1000) AND (m <> 5)))
+p_check2|CHECK ((1 > 0))
+p_m_check|CHECK ((m > 0))
+p_m_check1|CHECK ((m < 100))
+p_m_check2|CHECK ((m > 1))
+(6 rows)
+conname|pg_get_constraintdef
+q_a_check|CHECK ((a > 0))
+q_a_check1|CHECK ((a < 10))
+q_a_check2|CHECK ((a > 1))
+q_b_check|CHECK ((b > 0))
+q_check|CHECK ((b <> a))
+(5 rows)
+ERROR:  check constraint "r_check" already exists
+ERROR:  relation "r" does not exist
+LINE 1: ...raintdef(oid) FROM pg_constraint WHERE conrelid = 'r'::regcl...
+                                                             ^
+ERROR:  check constraint "x" already exists
+==== case 8976a0bee28dd533 long names
+conname
+this_is_a_very_long_table_n_this_is_a_long_column_name_not_null
+this_is_a_very_long_table_na_this_is_a_long_column_name_o_check
+this_is_a_very_long_table_nam_this_is_a_long_column_name_o_fkey
+this_is_a_very_long_table_nam_this_is_a_long_column_name_on_key
+this_is_a_very_long_table_name_for_a_test_of_names_check
+this_is_a_very_long_table_name_for_a_test_of_names_pkey
+(6 rows)
+ERROR:  new row for relation "this_is_a_very_long_table_name_for_a_test_of_names" violates check constraint "this_is_a_very_long_table_na_this_is_a_long_column_name_o_check"
+DETAIL:  Failing row contains (0, 0).
+ERROR:  new row for relation "this_is_a_very_long_table_name_for_a_test_of_names" violates check constraint "this_is_a_very_long_table_name_for_a_test_of_names_check"
+DETAIL:  Failing row contains (1, 2).
+ERROR:  insert or update on table "this_is_a_very_long_table_name_for_a_test_of_names" violates foreign key constraint "this_is_a_very_long_table_nam_this_is_a_long_column_name_o_fkey"
+DETAIL:  Key (this_is_a_long_column_name_one)=(5) is not present in table "this_is_a_very_long_table_name_for_a_test_of_names".
+indexname
+this_is_a_very_long_table_nam_this_is_a_long_column_name_on_idx
+this_is_a_very_long_table_nam_this_is_a_long_column_name_on_key
+this_is_a_very_long_table_name_for_a_test_of_names_pkey
+(3 rows)
+relname
+this_is_a_very_long_table_name_f_this_is_a_long_serial_name_seq
+(1 row)
+==== case ad65668a4c1c99eb names that collide
+conname
+t_a_b_key
+t_a_key
+t_b_a_key
+t_b_key
+(4 rows)
+ERROR:  relation "t_a_key" already exists
+conname
+u_a_key1
+(1 row)
+ERROR:  duplicate key value violates unique constraint "u_a_key1"
+DETAIL:  Key (a)=(1) already exists.
+conname
+f_a_check
+f_a_fkey
+f_a_fkey1
+(3 rows)
+ERROR:  insert or update on table "f" violates foreign key constraint "f_a_fkey"
+DETAIL:  Key (a)=(9) is not present in table "u".
+conrelid|conname
+a_b|a_b_c_key
+a|a_b_c_key1
+(2 rows)
+conname
+w_pkey1
+(1 row)
+ERROR:  duplicate key value violates unique constraint "w_pkey1"
+DETAIL:  Key (a)=(1) already exists.
+relname
+y
+y_a_seq
+y_a_seq1
+(3 rows)
+conname
+dup_a_key
+(1 row)
+conname
+k1
+(1 row)
+conname
+dup3_pkey
+(1 row)
+==== case c349749302d409ee a sequence others use
+ERROR:  cannot drop sequence s because other objects depend on it
+DETAIL:  default value for column a of table t depends on sequence s
+default value for column a of table u depends on sequence s
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop sequence s because other objects depend on it
+DETAIL:  default value for column a of table t depends on sequence s
+default value for column a of table u depends on sequence s
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop sequence s because other objects depend on it
+DETAIL:  default value for column a of table t depends on sequence s
+default value for column a of table u depends on sequence s
+view v depends on sequence s
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to default value for column a of table t
+drop cascades to default value for column a of table u
+drop cascades to view v
+a|b
+|1
+(1 row)
+table_name|column_default
+t|
+t|
+u|
+u|
+(4 rows)
+ERROR:  cannot drop sequence w_a_seq because other objects depend on it
+DETAIL:  default value for column a of table w depends on sequence w_a_seq
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table w because other objects depend on it
+DETAIL:  default value for column a of table x depends on sequence w_a_seq
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to default value for column a of table w
+drop cascades to default value for column a of table x
+ERROR:  null value in column "a" of relation "w" violates not-null constraint
+DETAIL:  Failing row contains (null, 1).
+a|b
+(0 rows)
+ERROR:  cannot drop sequence i_a_seq because column a of table i requires it
+HINT:  You can drop column a of table i instead.
+ERROR:  cannot drop sequence i_a_seq because column a of table i requires it
+HINT:  You can drop column a of table i instead.
+ERROR:  cannot drop table y because other objects depend on it
+DETAIL:  default value for column a of table z depends on sequence y_a_seq
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to default value for column a of table z
+a
+
+(1 row)
+ERROR:  cannot drop column a of table y because other objects depend on it
+DETAIL:  default value for column a of table z2 depends on sequence y_a_seq
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to default value for column a of table z2
+==== case ad8704f54cd030ba drop schema
+ERROR:  cannot drop schema x because other objects depend on it
+DETAIL:  table x.t depends on schema x
+view v depends on table x.t
+view v2 depends on view v
+constraint c_a_fkey on table c depends on table x.t
+sequence x.s depends on schema x
+default value for column a of table d depends on sequence x.s
+view x.w depends on schema x
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop schema x because other objects depend on it
+DETAIL:  table x.t depends on schema x
+view v depends on table x.t
+view v2 depends on view v
+constraint c_a_fkey on table c depends on table x.t
+sequence x.s depends on schema x
+default value for column a of table d depends on sequence x.s
+view x.w depends on schema x
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to 7 other objects
+DETAIL:  drop cascades to table x.t
+drop cascades to view v
+drop cascades to view v2
+drop cascades to constraint c_a_fkey on table c
+drop cascades to sequence x.s
+drop cascades to default value for column a of table d
+drop cascades to view x.w
+relname|relkind
+c|r
+d|r
+(2 rows)
+ERROR:  cannot drop schema e because other objects depend on it
+DETAIL:  table e.t depends on schema e
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to table e.t
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  table e1.t depends on schema e1
+view e2.v depends on table e1.t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to table e1.t
+drop cascades to view e2.v
+NOTICE:  schema "e1" does not exist, skipping
+==== case e675d322d3037a41 a view that groups by a key
+ERROR:  cannot drop constraint t_pkey on table t because other objects depend on it
+DETAIL:  view v depends on constraint t_pkey on table t
+view v2 depends on constraint t_pkey on table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to view v
+drop cascades to view v2
+viewname
+v1
+(1 row)
+==== case a8b56cba6114e241 several actions with cascade
+NOTICE:  drop cascades to view v1
+ERROR:  cannot drop column d of table t because other objects depend on it
+DETAIL:  view v2 depends on column d of table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to view v1
+NOTICE:  drop cascades to view v2
+NOTICE:  drop cascades to constraint f_c_fkey on table f
+a|c|x|y
+(0 rows)
+NOTICE:  column "q" of relation "t" does not exist, skipping
+NOTICE:  column "a" of relation "t" already exists, skipping
+==== case 97d94d4aafa11b76 deferred at commit
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(1) is not present in table "p".
+a
+(0 rows)
+a
+5
+(1 row)
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(7) is not present in table "p".
+a
+(0 rows)
+==== case e50620d4428061b3 order of the violations
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(7) is not present in table "p".
+count
+0
+(1 row)
+ERROR:  insert or update on table "c" violates foreign key constraint "c_a_fkey"
+DETAIL:  Key (a)=(3) is not present in table "p".
+ERROR:  update or delete on table "p" violates foreign key constraint "c_a_fkey" on table "c"
+DETAIL:  Key (a)=(1) is still referenced from table "c".
+a
+1
+2
+(2 rows)
+ERROR:  update or delete on table "p" violates foreign key constraint "c_a_fkey" on table "c"
+DETAIL:  Key (a)=(1) is still referenced from table "c".
+ERROR:  insert or update on table "d" violates foreign key constraint "d_a_fkey"
+DETAIL:  Key (a)=(31) is not present in table "p".
+ERROR:  insert or update on table "d" violates foreign key constraint "d_a_fkey"
+DETAIL:  Key (a)=(31) is not present in table "p".
+n|a
+1|6
+(1 row)
+==== case 36b5d6bd7979191d two columns
+ERROR:  insert or update on table "c" violates foreign key constraint "c_x_y_fkey"
+DETAIL:  Key (x, y)=(1, z) is not present in table "p".
+ERROR:  update or delete on table "p" violates foreign key constraint "c_x_y_fkey" on table "c"
+DETAIL:  Key (a, b)=(1, x) is still referenced from table "c".
+a|b
+1|x
+(1 row)
+==== case cf1910005a5e122b names given and made
+conname|pg_get_constraintdef
+r_a_check|CHECK ((a > 3))
+r_a_check1|CHECK ((a <> 7))
+r_check|CHECK ((a > b))
+r_check1|CHECK ((a <> b))
+r_check2|CHECK ((b > 1))
+(5 rows)
+ERROR:  check constraint "x" already exists
+ERROR:  check constraint "r0_check" already exists
+conname|pg_get_constraintdef
+r1_check|CHECK ((a > 1))
+r1_check1|CHECK ((a > b))
+(2 rows)
+ERROR:  constraint "y" for relation "s2" already exists
+ERROR:  relation "y1" already exists
+conname|contype
+kk|p
+s4_a_not_null|n
+(2 rows)
+conname|contype
+kk5|u
+(1 row)
+ERROR:  relation "kk5" already exists
+ERROR:  relation "s8" already exists
+conname|contype
+a_b_c_check1|c
+a_b_d_not_null1|n
+(2 rows)
+indexname
+a_b_c_abs_expr_expr1_abs1_b_d_case_greatest_nullif_expr2_ex_idx
+(1 row)
+ERROR:  relation "dd" already exists
+ERROR:  constraint "ff_a_fkey1" for relation "ff" already exists
+==== case 6e19112349d434dc names after a rename
+conname|pg_get_constraintdef
+t_a_not_null|NOT NULL a
+t_b_fkey|FOREIGN KEY (bb) REFERENCES u(a)
+t_b_key|UNIQUE (bb)
+t_c_check|CHECK ((cc > 0))
+t_c_not_null|NOT NULL cc
+t_pkey|PRIMARY KEY (a)
+(6 rows)
+ERROR:  insert or update on table "u" violates foreign key constraint "t_b_fkey"
+DETAIL:  Key (bb)=(2) is not present in table "u".
+ERROR:  new row for relation "u" violates check constraint "t_c_check"
+DETAIL:  Failing row contains (1, 1, -3).
+conname|pg_get_constraintdef
+t_a_not_null1|NOT NULL a
+t_b_fkey1|FOREIGN KEY (b) REFERENCES t(a)
+t_b_key1|UNIQUE (b)
+t_c_check1|CHECK ((c > 0))
+t_c_not_null1|NOT NULL c
+t_pkey1|PRIMARY KEY (a)
+(6 rows)
+relname
+t
+t_b_key
+t_b_key1
+t_c_idx
+t_pkey
+t_pkey1
+u
+(7 rows)
+conname
+t_a_not_null
+t_a_not_null1
+t_b_fkey1
+t_c_check
+t_c_check1
+t_c_not_null
+t_c_not_null1
+t_pkey1
+(8 rows)
+==== case 20abc3cfbc029a4d names of ALTER TABLE ADD
+ERROR:  constraint "dd" for relation "t" already exists
+conname
+dd
+t_a_key
+t_a_key1
+t_b_fkey
+t_b_fkey1
+t_c_check
+t_c_check1
+t_check
+(8 rows)
+ERROR:  insert or update on table "t" violates foreign key constraint "t_b_fkey1"
+DETAIL:  Key (b)=(5) is not present in table "t".
+conname
+dd
+t_a_key
+t_a_key1
+t_c_check
+t_c_check1
+t_check
+(6 rows)
+==== case 2f8ed226d670c784 checks that are not made
+pg_get_constraintdef
+CHECK ((gcd(a, 0) > 0))
+CHECK ((lcm(b, (2)::bigint) >= 0))
+CHECK (((y IS NULL) OR (timezone(y, z) IS NOT NULL)))
+CHECK ((gcd(n, (a)::numeric) > (0)::numeric))
+CHECK ((lcm(b, (a)::bigint) >= 0))
+CHECK ((to_char(z, 'TZ'::text) <> ''::text))
+CHECK (((z AT TIME ZONE 'UTC'::text) IS NOT NULL))
+CHECK ((((z AT TIME ZONE 'UTC'::text) AT TIME ZONE 'EST'::text) > z))
+(8 rows)
+conname
+span_check
+(1 row)
+==== case 85f459415eec2adf a check of ALTER TABLE by the types of its operands
+ERROR:  check constraint "t_m_check" of relation "t" is violated by some row
+ERROR:  check constraint "t_n_check" of relation "t" is violated by some row
+ERROR:  new row for relation "t" violates check constraint "t_n_check"
+DETAIL:  Failing row contains (happy, {"a": "b"}, 1.7).
+ERROR:  new row for relation "t" violates check constraint "t_j_check"
+DETAIL:  Failing row contains (happy, {"a": "c"}, 1.2).
+ERROR:  new row for relation "t" violates check constraint "t_m_check"
+DETAIL:  Failing row contains (sad, {"a": "b"}, 1.2).
+m|j|n
+ok|{"a": "b"}|f
+happy|{"a": "b"}|t
+(2 rows)
+==== case ec24248fe9cb4b83 defaults
+n|a|b|c|d|e|f|g
+1|2|f|1|3|-2|2020-01-02|5
+(1 row)
+?column?
+t
+(1 row)
+x
+t
+(1 row)
+pg_get_viewdef
+ SELECT (CURRENT_DATE = d) AS x
+   FROM u;
+(1 row)
+column_default
+
+CURRENT_DATE
+(2 rows)
+x|a
+1|2
+(1 row)
+pg_get_viewdef
+ SELECT n AS x,
+    a
+   FROM t;
+(1 row)
+==== case d89589460ae50543 what views of other schemas and CTEs name
+ERROR:  column reference "a" is ambiguous
+LINE 1: CREATE VIEW vc AS SELECT a FROM t, s.t;
+                                 ^
+column1|column2
+1|a
+2|b
+(2 rows)
+viewname
+v1
+v2
+v3
+v4
+v5
+v6
+v7
+v8
+v9
+va
+ve
+vf
+(12 rows)
+==== case eb74db8c1c2ce2fe what materialized views depend on
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on materialized view s.sm depends on column "n"
+ERROR:  cannot drop constraint t_pkey on table t because other objects depend on it
+DETAIL:  materialized view m depends on constraint t_pkey on table t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop column n of table t because other objects depend on it
+DETAIL:  materialized view s.sm depends on column n of table t
+view v depends on materialized view s.sm
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop schema s because other objects depend on it
+DETAIL:  materialized view s.sm depends on schema s
+view v depends on materialized view s.sm
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table t because other objects depend on it
+DETAIL:  materialized view m depends on table t
+materialized view s.sm depends on table t
+view v depends on materialized view s.sm
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  "m" is not a table
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not a view
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not an index
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not a sequence
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "q" is not a materialized view
+HINT:  Use DROP SEQUENCE to remove a sequence.
+ERROR:  "v" is not a materialized view
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "t" is not a materialized view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "t_pkey" is not a materialized view
+HINT:  Use DROP INDEX to remove an index.
+ERROR:  referenced relation "m" is not a table
+ERROR:  could not create unique index "dup"
+DETAIL:  Key (a)=(x) is duplicated.
+ERROR:  relation "m" already exists
+ERROR:  relation "m" already exists
+ERROR:  relation "m" already exists
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+relname|relkind|relchecks
+m2|m|0
+sm|m|0
+(2 rows)
+conname
+(0 rows)
+NOTICE:  drop cascades to 2 other objects
+DETAIL:  drop cascades to materialized view s.sm
+drop cascades to view v
+NOTICE:  drop cascades to materialized view m2
+relname|relkind
+t|r
+(1 row)
+==== case 2aa7b5e5e6fcffe0 names and errors through views
+ERROR:  new row for relation "p" violates check constraint "p_m_check"
+DETAIL:  Failing row contains (2, sad, 10.0.0.1).
+ERROR:  new row for relation "p" violates check constraint "p_check"
+DETAIL:  Failing row contains (2, ok, 11.0.0.1).
+ERROR:  new row for relation "p" violates check constraint "p_check"
+DETAIL:  Failing row contains (2, happy, 10.0.0.1/8).
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (200, ok, 10.0.0.3).
+conname|pg_get_constraintdef
+p_check|CHECK (((a << '10.0.0.0/8'::inet) OR (id > 5)))
+p_m_a_key|UNIQUE (m, a)
+p_m_check|CHECK ((m > 'sad'::mood))
+(3 rows)
+ERROR:  cannot alter type of a column used by a view or rule
+DETAIL:  rule _RETURN on view v depends on column "m"
+ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on relation "v"
+DETAIL:  This operation is not supported for views.
+ERROR:  "v" is not a table
+HINT:  Use DROP VIEW to remove a view.

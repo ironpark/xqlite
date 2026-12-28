@@ -30,6 +30,8 @@ const api = @import("../../vdbe/api.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
 const pgc = @import("pgcatalog.zig");
 const state = @import("state.zig");
+const build = @import("../../sql/build.zig");
+const view_dml = @import("../../sql/view_dml.zig");
 const pg_array = @import("array.zig");
 
 const Context = dfunc.Context;
@@ -84,6 +86,8 @@ pub const functions = [_]int.FuncDef{
     dfunc.scalar("pg_partition_ancestors", 1, det, firstArgFunc),
     dfunc.scalar("pg_partition_root", 1, det, firstArgFunc),
     dfunc.scalar("pg_relation_is_publishable", 1, det, falseFunc),
+    dfunc.scalar("pg_relation_is_updatable", 2, none, relationUpdatableFunc),
+    dfunc.scalar("pg_column_is_updatable", 3, none, columnUpdatableFunc),
     dfunc.scalar("pg_is_in_recovery", 0, det, falseFunc),
     dfunc.scalar("pg_backend_pid", 0, det, backendPidFunc),
     dfunc.scalar("pg_encoding_to_char", 1, det, encodingFunc),
@@ -375,6 +379,7 @@ fn typeVisibleFunc(ctx: *Context, argv: []*Mem) void {
     defer c.deinit();
     const s = c.get() orelse return;
     const p = c.path(s) orelse return;
+    if (s.enumOf(oid)) |f| return api.resultInt64(ctx, @intFromBool(s.enumVisible(p, f.t)));
     const r = s.relByRowtype(oid) orelse return api.resultNull(ctx);
     api.resultInt64(ctx, @intFromBool(pgc.visible(s, p, r)));
 }
@@ -383,32 +388,35 @@ fn typeVisibleFunc(ctx: *Context, argv: []*Mem) void {
 /// already PostgreSQL's; pretty, the snapshot's pretty text of it (of
 /// the expressions of the relation).
 fn getExprFunc(ctx: *Context, argv: []*Mem) void {
-    if (!prettyArg(argv, 2) or isNull(argv[0])) return api.resultValue(ctx, argv[0]);
-    const rel = oidArg(argv[1]) orelse return api.resultValue(ctx, argv[0]);
-    const z = dfunc.text(ctx, argv[0]) orelse return;
+    if (isNull(argv[0])) return api.resultNull(ctx);
+    const pretty_mode = prettyArg(argv, 2);
     var c: Call = .init(ctx);
     defer c.deinit();
+    // Of the names as search_path finds them, if it is not the default.
+    if (!pretty_mode and eql(c.db.xq.postgres.searchPath(), state.default_search_path)) return api.resultValue(ctx, argv[0]);
+    const rel = oidArg(argv[1]) orelse return api.resultValue(ctx, argv[0]);
+    const z = dfunc.text(ctx, argv[0]) orelse return;
     const s = c.get() orelse return;
-    const p = prettyOf(s, rel, z) catch return c.oom();
+    const path = c.path(s) orelse return;
+    const p = exprOf(c.a(), s, path, rel, z, pretty_mode) catch return c.oom();
     if (p) |x| return c.text(x);
     api.resultValue(ctx, argv[0]);
 }
 
-/// The pretty text of expression `z` (its text not pretty) of relation
-/// `rel`: of a default, else a CHECK, else an index's predicate.
-fn prettyOf(s: *const Snapshot, rel: u32, z: []const u8) error{OutOfMemory}!?[]const u8 {
-    for (s.defsOf(rel)) |d| {
-        const e = try s.expr(d.expr);
-        if (eql(e.bin, z)) if (e.pretty) |p| return p;
-    }
-    for (s.consOf(rel)) |*k| if (try s.checkText(k)) |e| {
-        if (eql(e.bin, z)) if (e.pretty) |p| return p;
-    };
-    for (s.indexesOf(rel)) |x| if (x.pred) |i| {
-        const e = try s.expr(i);
-        if (eql(e.bin, z)) if (e.pretty) |p| return p;
-    };
+/// The text of expression `z` (as its catalog's column has it) of
+/// relation `rel`, a default's, else a CHECK's, else an index's
+/// predicate's, with its names as search path `p` finds them.
+fn exprOf(a: Allocator, s: *const Snapshot, p: []const u32, rel: u32, z: []const u8, pretty_mode: bool) error{OutOfMemory}!?[]const u8 {
+    for (s.defsOf(rel)) |d| if (try exprIs(a, s, p, d.expr, z, pretty_mode)) |x| return x;
+    for (s.consOf(rel)) |k| if (k.check) |i| if (try exprIs(a, s, p, i, z, pretty_mode)) |x| return x;
+    for (s.indexesOf(rel)) |x| if (x.pred) |i| if (try exprIs(a, s, p, i, z, pretty_mode)) |t| return t;
     return null;
+}
+
+fn exprIs(a: Allocator, s: *const Snapshot, p: []const u32, i: u32, z: []const u8, pretty_mode: bool) error{OutOfMemory}!?[]const u8 {
+    if (!eql((try s.expr(i)).bin, z)) return null;
+    const e = try s.exprIn(a, p, i);
+    return if (pretty_mode) e.pretty else e.bin;
 }
 
 fn indexDefFunc(ctx: *Context, argv: []*Mem) void {
@@ -532,7 +540,7 @@ pub fn indexDef(a: Allocator, s: *const Snapshot, x: *const pgc.IndexRow, pretty
         try out.appendSlice(a, d);
     }
     try out.append(a, ')');
-    const pe: ?*const pgc.Expr = if (x.pred) |i| try s.expr(i) else null;
+    const pe: ?*const pgc.Expr = if (x.pred) |i| try s.exprIn(a, path, i) else null;
     if (if (pe) |e| e.pretty else null) |pp| {
         // deparse.zig's: as PostgreSQL prints it.
         try out.print(a, " WHERE {s}", .{if (pretty_mode) pp else pe.?.bin});
@@ -590,7 +598,7 @@ pub fn constraintDef(a: Allocator, s: *const Snapshot, p: []const u32, k: *const
             try out.appendSlice(a, if (at) |x| try pgc.quoteIdent(a, x.name) else "?");
         },
         'c' => {
-            const e = try s.checkText(k);
+            const e: ?*const pgc.Expr = if (k.check) |i| try s.exprIn(a, p, i) else null;
             const b = if (e) |x| x.bin else "";
             if (if (e) |x| x.pretty else null) |pz| {
                 // deparse.zig's: as PostgreSQL prints it.
@@ -623,9 +631,41 @@ fn viewDefFunc(ctx: *Context, argv: []*Mem) void {
     c.text(z);
 }
 
-const ViewCtx = struct { a: Allocator, s: *const Snapshot, p: []const u32, db: []const u8 };
+/// relation_is_updatable(): what may be done to the rows of a relation,
+/// as bits 1 << CmdType, of its column `col` (null: of all).
+fn updatableEvents(c: *Call, oid: ?u32, col: ?usize) error{ OutOfMemory, Failed }!u8 {
+    const s = c.get() orelse return error.Failed;
+    const r = s.rel(oid orelse return 0) orelse return 0;
+    if (r.kind == 'r') return 0b11100;
+    if (r.kind != 'v') return 0;
+    // (A system view is not one: it is no view of the schema.)
+    const t = build.findTable(c.db, r.sqlite_name, r.db) orelse return 0;
+    if (!t.isView()) return 0;
+    return try view_dml.eventsOf(c.db, t, col) orelse 0;
+}
 
-fn viewSource(c: ViewCtx, name: []const u8) error{OutOfMemory}!?deparse.Resolved {
+fn relationUpdatableFunc(ctx: *Context, argv: []*Mem) void {
+    if (isNull(argv[0]) or isNull(argv[1])) return api.resultNull(ctx);
+    var c: Call = .init(ctx);
+    defer c.deinit();
+    const ev = updatableEvents(&c, oidArg(argv[0]), null) catch |err| return if (err == error.OutOfMemory) c.oom();
+    api.resultInt64(ctx, ev);
+}
+
+fn columnUpdatableFunc(ctx: *Context, argv: []*Mem) void {
+    for (argv) |x| if (isNull(x)) return api.resultNull(ctx);
+    const n = api.valueInt64(argv[1]);
+    if (n <= 0) return api.resultInt64(ctx, 0);
+    var c: Call = .init(ctx);
+    defer c.deinit();
+    const ev = updatableEvents(&c, oidArg(argv[0]), @intCast(n - 1)) catch |err| return if (err == error.OutOfMemory) c.oom();
+    // It may be updated and its row deleted.
+    api.resultInt64(ctx, @intFromBool(ev & 0b10100 == 0b10100));
+}
+
+pub const ViewCtx = struct { a: Allocator, s: *const Snapshot, p: []const u32, db: []const u8 };
+
+pub fn viewSource(c: ViewCtx, name: []const u8) error{OutOfMemory}!?deparse.Resolved {
     const r = c.s.tableRel(c.db, name) orelse return null;
     return .{ .shown = try relText(c.a, c.s, c.p, r), .attrs = c.s.columnsOf(r.oid) };
 }
@@ -648,7 +688,7 @@ fn deparseView(a: Allocator, s: *const Snapshot, p: []const u32, r: *const pgc.R
     const ctx: ViewCtx = .{ .a = a, .s = s, .p = p, .db = r.db };
     const vt = try @import("../../ir/render.zig").displayOf(a, sql);
     const text = if (vt.display) |d| try std.fmt.allocPrint(a, "CREATE VIEW v AS {s}", .{d}) else vt.plain;
-    return .{ .def = try deparse.viewDef(a, text, names, ctx, viewSource, pretty_mode), .text = text };
+    return .{ .def = try deparse.viewDef(a, text, names, ctx, viewSource, pretty_mode, .{ .s = s, .path = p }), .text = text };
 }
 
 /// pg_get_viewdef() of the view `name` of database `db_name` (SQLite's
@@ -705,7 +745,9 @@ fn columnDefaultFunc(ctx: *Context, argv: []*Mem) void {
     const a = c.a();
     const reg = registered(a, s) catch return c.oom();
     const t = pgc.columnTypeOf(decl);
-    const out = pgc.defaultText(a, z, t[0], reg, t[1]) catch return c.oom();
+    const p = c.path(s) orelse return;
+    const oid = if (decl.len == 0) t[0] else s.typeOfDecl(.postgres, decl)[0];
+    const out = (pgc.defaultTexts(a, z, oid, reg, t[1], .{ .types = .{ .s = s, .path = p } }) catch return c.oom()).plain;
     c.text(out);
 }
 
@@ -863,10 +905,51 @@ fn resolveType(a: Allocator, s: *const Snapshot, p: []const u32, z0: []const u8)
     for (pgc.builtin_types) |t| if (t.cat != 'A' or t.elem == 0 or t.oid == 22 or t.oid == 30) if (eql(t.name, n)) {
         return if (array) t.array else t.oid;
     };
-    if (array) return null;
+    if (try resolveEnum(a, s, p, z, array)) |oid| return oid;
     const oid = (try resolveClass(a, s, p, z)) orelse return null;
     const r = s.rel(oid) orelse return null;
-    return if (r.rowtype != 0) r.rowtype else null;
+    const t = if (array) r.rowarray else r.rowtype;
+    return if (t != 0) t else null;
+}
+
+/// The enum type `z` names (`"Odd"`, public.mood, _mood).
+fn resolveEnum(a: Allocator, s: *const Snapshot, p: []const u32, z: []const u8, array: bool) error{OutOfMemory}!?u32 {
+    const parts = try parseName(a, z);
+    const name = parts[0];
+    const schema: ?u32 = if (parts.len > 1) (s.nspByName(parts[1]) orelse return null).oid else null;
+    for (s.enums) |*t| {
+        if (if (schema) |n| n != t.nsp else std.mem.indexOfScalar(u32, p, t.nsp) == null) continue;
+        if (eql(t.name, name)) return if (array) t.array else t.oid;
+        if (!array and name.len > 0 and name[0] == '_' and eql(t.name, name[1..])) return t.array;
+    }
+    return null;
+}
+
+/// The name of type `oid` of the database (an enum's, a relation's row
+/// type, their arrays), as search path `p` finds it; null for no type.
+fn typeText(a: Allocator, s: *const Snapshot, p: []const u32, oid: u32) error{OutOfMemory}!?[]const u8 {
+    if (s.enumOf(oid)) |f| return try s.enumText(a, p, f);
+    if (s.relByRowtype(oid)) |r| return try relText(a, s, p, r);
+    if (oid >= pgc.first_user_oid) for (s.rels) |*r| if (r.rowarray == oid) {
+        return try std.mem.concat(a, u8, &.{ try relText(a, s, p, r), "[]" });
+    };
+    return null;
+}
+
+/// format_type(oid, typmod): funcs.zig's typeName() of a built-in type,
+/// typeText() of the database's; "???" for no type.
+pub fn formatTypeFunc(ctx: *Context, argv: []*Mem) void {
+    const oid = oidArg(argv[0]) orelse return api.resultNull(ctx);
+    const mod: i64 = if (isNull(argv[1])) -1 else api.valueInt64(argv[1]);
+    var buf: [96]u8 = undefined;
+    if (@import("funcs.zig").typeName(&buf, oid, mod)) |z| return api.resultText(ctx, z, .transient);
+    if (oid == 0) return api.resultText(ctx, "-", .static);
+    var c: Call = .init(ctx);
+    defer c.deinit();
+    const s = c.get() orelse return;
+    const p = c.path(s) orelse return;
+    const z = typeText(c.a(), s, p, oid) catch return c.oom();
+    c.text(z orelse "???");
 }
 
 fn relationError(ctx: *Context, z: []const u8) void {
@@ -909,7 +992,11 @@ fn regIn(ctx: *Context, argv: []*Mem, comptime reg: Reg, comptime soft: bool) vo
         .type => {
             if (resolveType(c.a(), s, p, z) catch return c.oom()) |o| return api.resultInt64(ctx, o);
             if (soft) return api.resultNull(ctx);
-            api.resultErrorState(ctx, .of("42704"), std.fmt.bufPrint(&buf, "type \"{s}\" does not exist", .{z[0..@min(z.len, 100)]}) catch "type does not exist");
+            // The name as it was read (Odd: odd).
+            const parts = parseName(c.a(), z) catch return c.oom();
+            std.mem.reverse([]const u8, @constCast(parts));
+            const n = std.mem.join(c.a(), ".", parts) catch return c.oom();
+            api.resultErrorState(ctx, .of("42704"), std.fmt.bufPrint(&buf, "type \"{s}\" does not exist", .{n[0..@min(n.len, 100)]}) catch "type does not exist");
         },
         .namespace => {
             const n = (parseName(c.a(), z) catch return c.oom())[0];
@@ -946,9 +1033,9 @@ fn regOut(ctx: *Context, argv: []*Mem, comptime reg: Reg) void {
             const p = c.path(s) orelse return;
             return c.text(relText(c.a(), s, p, r) catch return c.oom());
         },
-        .type => if (s.relByRowtype(oid)) |r| {
+        .type => {
             const p = c.path(s) orelse return;
-            return c.text(relText(c.a(), s, p, r) catch return c.oom());
+            if (typeText(c.a(), s, p, oid) catch return c.oom()) |z| return c.text(z);
         },
         .role => unreachable,
     }

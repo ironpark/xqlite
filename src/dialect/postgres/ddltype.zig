@@ -1,9 +1,10 @@
 //! The core's choices by the types of operands (overload.zig), brought
 //! back to the tree of a statement whose text the schema keeps: a view, a
-//! CHECK, a generated column, an index expression. Such text is SQLite's
-//! and read in every dialect (and by sqlite3), so it must say the
-//! functions PostgreSQL's operators chose (xq_pg_jsonb_get(), collation
-//! xq_pg_jsonb ...), which the core only knows once names are resolved.
+//! CHECK (ALTER TABLE's too), a generated column, an index expression.
+//! Such text is SQLite's and read in every dialect (and by sqlite3), so
+//! it must say the functions PostgreSQL's operators chose
+//! (xq_pg_jsonb_get(), collation xq_pg_jsonb ...), which the core only
+//! knows once names are resolved.
 //!
 //! A probe: the expressions of the statement are lowered (keeping where
 //! each Expr comes from: lower.Origins), as a query (a CHECK's over a
@@ -32,9 +33,10 @@ const util = @import("../../sql/util.zig");
 const integer = @import("integer.zig");
 const overload = @import("overload.zig");
 const enums = @import("enums.zig");
+const netops = @import("netops.zig");
 
 const Parser = parser.Parser;
-const Error = parser.Error;
+pub const Error = parser.Error;
 const Expr = tree.Expr;
 const IrExpr = int.Expr;
 const TK = int.TK;
@@ -75,19 +77,7 @@ pub fn statement(ps: *Parser, stmt: tree.Stmt) Error!void {
             for (ct.constraints) |tc| if (tc.kind == .check) try exprs.append(a, tc.kind.check);
             if (exprs.items.len == 0) return;
             // SELECT exprs FROM (SELECT NULL::type AS col ...) AS name.
-            const cols = try a.alloc(tree.ResultCol, ct.columns.len);
-            for (ct.columns, cols) |c, *rc| {
-                const pos = c.name.pos;
-                const null_ = try tree.expr(a, pos, pos, .null);
-                // (Of the column's storage if a BLOB: a uuid's 16 bytes,
-                // which overload.zig tells from an older column's text.)
-                const aff = if (c.type) |t| (if (std.mem.eql(u8, t, "BLOB")) "BLOB" else "TEXT") else "TEXT";
-                const v = if (c.decl_type) |d| try tree.expr(a, pos, pos, .{ .cast = .{ .e = null_, .target_type = d, .mode = .{ .affinity = aff } } }) else null_;
-                rc.* = .{ .expr = .{ .e = v, .alias = c.name } };
-            }
-            const inner = try selectOf(a, cols, &.{});
-            const from = try a.alloc(tree.FromItem, 1);
-            from[0] = .{ .source = .{ .subquery = inner }, .alias = .{ .name = ct.name.name } };
+            const from = try columnsOf(a, ct);
             try probe(p, ps.c.sql, a, try selectOf(a, try resultCols(a, exprs.items), from), null);
         },
         .create_index => |ci| {
@@ -98,17 +88,47 @@ pub fn statement(ps: *Parser, stmt: tree.Stmt) Error!void {
             from[0] = .{ .source = .{ .table = .{ .schema = ci.name.schema, .name = ci.table } } };
             try probeKeyed(p, ps.c.sql, a, try selectOf(a, try resultCols(a, exprs.items), from), exprs.items[0..ci.items.len]);
         },
+        // ADD CHECK, and the values of ALTER COLUMN TYPE.
+        .alter_table => |at| if (at.steps.len == 0) {
+            const e = switch (at.action) {
+                .add_constraint => |tc| if (tc.kind == .check) tc.kind.check else return,
+                .alter_column => |ac| if (ac.op == .set_type) ac.op.set_type.using else return,
+                else => return,
+            };
+            const from = try a.alloc(tree.FromItem, 1);
+            from[0] = .{ .source = .{ .table = at.name } };
+            try probe(p, ps.c.sql, a, try selectOf(a, try resultCols(a, &.{e}), from), null);
+        },
         else => {},
     }
 }
 
-fn resultCols(a: std.mem.Allocator, exprs: []const *Expr) Error![]tree.ResultCol {
+/// FROM (SELECT NULL::type AS col ...) AS name: the columns of `ct`, of
+/// their declared types.
+pub fn columnsOf(a: std.mem.Allocator, ct: *const tree.CreateTable) Error![]tree.FromItem {
+    const cols = try a.alloc(tree.ResultCol, ct.columns.len);
+    for (ct.columns, cols) |c, *rc| {
+        const pos = c.name.pos;
+        const null_ = try tree.expr(a, pos, pos, .null);
+        // (Of the column's storage if a BLOB: a uuid's 16 bytes,
+        // which overload.zig tells from an older column's text.)
+        const aff = if (c.type) |t| (if (std.mem.eql(u8, t, "BLOB")) "BLOB" else "TEXT") else "TEXT";
+        const v = if (c.decl_type) |d| try tree.expr(a, pos, pos, .{ .cast = .{ .e = null_, .target_type = d, .mode = .{ .affinity = aff } } }) else null_;
+        rc.* = .{ .expr = .{ .e = v, .alias = c.name } };
+    }
+    const inner = try selectOf(a, cols, &.{});
+    const from = try a.alloc(tree.FromItem, 1);
+    from[0] = .{ .source = .{ .subquery = inner }, .alias = .{ .name = ct.name.name } };
+    return from;
+}
+
+pub fn resultCols(a: std.mem.Allocator, exprs: []const *Expr) Error![]tree.ResultCol {
     const cols = try a.alloc(tree.ResultCol, exprs.len);
     for (exprs, cols) |e, *rc| rc.* = .{ .expr = .{ .e = e } };
     return cols;
 }
 
-fn selectOf(a: std.mem.Allocator, cols: []tree.ResultCol, from: []tree.FromItem) Error!*tree.Select {
+pub fn selectOf(a: std.mem.Allocator, cols: []tree.ResultCol, from: []tree.FromItem) Error!*tree.Select {
     const c = try tree.new(a, tree.Core, .{ .cols = cols, .from = from });
     return tree.new(a, tree.Select, .{ .body = try tree.new(a, tree.Body, .{ .core = c }) });
 }
@@ -152,6 +172,7 @@ pub fn resolveApart(
         error.OutOfMemory => |e| return e,
         error.Failed => return,
     };
+    origins.top = x;
     select_mod.selectPrep(&q, x, null);
     if (db.malloc_failed) return error.OutOfMemory;
     return then(ctx, &q);
@@ -396,8 +417,8 @@ const Back = struct {
         return tree.expr(b.a, e.pos, e.end, .{ .collate = .{ .e = e, .collation = try collationOf(b.a, x) } });
     }
 
-    /// (a, b) < (x, y) with enums among them (enums.compare()): their
-    /// collations. Whether there was one.
+    /// (a, b) < (x, y) with enums or networks among them
+    /// (enums.compare(), netops.compare()): their collations. Whether there was one.
     fn enumRow(b: *Back, l: *Expr, r: *Expr, xl: *const IrExpr, xr_: ?*const IrExpr) Error!bool {
         const xr = xr_ orelse return false;
         if (l.kind != .row or r.kind != .row or xl.op != TK.VECTOR or xr.op != TK.VECTOR) return false;
@@ -408,6 +429,11 @@ const Back = struct {
         if (ls.len != xs.len or rs.len != ys.len or ls.len != rs.len) return false;
         var any = false;
         for (ls, rs, xs, ys) |*lt, *rt, x, y| {
+            if (netops.isCollated(x.expr.?) and lt.*.kind != .collate) {
+                lt.* = try b.collate(lt.*, x.expr.?);
+                any = true;
+                continue;
+            }
             if (!enums.isCollated(x.expr.?) or lt.*.kind == .collate) continue;
             const t = enumOf(b.p.db, x.expr.?, y.expr) orelse continue;
             if (lt.*.kind == .string) lt.* = try enums.castTree(b.a, lt.*, t);
@@ -501,6 +527,11 @@ const Back = struct {
                     bt.e = try b.collate(bt.e, l);
                     return;
                 };
+                // Of networks, whose operands were wrapped in place.
+                if (y.left) |l| if (netops.isCollated(l) and bt.e.kind != .collate) {
+                    bt.e = try b.collate(bt.e, l);
+                    return;
+                };
                 _ = try b.wrapped(&bt.e, y.left);
                 _ = try b.wrapped(&bt.lo, list.at(0).expr);
                 _ = try b.wrapped(&bt.hi, list.at(1).expr);
@@ -531,6 +562,10 @@ const Back = struct {
                     for (il.items, list.slice()) |*item, w| _ = try b.boolLiteral(item, w.expr, o);
                     return;
                 }
+                // Of arrays of an enum: the literals read.
+                for (il.items, list.slice()) |*item, w| if (item.*.kind == .string and calls(w.expr.?, enums.array_in)) {
+                    if (enumOf(b.p.db, w.expr.?, null)) |t| item.* = try enums.castTree(b.a, item.*, t);
+                };
                 _ = try b.wrapped(&il.e, y.left);
                 for (il.items, 0..) |*item, i| _ = try b.wrapped(item, list.at(i).expr);
             },
@@ -569,7 +604,7 @@ const Back = struct {
                 try b.literalInput(&d.l, x.left);
                 try b.literalInput(&d.r, x.right);
             },
-            .unary => |u| if (u.op == .neg and operatorCall(x)) {
+            .unary => |u| if ((u.op == .neg or u.op == .bit_not) and operatorCall(x)) {
                 e.kind = .{ .func = try b.func(e.pos, x.token(), try b.a.dupe(*Expr, &.{u.e})) };
             },
             .compare => |*c| if (c.collation == null) {
@@ -604,6 +639,13 @@ const Back = struct {
                     return;
                 }
                 if (isArrayCollation(c.collation.?)) {
+                    if (enumOf(b.p.db, l, x.right)) |t| {
+                        // Of an enum.
+                        for ([_]**Expr{ &c.l, &c.r }) |s| if (s.*.kind == .string) {
+                            s.* = try enums.castTree(b.a, s.*, t);
+                        };
+                        return;
+                    }
                     // A string literal read as the array type.
                     try b.literalArray(&c.l, l.left);
                     try b.literalArray(&c.r, x.right);
@@ -633,6 +675,11 @@ const Back = struct {
                 var k = x;
                 if (cs.mode == .truncate and isCall(x)) if (x.x.list) |list| if (list.len() > 0) {
                     k = list.at(0).expr orelse return;
+                };
+                // `i::cidr`, `m8::macaddr`: no input, a cast of the value.
+                if (cs.mode == .func) for ([_][]const u8{ "xq_pg_inet_to_cidr", "xq_pg_macaddr8_to_macaddr" }) |f| if (calls(x, f)) {
+                    cs.mode = .{ .func = f };
+                    return;
                 };
                 if (k.op != TK.CAST) return;
                 const inner = k.left orelse return;
@@ -779,7 +826,7 @@ const Back = struct {
             args[0] = try b.constant(f.args[0], items[0].expr.?) orelse return;
             @memcpy(args[1..], f.args);
             const t = for (items[1..]) |item| {
-                if (enums.ofType(b.p.db, item.expr.?.xq_type)) |t| break t;
+                if (enumOf(b.p.db, item.expr.?, null)) |t| break t;
             } else return;
             for (args[1..]) |*arg| if (arg.*.kind == .string) {
                 arg.* = try enums.castTree(b.a, arg.*, t);
@@ -793,8 +840,8 @@ const Back = struct {
             if (i >= items.len) break;
             const w = items[i].expr orelse continue;
             const mine = b.of(arg.*) orelse continue;
-            // min(), max() of an enum.
-            if (enums.isCollated(w) and arg.*.kind != .collate) {
+            // min(), max() of an enum, of an inet.
+            if ((enums.isCollated(w) or netops.isCollated(w)) and arg.*.kind != .collate) {
                 arg.* = try b.collate(arg.*, w);
                 continue;
             }
@@ -910,6 +957,10 @@ const renames = std.StaticStringMap(void).initComptime(.{
     .{"xq_pg_array_nested"},    .{"xq_pg_array_agg_arrays"}, .{"xq_pg_subscript_k"},
     .{"xq_pg_array_contains"},  .{"xq_pg_iv_sum"},           .{"xq_pg_iv_avg"},
     .{"xq_pg_typeof_as"},       .{"xq_pg_cast_float8"},      .{"xq_pg_cast_float4"},
+    // netops.zig.
+    .{"xq_pg_inet_greatest"},   .{"xq_pg_inet_least"},       .{"xq_pg_inet_overlap"},
+    .{"xq_pg_cidr_abbrev"},     .{"xq_pg_cidr_set_masklen"}, .{"xq_pg_macaddr_trunc"},
+    .{"xq_pg_macaddr8_trunc"},
 });
 
 /// stats.zig's aggregates of doubles and ordered.zig's of arrays, which
@@ -931,49 +982,56 @@ const decimal_sql = @import("../decimal_sql.zig");
 
 /// The functions overload.zig wraps an Expr in, in place (wrapIn()).
 const wrappers = std.StaticStringMap(void).initComptime(.{
-    .{"xq_dec"},     .{"xq_dec_key"},      .{"xq_dec_text"},    .{"xq_dec_float8"},    .{"xq_dec_int8"}, .{"xq_dec_number"},
+    .{"xq_dec"},           .{"xq_dec_key"},     .{"xq_dec_text"},               .{"xq_dec_float8"},      .{"xq_dec_int8"},     .{"xq_dec_number"},
     // A string literal read as the boolean it met (overload.zig's
     // boolLiteral()).
     .{"xq_pg_bool"},
+    // Network addresses (netops.zig), the bigint of `inet + '1'`.
+          .{"xq_pg_inet_in"},  .{"xq_pg_cidr_in"},             .{"xq_pg_inet_to_cidr"}, .{"xq_pg_inet_text"}, .{"xq_pg_cidr_key"},
+    .{"xq_pg_macaddr"},    .{"xq_pg_macaddr8"}, .{"xq_pg_macaddr8_to_macaddr"}, .{"xq_pg_cast_int8"},
     // A boolean made text (overload.zig's boolText()).
-    .{"xq_pg_bool_text"}, .{"xq_pg_bool_out"},
+       .{"xq_pg_bool_text"}, .{"xq_pg_bool_out"},
     // A double precision or real made text (overload.zig's floatText()).
     .{"xq_pg_float_text"},
 });
 
 /// The functions overload.zig gives more arguments.
 const adds_args = std.StaticStringMap(void).initComptime(.{
-    .{"xq_pg_array_to_json"}, .{"xq_pg_any"}, .{"xq_pg_subscript_k"}, .{"xq_pg_rows_unnest"},
-    .{"xq_pg_typeof_as"},
+    .{enums.first_name},      .{enums.last_name},   .{enums.range_name},
+    .{"xq_pg_array_to_json"}, .{"xq_pg_any"},       .{"xq_pg_subscript_k"},
+    .{"xq_pg_rows_unnest"},   .{"xq_pg_typeof_as"},
 });
 
 const array = @import("array.zig");
 
 fn isArrayCollation(z: []const u8) bool {
-    return std.mem.eql(u8, z, array.collation_text) or std.mem.eql(u8, z, array.collation_number);
+    return array.isCollation(z);
 }
 
 const interval_collation = "xq_pg_interval";
 
 /// Whether `x` is the COLLATE of a type's order overload.zig chose
-/// (jsonb's, intervals').
+/// (jsonb's, intervals', networks').
 fn isCollate(x: *const IrExpr) bool {
     if (x.op != TK.COLLATE) return false;
-    for ([_][]const u8{ jsonb_collation, interval_collation, array.collation_text, array.collation_number }) |n| {
+    for ([_][]const u8{ jsonb_collation, interval_collation } ++ array.collations) |n| {
         if (std.ascii.eqlIgnoreCase(x.token(), n)) return true;
     }
-    return enums.isCollated(x);
+    return enums.isCollated(x) or netops.isCollated(x);
 }
 
 /// The enum type of a comparison of `l` (in its collation) and `r`.
 fn enumOf(db: *const int.Sqlite3, l: *const IrExpr, r: ?*const IrExpr) ?enums.Enum {
-    if (enums.ofType(db, l.xq_type)) |t| return t;
-    return enums.ofType(db, (r orelse return null).xq_type);
+    for ([_]?*const IrExpr{ l, r }) |x| {
+        const id = (x orelse continue).xq_type;
+        if (enums.ofType(db, id) orelse enums.ofArray(db, id)) |t| return t;
+    }
+    return null;
 }
 
 fn collationOf(a: std.mem.Allocator, x: *const IrExpr) error{OutOfMemory}![]const u8 {
-    if (enums.isCollated(x)) return a.dupe(u8, x.token());
-    for ([_][]const u8{ interval_collation, array.collation_text, array.collation_number }) |n| {
+    if (enums.isCollated(x) or netops.isCollated(x)) return a.dupe(u8, x.token());
+    for ([_][]const u8{interval_collation} ++ array.collations) |n| {
         if (std.ascii.eqlIgnoreCase(x.token(), n)) return n;
     }
     return jsonb_collation;

@@ -146,6 +146,8 @@ const unportable_names = [_]struct { Dialect, []const u8, Unportable }{
     .{ .postgres, "pg_get_indexdef", .catalog },
     .{ .postgres, "pg_get_constraintdef", .catalog },
     .{ .postgres, "pg_get_viewdef", .catalog },
+    .{ .postgres, "pg_relation_is_updatable", .catalog },
+    .{ .postgres, "pg_column_is_updatable", .catalog },
     .{ .postgres, "pg_get_serial_sequence", .catalog },
     .{ .postgres, "obj_description", .catalog },
     .{ .postgres, "col_description", .catalog },
@@ -275,7 +277,10 @@ fn unportableOf(comptime d: Dialect, comptime f: *const FuncDef) ?Unportable {
 pub const collations: []const Collation = blk: {
     var all: []const Collation = &.{};
     for (std.enums.values(Dialect)) |d| {
-        for (dialect.spec(d).hooks.collations) |*c| all = all ++ &[_]Collation{.{ .coll = c, .dialect = d }};
+        const h = dialect.spec(d).hooks;
+        for (.{ h.collations, h.shared_collations }) |list| {
+            for (list) |*c| all = all ++ &[_]Collation{.{ .coll = c, .dialect = d }};
+        }
     }
     break :blk all;
 };

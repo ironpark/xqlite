@@ -1,0 +1,178 @@
+# xqt wire-diff pg --record: what psql printed against PostgreSQL for each case of pg-enum-client-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+# client: psql (PostgreSQL) 18.7
+==== case ebeb668114ca2789 psql describes enums
+\dT
+      List of data types
+ Schema | Name  | Description 
+--------+-------+-------------
+ public | "Odd" | 
+ public | mood  | 
+(2 rows)
+
+\dT+
+                                      List of data types
+ Schema | Name  | Internal name | Size | Elements |  Owner   | Access privileges | Description 
+--------+-------+---------------+------+----------+----------+-------------------+-------------
+ public | "Odd" | Odd           | 4    | b       +| postgres |                   | 
+        |       |               |      | a b      |          |                   | 
+ public | mood  | mood          | 4    | sad     +| postgres |                   | 
+        |       |               |      | ok      +|          |                   | 
+        |       |               |      | happy    |          |                   | 
+(2 rows)
+
+\dT mood
+     List of data types
+ Schema | Name | Description 
+--------+------+-------------
+ public | mood | 
+(1 row)
+
+\d p
+                    Table "public.p"
+ Column |  Type   | Collation | Nullable |   Default    
+--------+---------+-----------+----------+--------------
+ n      | integer |           |          | 
+ m      | mood    |           |          | 'ok'::mood
+ ms     | mood[]  |           |          | '{}'::mood[]
+ o      | "Odd"   |           |          | 
+Indexes:
+    "pm" btree (m) WHERE m = 'ok'::mood
+Check constraints:
+    "c1" CHECK (m <> 'sad'::mood)
+    "c2" CHECK (m > 'sad'::mood OR (o = ANY (ARRAY['b'::"Odd", 'a b'::"Odd"])))
+
+\d v
+                  View "public.v"
+ Column |  Type   | Collation | Nullable | Default 
+--------+---------+-----------+----------+---------
+ n      | integer |           |          | 
+ m      | mood    |           |          | 
+ ms     | mood[]  |           |          | 
+
+\d+ v
+                              View "public.v"
+ Column |  Type   | Collation | Nullable | Default | Storage  | Description 
+--------+---------+-----------+----------+---------+----------+-------------
+ n      | integer |           |          |         | plain    | 
+ m      | mood    |           |          |         | plain    | 
+ ms     | mood[]  |           |          |         | extended | 
+View definition:
+ SELECT n,
+    m,
+    ms
+   FROM p
+  WHERE m = 'ok'::mood AND o = 'b'::"Odd";
+
+\dT public.*
+      List of data types
+ Schema | Name  | Description 
+--------+-------+-------------
+ public | "Odd" | 
+ public | mood  | 
+(2 rows)
+
+\d+ p
+                                               Table "public.p"
+ Column |  Type   | Collation | Nullable |   Default    | Storage  | Compression | Stats target | Description 
+--------+---------+-----------+----------+--------------+----------+-------------+--------------+-------------
+ n      | integer |           |          |              | plain    |             |              | 
+ m      | mood    |           |          | 'ok'::mood   | plain    |             |              | 
+ ms     | mood[]  |           |          | '{}'::mood[] | extended |             |              | 
+ o      | "Odd"   |           |          |              | plain    |             |              | 
+Indexes:
+    "pm" btree (m) WHERE m = 'ok'::mood
+Check constraints:
+    "c1" CHECK (m <> 'sad'::mood)
+    "c2" CHECK (m > 'sad'::mood OR (o = ANY (ARRAY['b'::"Odd", 'a b'::"Odd"])))
+Access method: heap
+
+==== case f77f9dc3c2b99c9f parameters of enums
+CREATE TABLE q (n int, m mood, ms mood[]);
+CREATE TABLE
+INSERT INTO q VALUES ($1, $2, $3) \bind 1 ok '{ok,sad}' \g
+INSERT 0 1
+INSERT INTO q VALUES ($1, $2, $3) \bind 2 bad '{ok,sad}' \g
+ERROR:  invalid input value for enum mood: "bad"
+CONTEXT:  unnamed portal parameter $2 = '...'
+INSERT INTO q VALUES ($1, $2, $3) \bind 3 happy '{bad}' \g
+ERROR:  invalid input value for enum mood: "bad"
+CONTEXT:  unnamed portal parameter $3 = '...'
+SELECT * FROM q WHERE m = $1 \bind ok \g
+ n | m  |    ms    
+---+----+----------
+ 1 | ok | {ok,sad}
+(1 row)
+
+SELECT * FROM q WHERE m > $1 \bind sad \g
+ n | m  |    ms    
+---+----+----------
+ 1 | ok | {ok,sad}
+(1 row)
+
+SELECT * FROM q WHERE m = ANY ($1) \bind '{sad,ok}' \g
+ n | m  |    ms    
+---+----+----------
+ 1 | ok | {ok,sad}
+(1 row)
+
+SELECT * FROM q WHERE $1 = ANY (ms) \bind sad \g
+ n | m  |    ms    
+---+----+----------
+ 1 | ok | {ok,sad}
+(1 row)
+
+SELECT $1::mood, $2::mood[] \bind ok '{sad, ok}' \g
+ mood |   mood   
+------+----------
+ ok   | {sad,ok}
+(1 row)
+
+SELECT $1::mood \bind bad \g
+ERROR:  invalid input value for enum mood: "bad"
+CONTEXT:  unnamed portal parameter $1 = '...'
+PREPARE s (mood, mood[]) AS SELECT n FROM q WHERE m = $1 OR ms = $2;
+PREPARE
+EXECUTE s ('ok', NULL);
+ n 
+---
+ 1
+(1 row)
+
+SELECT m, ms, max(m) AS x, 1 AS n FROM q GROUP BY m, ms \gdesc
+ Column |  Type   
+--------+---------
+ m      | mood
+ ms     | mood[]
+ x      | mood
+ n      | integer
+(4 rows)
+
+SELECT enum_range(m), enum_first(m), ms[1], ARRAY[m], greatest(m, 'ok'), $1::mood FROM q \gdesc
+   Column   |  Type  
+------------+--------
+ enum_range | mood[]
+ enum_first | mood
+ ms         | mood
+ array      | mood[]
+ greatest   | mood
+ mood       | mood
+(6 rows)
+
+==== case eb723c5088693a6f COPY of enums
+CREATE TABLE q (n int, m mood, ms mood[]);
+CREATE TABLE
+COPY q FROM STDIN;
+COPY 2
+COPY q FROM STDIN;
+ERROR:  invalid input value for enum mood: "bad"
+CONTEXT:  COPY q, line 1, column m: "bad"
+COPY q TO STDOUT;
+1	ok	{ok,sad}
+2	\N	\N
+SELECT * FROM q WHERE m = 'ok';
+ n | m  |    ms    
+---+----+----------
+ 1 | ok | {ok,sad}
+(1 row)
+

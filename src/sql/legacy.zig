@@ -93,6 +93,7 @@ pub fn exec(db: *Sqlite3, sql_arg: []const u8, callback: ?Callback, ctx: ?*anyop
                 }
             };
             if (rc != RC.ROW) {
+                if (db.xq.notices_to) |v| aux.addNotices(v, stmt);
                 rc = aux.finalize(stmt);
                 sql = leftover;
                 while (sql.len > 0 and ctype.isSpace(sql[0])) sql = sql[1..];

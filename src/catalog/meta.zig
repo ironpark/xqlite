@@ -99,6 +99,8 @@ pub const Cache = struct {
     /// The schema cookie of the database (Schema.schema_cookie) when the
     /// catalog was read.
     cookie: i32 = 0,
+    /// Whether a materialized view has no rows to read (matview.zig).
+    unpopulated: bool = false,
 };
 
 /// catalog.meta(): the entry of table `tbl` of database `schema` ("main",
@@ -151,6 +153,13 @@ pub fn ownCached(db: *const Sqlite3, i_db: usize, col: []const u8, key: []const 
     return null;
 }
 
+/// Whether a database has a materialized view WITH NO DATA, of those
+/// whose catalog is in memory (readAll()).
+pub fn anyUnpopulated(db: *const Sqlite3) bool {
+    for (db.dbs.items) |d| if (current(d.schema)) |c| if (c.unpopulated) return true;
+    return false;
+}
+
 fn current(s: *const int.Schema) ?*Cache {
     const p = s.xq_meta orelse return null;
     const c: *Cache = @ptrCast(@alignCast(p));
@@ -191,6 +200,7 @@ fn load(db: *Sqlite3, schema: []const u8) Error!*Cache {
         var j = i + 1;
         while (j < all.items.len and std.mem.eql(u8, tbls.items[j], tbls.items[i])) j += 1;
         const m = try table(db, a, tbls.items[i], all.items[i..j]);
+        if (m.value("", catalog.matview.unpopulated_key) != null) c.unpopulated = true;
         c.tables.put(a, m.name, m) catch return oom(db);
         i = j;
     }

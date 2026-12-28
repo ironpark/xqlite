@@ -44,6 +44,7 @@ fn stepOnce(v: *Vdbe) i32 {
         if (!v.read_only) db.n_vdbe_write += 1;
         if (v.is_reader) db.n_vdbe_read += 1;
         v.pc = 0;
+        v.xq_notices = v.xq_notices[0..v.xq_own_notices];
         v.e_vdbe_state = .run;
         if (db.m_trace & (int.TRACE.PROFILE | int.TRACE.XPROFILE) != 0 and !db.init.busy and v.sql != null) {
             v.start_time = osCurrentTimeInt64();

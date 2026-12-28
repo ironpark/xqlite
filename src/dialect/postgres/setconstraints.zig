@@ -15,17 +15,17 @@
 //! dialect never asks: its programs are SQLite's.
 //!
 //! A constraint is known by its database, its table's SQLite name and
-//! its name in pg_constraint (fkName(): the name the user gave, recorded
-//! in xq_catalog, else <table>_<columns>_fkey).
+//! its name in pg_constraint (names.ofForeignKey()).
 //!
 //! SET CONSTRAINTS ... IMMEDIATE checks the violations already deferred
 //! of the foreign keys it makes immediate (PostgreSQL fires their
 //! pending triggers): the connection counts deferred violations, not of
 //! which key, so each of those keys is checked as PRAGMA
 //! foreign_key_check checks it (once for a table's keys), if the count
-//! is not zero; the first row found is the error, in PostgreSQL's words
-//! of a child row ("insert or update on table ..."), as the key's own
-//! check at COMMIT would say.
+//! is not zero; the error is that of the first violation counted (note())
+//! that is one still, or else of the first row found, in PostgreSQL's
+//! words of a child row ("insert or update on table ..."). A COMMIT finds
+//! its error so too (commitError()).
 //!
 //! The modes are a savepoint's, as PostgreSQL's are a subtransaction's:
 //! ROLLBACK TO gives back those of when the savepoint was made (the
@@ -215,6 +215,7 @@ fn expire(db: *Sqlite3) void {
 
 /// The transaction ended (dialect.transactionEnded()): its modes go.
 pub fn transactionEnded(db: *Sqlite3) void {
+    forget(db);
     const m = modesOf(db);
     if (m.cur.isEmpty() and m.saved.items.len == 0) return;
     const changed = !m.cur.isEmpty();
@@ -260,21 +261,114 @@ pub fn savepointEnded(db: *Sqlite3, rolled_back: bool) void {
     m.saved.shrinkRetainingCapacity(keep);
 }
 
-// ================================================================ the names
+// =============================================================== the errors
 
-/// The name of `fk` in pg_constraint (as pgcatalog.zig names it): the
-/// one the user gave, recorded in xq_catalog, else
-/// <table>_<columns>_fkey (constraints.fkeyName()). In `a`.
-pub fn fkName(a: Allocator, db: *Sqlite3, fk: *const FKey) error{OutOfMemory}![]const u8 {
-    const t = fk.from;
-    const cols = try colNames(a, fk);
-    const key = try dconstraint.key(a, .foreign_key, cols);
-    if (catalog.metaOf(db, t) catch null) |m| {
-        for (m.entries) |e| {
-            if (e.col.len == 0 and std.ascii.eqlIgnoreCase(e.key, key)) return a.dupe(u8, e.value);
+/// The errors kept (more would seldom be looked at: the first of them
+/// that is not fixed is the one reported).
+const max_errors = 64;
+
+/// Whether note() keeps one more.
+pub fn noting(db: *const Sqlite3) bool {
+    return db.xq.postgres.deferred_errors.items.len < max_errors;
+}
+
+/// Keep the error `z` of a violation deferred, after `count` that are not
+/// fixed (dialect.fkDeferredError()).
+pub fn note(db: *Sqlite3, count: i64, z: [:0]u8) void {
+    if (count == 0) forget(db);
+    db.xq.postgres.deferred_errors.append(db.gpa, z) catch {
+        db.gpa.free(z);
+        db.oomFault();
+    };
+}
+
+fn forget(db: *Sqlite3) void {
+    const l = &db.xq.postgres.deferred_errors;
+    for (l.items) |z| db.gpa.free(z);
+    l.clearRetainingCapacity();
+}
+
+/// The error of a COMMIT that deferred violations fail
+/// (dialect.fkCommitError()); null if none is found.
+pub fn commitError(db: *Sqlite3) error{OutOfMemory}!?[:0]u8 {
+    var arena: std.heap.ArenaAllocator = .init(db.gpa);
+    defer arena.deinit();
+    const f = try violated(db, arena.allocator(), null) orelse return null;
+    const msg, const state = try util.joinFields(arena.allocator(), .of("23503"), f);
+    return try dconstraint.encodeError(db.gpa, state, msg);
+}
+
+/// The foreign keys whose deferred violations fail at SET CONSTRAINTS ...
+/// IMMEDIATE.
+const Made = struct { all: bool, keys: *const Set };
+
+/// The error of the first violation counted that is one still, of the
+/// foreign keys `made` immediate that were deferred (null: of any
+/// deferrable one).
+fn violated(db: *Sqlite3, a: Allocator, made: ?Made) error{OutOfMemory}!?util.ErrorFields {
+    var best: Best = .{ .errors = db.xq.postgres.deferred_errors.items };
+    var check: std.ArrayList(Check) = .empty;
+    for (db.dbs.items, 0..) |d, i_db| {
+        // (The tables first: reading may change the hash table.)
+        var tables: std.ArrayList(*Table) = .empty;
+        var it = d.schema.tbl_hash.valueIterator();
+        while (it.next()) |tp| if (tp.*.isOrdinary() and tp.*.u.tab.fkey != null) try tables.append(a, tp.*);
+        for (tables.items) |t| {
+            check.clearRetainingCapacity();
+            var f = t.u.tab.fkey;
+            var fkid: i64 = 0;
+            while (f) |fk| : ({
+                f = fk.next_from;
+                fkid += 1;
+            }) {
+                if (!deferrable(fk)) continue;
+                var r: Ref = .of(db, fk);
+                if (made) |m| {
+                    if (!m.all and try r.in(m.keys, a, db) == null) continue;
+                    const before = (try modeIn(&modesOf(db).cur, a, db, &r)) orelse fk.is_deferred;
+                    if (!before) continue;
+                }
+                try check.append(a, .{ .fk = fk, .fkid = fkid, .name = r.name });
+            }
+            if (check.items.len == 0) continue;
+            try violations(db, a, i_db, t, check.items, &best);
+            if (best.at == 0) return best.fields;
         }
     }
-    return @import("constraints.zig").fkeyName(a, relName(db, t), cols);
+    return best.fields;
+}
+
+/// The violation reported: of those found, the one first in `errors`.
+const Best = struct {
+    errors: []const [:0]u8,
+    at: usize = std.math.maxInt(usize),
+    fields: ?util.ErrorFields = null,
+    /// The rows looked at.
+    rows: usize = 0,
+
+    /// More rows are not looked at.
+    const max_rows = 10_000;
+
+    fn done(b: *const Best) bool {
+        return b.at == 0 or b.rows >= max_rows or (b.fields != null and b.errors.len == 0);
+    }
+
+    fn see(b: *Best, a: Allocator, f: util.ErrorFields) error{OutOfMemory}!void {
+        const text = try std.fmt.allocPrint(a, "{f}", .{f});
+        const at = for (b.errors, 0..) |z, i| {
+            if (eql(dconstraint.decode(z).msg, text)) break i;
+        } else std.math.maxInt(usize);
+        if (b.fields != null and at >= b.at) return;
+        b.at = at;
+        b.fields = f;
+    }
+};
+
+// ================================================================ the names
+
+/// The name of `fk` in pg_constraint. In `a`.
+pub fn fkName(a: Allocator, db: *Sqlite3, fk: *const FKey) error{OutOfMemory}![]const u8 {
+    return @import("names.zig").ofForeignKey(a, db, fk);
 }
 
 /// The names of the columns of `fk` (its child table's), in `a`.
@@ -446,30 +540,7 @@ fn run(db: *Sqlite3, a: Allocator, defer_them: bool, all: bool, keys: *const Set
     // The keys made immediate that were deferred: their violations
     // deferred so far fail now (none if the connection counts none).
     if (!defer_them and db.n_deferred_cons > 0) {
-        var check: std.ArrayList(Check) = .empty;
-        for (db.dbs.items, 0..) |d, i_db| {
-            var it = d.schema.tbl_hash.valueIterator();
-            while (it.next()) |tp| {
-                const t = tp.*;
-                if (!t.isOrdinary()) continue;
-                check.clearRetainingCapacity();
-                var f = t.u.tab.fkey;
-                var fkid: i64 = 0;
-                while (f) |fk| : ({
-                    f = fk.next_from;
-                    fkid += 1;
-                }) {
-                    if (!deferrable(fk)) continue;
-                    var r: Ref = .of(db, fk);
-                    if (!all and try r.in(keys, a, db) == null) continue;
-                    const before = (try modeIn(&m.cur, a, db, &r)) orelse fk.is_deferred;
-                    if (!before) continue;
-                    try check.append(a, .{ .fk = fk, .fkid = fkid, .name = r.name });
-                }
-                if (check.items.len == 0) continue;
-                if (try firstViolation(db, a, i_db, t, check.items)) |fields| return fields;
-            }
-        }
+        if (try violated(db, a, .{ .all = all, .keys = keys })) |fields| return fields;
     }
     // Nothing to compile again if the modes stay as they are.
     var changed = false;
@@ -508,49 +579,61 @@ fn run(db: *Sqlite3, a: Allocator, defer_them: bool, all: bool, keys: *const Set
 /// checks: the `fkid`-th of its table's list, its name if known.
 const Check = struct { fk: *FKey, fkid: i64, name: ?[]const u8 };
 
-/// The first violation of table `t` (database `i_db`) of its foreign keys
-/// `check`, in their order, each key's first row as PRAGMA
-/// foreign_key_check finds it (run once for them all): PostgreSQL's error
-/// of the key, with the row's key in its DETAIL when it can be read.
-/// Null: none.
-fn firstViolation(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, check: []const Check) error{OutOfMemory}!?util.ErrorFields {
-    const dbname = db.dbs.items[i_db].name;
-    // The first row of each key, if one: its rowid (null: none, a
-    // WITHOUT ROWID table's).
-    const Row = struct { rowid: ?i64 };
-    const rows = try a.alloc(?Row, check.len);
-    @memset(rows, null);
-    {
-        var q = catalog.Query.initFmt(db, "PRAGMA %Q.foreign_key_check(%Q)", &.{ .{ .str = dbname }, .{ .str = t.name } }) catch |e| {
-            if (e == error.OutOfMemory) return error.OutOfMemory;
-            return null;
-        };
-        defer q.deinit();
-        var left = check.len;
-        while (left > 0 and (q.step() catch false)) {
-            const fkid = api.columnInt64(q.v, 3);
-            for (check, rows) |c, *row| {
-                if (c.fkid != fkid or row.* != null) continue;
-                row.* = .{ .rowid = if (api.columnType(q.v, 1) != vi.SQLITE_NULL) api.columnInt64(q.v, 1) else null };
-                left -= 1;
-                break;
-            }
-        }
+/// The violations of table `t` (database `i_db`) of its foreign keys
+/// `check`, as PRAGMA foreign_key_check finds them (run once for them
+/// all), seen by `best`: PostgreSQL's error of the row, and of its parent
+/// that is gone, with the key in its DETAIL when it can be read.
+fn violations(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, check: []const Check, best: *Best) error{OutOfMemory}!void {
+    const names = try a.alloc([]const u8, check.len);
+    for (names, check) |*n, c| n.* = c.name orelse try fkName(a, db, c.fk);
+    var q = catalog.Query.initFmt(db, "PRAGMA %Q.foreign_key_check(%Q)", &.{ .{ .str = db.dbs.items[i_db].name }, .{ .str = t.name } }) catch |e| {
+        if (e == error.OutOfMemory) return error.OutOfMemory;
+        return;
+    };
+    defer q.deinit();
+    const table = relName(db, t);
+    while (!best.done() and (q.step() catch false)) : (best.rows += 1) {
+        const fkid = api.columnInt64(q.v, 3);
+        const i = for (check, 0..) |c, i| {
+            if (c.fkid == fkid) break i;
+        } else continue;
+        const fk = check[i].fk;
+        const parent = bareName(i_db == 0, fk.to);
+        // (No rowid: a WITHOUT ROWID table's.)
+        const values = if (api.columnType(q.v, 1) != vi.SQLITE_NULL) try keyValues(db, a, i_db, t, fk, api.columnInt64(q.v, 1)) else null;
+        const joined = dialect.Violation.joined;
+        try best.see(a, .{
+            .message = try std.fmt.allocPrint(a, "insert or update on table \"{s}\" violates foreign key constraint \"{s}\"", .{ table, names[i] }),
+            .detail = if (values) |z| try std.fmt.allocPrint(a, "Key ({s})=({s}) is not present in table \"{s}\".", .{ try joined(a, try colNames(a, fk), "{s}", ", "), z, parent }) else null,
+        });
+        const refs = try parentNames(db, a, i_db, fk) orelse continue;
+        try best.see(a, .{
+            .message = try std.fmt.allocPrint(a, "update or delete on table \"{s}\" violates foreign key constraint \"{s}\" on table \"{s}\"", .{ parent, names[i], table }),
+            .detail = if (values) |z| try std.fmt.allocPrint(a, "Key ({s})=({s}) is still referenced from table \"{s}\".", .{ try joined(a, refs, "{s}", ", "), z, table }) else null,
+        });
     }
-    for (check, rows) |c, row| {
-        const r = row orelse continue;
-        const name = c.name orelse try fkName(a, db, c.fk);
-        const msg = try std.fmt.allocPrint(a, "insert or update on table \"{s}\" violates foreign key constraint \"{s}\"", .{ relName(db, t), name });
-        return .{ .message = msg, .detail = try keyDetail(db, a, i_db, t, c.fk, r.rowid, bareName(i_db == 0, c.fk.to)) };
-    }
-    return null;
 }
 
-/// `Key (cols)=(values) is not present in table "parent".` of row `rowid`
-/// of `t`, its values as PostgreSQL writes them (::text); null if it
-/// cannot be read.
-fn keyDetail(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, fk: *FKey, rowid: ?i64, parent: []const u8) error{OutOfMemory}!?[]const u8 {
-    const id = rowid orelse return null;
+/// The columns of its parent that `fk` refers to; null if it has none.
+fn parentNames(db: *Sqlite3, a: Allocator, i_db: usize, fk: *const FKey) error{OutOfMemory}!?[]const []const u8 {
+    const out = try a.alloc([]const u8, fk.cols.len);
+    if (fk.cols[0].col != null) {
+        for (out, fk.cols) |*z, c| z.* = c.col.?;
+        return out;
+    }
+    const t = @import("../../sql/build.zig").findTable(db, fk.to, db.dbs.items[i_db].name) orelse return null;
+    var n: usize = 0;
+    for (t.cols) |*c| if (c.col_flags.PRIMKEY) {
+        if (n == out.len) return null;
+        out[n] = try a.dupe(u8, c.name());
+        n += 1;
+    };
+    return if (n == out.len) out else null;
+}
+
+/// The key of `fk` in row `rowid` of `t`, `1, x`, its values as PostgreSQL
+/// writes them (::text); null if it cannot be read.
+fn keyValues(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, fk: *FKey, id: i64) error{OutOfMemory}!?[]const u8 {
     const cols = try colNames(a, fk);
     var sql: std.ArrayList(u8) = .empty;
     try sql.appendSlice(a, "SELECT ");
@@ -570,8 +653,7 @@ fn keyDetail(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, fk: *FKey, rowi
     if (api.step(stmt) != RC.ROW) return null;
     const values = try a.alloc([]const u8, cols.len);
     for (values, 0..) |*z, i| z.* = api.columnText(stmt, i) orelse "null";
-    const joined = dialect.Violation.joined;
-    return try std.fmt.allocPrint(a, "Key ({s})=({s}) is not present in table \"{s}\".", .{ try joined(a, cols, "{s}", ", "), try joined(a, values, "{s}", ", "), parent });
+    return try dialect.Violation.joined(a, values, "{s}", ", ");
 }
 
 // ==================================================================== tests

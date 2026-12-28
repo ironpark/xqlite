@@ -23,6 +23,7 @@
 const std = @import("std");
 const int = @import("../../sql/sqlite_int.zig");
 const ddl = @import("ddl.zig");
+const depend = @import("depend.zig");
 const ir = @import("../../ir/ir.zig");
 const lower = @import("../../ir/lower.zig");
 const catalog = @import("../../catalog/catalog.zig");
@@ -48,6 +49,7 @@ pub fn statement(ps: *Parser) Error!bool {
     const p = ps.p.?;
     if (try @import("enums.zig").statement(ps)) return true;
     if (try @import("sequences.zig").statement(ps)) return true;
+    if (try @import("matview.zig").statement(ps)) return true;
     if (t.isKw("create") and ps.c.isKwAt(1, "schema")) {
         ir.stmt.command(p, .{ .verb = .create, .object = "SCHEMA" });
         try createSchema(ps);
@@ -83,7 +85,7 @@ pub fn statement(ps: *Parser) Error!bool {
 
 // ============================================================ COMMENT ON
 
-/// COMMENT ON {TABLE | VIEW} name IS 'text' | NULL, COMMENT ON COLUMN
+/// COMMENT ON {TABLE | [MATERIALIZED] VIEW} name IS 'text' | NULL, COMMENT ON COLUMN
 /// [schema.]table.column IS ...: an entry of the dialect catalog
 /// (pgcatalog.comment_key) that pg_description, obj_description() and
 /// col_description() read.
@@ -92,7 +94,9 @@ fn comment(ps: *Parser) Error!void {
     ps.c.skip(); // ON
     const kind = ps.c.peek();
     const is_column = kind.isKw("column");
-    if (!(is_column or kind.isKw("table") or kind.isKw("view"))) {
+    const is_matview = kind.isKw("materialized") and ps.c.isKwAt(1, "view");
+    if (is_matview) ps.c.skip();
+    if (!(is_column or is_matview or kind.isKw("table") or kind.isKw("view"))) {
         return ps.c.fail(kind.start, "xqlite: COMMENT ON {s} is not supported", .{ps.val(kind)});
     }
     ps.c.skip();
@@ -124,6 +128,11 @@ fn comment(ps: *Parser) Error!void {
     const db_name: ?[]const u8 = if (r.q.schema) |sc| sc.text else null;
     const tab = @import("../../sql/build.zig").findTable(p.db, r.q.name.text, db_name) orelse
         return ps.c.failState(q.name.pos, .of("42P01"), "relation \"{s}\" does not exist", .{q.name.text});
+    if (!is_column) {
+        const is: []const u8 = if (catalog.matview.is(p.db, tab)) "materialized view" else if (tab.isView()) "view" else "table";
+        const said: []const u8 = if (is_matview) "materialized view" else if (kind.isKw("view")) "view" else "table";
+        if (!eql(is, said)) return ps.c.failState(null, .of("42809"), "\"{s}\" is not a {s}", .{ q.name.text, said });
+    }
     if (is_column) {
         const found = for (tab.cols) |*c| {
             if (std.ascii.eqlIgnoreCase(c.name(), col)) break c.name();
@@ -224,7 +233,7 @@ fn dropSchema(ps: *Parser) Error!void {
     const p = ps.p.?;
     try ps.readSchema();
     const schemas = try ps.registered();
-    var drops: std.ArrayList(struct { name: []const u8, objs: []const nsp.Object }) = .empty;
+    var drops: std.ArrayList([]const u8) = .empty;
     for (names) |n| {
         const s = nsp.find(schemas, n.text) orelse {
             if (eql(n.text, "pg_catalog") or eql(n.text, "information_schema") or eql(n.text, "pg_toast")) {
@@ -240,26 +249,16 @@ fn dropSchema(ps: *Parser) Error!void {
             }
             return ps.c.failState(n.pos, .of("3F000"), "schema \"{s}\" does not exist", .{n.text});
         };
-        const objs = nsp.objects(p.db, ps.arena, s.name) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            else => return ps.failFrom(n.pos, p.db),
-        };
-        if (objs.len > 0 and !cascade) {
-            // PostgreSQL's DETAIL: a line for each object that depends on
-            // the schema (reportDependentObjects()).
-            var detail: std.ArrayList(u8) = .empty;
-            for (objs, 0..) |o, i| {
-                if (i > 0) try detail.append(ps.arena, '\n');
-                try detail.print(ps.arena, "{s} {s}.{s} depends on schema {s}", .{ o.kind.word(), s.name, o.bare(), s.name });
-            }
-            const msg = if (names.len > 1) "cannot drop desired object(s) because other objects depend on them" else try std.fmt.allocPrint(ps.arena, "cannot drop schema {s} because other objects depend on it", .{s.name});
-            return ps.failFields(n.pos, .of("2BP01"), .{ .message = msg, .detail = detail.items, .hint = "Use DROP ... CASCADE to drop the dependent objects too." });
-        }
-        try drops.append(ps.arena, .{ .name = s.name, .objs = objs });
+        try drops.append(ps.arena, s.name);
     }
     if (drops.items.len == 0) return emptyStatement(p);
-    try cascadeNotice(p, ps.arena, drops.items);
-    for (drops.items) |d| nsp.codeDrop(p, d.name, d.objs) catch |err| switch (err) {
+    var d: ddl.Ddl = .init(p, ps.c.sql);
+    const done = depend.dropSchemas(&d, drops.items, cascade) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return error.Failed,
+    };
+    if (done) return;
+    for (drops.items) |z| nsp.codeDrop(p, z, &.{}) catch |err| switch (err) {
         error.OutOfMemory => |e| return e,
         error.Failed, error.AutoVacuum => return error.Failed,
     };
@@ -269,22 +268,6 @@ fn dropSchema(ps: *Parser) Error!void {
 /// (debug5 ... debug1, log, notice, warning, error; notice by default).
 pub fn noticeLevel(db: *const int.Sqlite3) int.Notice.Level {
     return db.xq.postgres.notice_level;
-}
-
-/// PostgreSQL's NOTICE of DROP SCHEMA ... CASCADE (reportDependentObjects()):
-/// `drop cascades to table s.t`, or for several objects `drop cascades to
-/// 2 other objects` with a DETAIL line for each.
-fn cascadeNotice(p: *int.Parse, a: std.mem.Allocator, drops: anytype) Error!void {
-    var n: usize = 0;
-    var detail: std.ArrayList(u8) = .empty;
-    for (drops) |d| for (d.objs) |o| {
-        if (n > 0) try detail.append(a, '\n');
-        try detail.print(a, "drop cascades to {s} {s}.{s}", .{ o.kind.word(), d.name, o.bare() });
-        n += 1;
-    };
-    if (n == 0) return;
-    if (n == 1) return @import("../../sql/util.zig").notice(p, .{ .fields = .{ .message = detail.items } });
-    @import("../../sql/util.zig").notice(p, .{ .fields = .{ .message = try std.fmt.allocPrint(a, "drop cascades to {d} other objects", .{n}), .detail = detail.items } });
 }
 
 /// A statement that does nothing.

@@ -1,0 +1,890 @@
+-- Differential cases of the errors of PostgreSQL's DDL: what CREATE, ALTER
+-- and DROP refuse, the names constraints get, what depends on what
+-- (src/dialect/postgres/{ddlcheck,names,depend,alter,ddl}.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-ddlerr-cases.txt
+
+-- case: create table errors
+CREATE TABLE t (a int, a int);
+CREATE TABLE t (a int PRIMARY KEY, b int PRIMARY KEY);
+CREATE TABLE t (a int, PRIMARY KEY (b));
+CREATE TABLE t (a int, UNIQUE (b));
+CREATE TABLE t (a int, UNIQUE (a, a));
+CREATE TABLE t (a int, PRIMARY KEY (a, a));
+CREATE TABLE t (a int, CHECK (b > 0));
+CREATE TABLE t (a nosuchtype);
+CREATE TABLE t (a int DEFAULT b);
+CREATE TABLE t (a int DEFAULT 'x');
+CREATE TABLE t (a int NOT NULL NULL);
+CREATE TABLE t (a int DEFAULT 1 DEFAULT 2);
+CREATE TABLE t (a int CHECK (a));
+CREATE TABLE t (a int CHECK (count(a) > 1));
+CREATE TABLE t (a int CHECK (a > (SELECT 1)));
+CREATE TABLE t (a int);
+CREATE TABLE t (a int);
+CREATE VIEW t AS SELECT 1;
+CREATE INDEX t ON t (a);
+CREATE SEQUENCE t;
+
+-- case: foreign key errors in create table
+CREATE TABLE p (a int PRIMARY KEY, b text, c int UNIQUE);
+CREATE TABLE c (a int REFERENCES nope);
+CREATE TABLE c (a int REFERENCES p (nope));
+CREATE TABLE c (a int REFERENCES p (b));
+CREATE TABLE c (a text REFERENCES p);
+CREATE TABLE c (a int, b int, FOREIGN KEY (a, b) REFERENCES p);
+CREATE TABLE c (a int, FOREIGN KEY (z) REFERENCES p);
+CREATE TABLE c (a int, b int, FOREIGN KEY (a, b) REFERENCES p (a, c));
+CREATE TABLE q (a int);
+CREATE TABLE c (a int REFERENCES q);
+CREATE VIEW v AS SELECT 1 AS a;
+CREATE TABLE c (a int REFERENCES v (a));
+CREATE TABLE c (a bigint REFERENCES p, b numeric REFERENCES p, s smallint REFERENCES p (c));
+CREATE TABLE d (a date REFERENCES p);
+CREATE TABLE d (a int, FOREIGN KEY (a, a) REFERENCES p (a, c));
+
+-- case: add foreign key errors
+CREATE TABLE p (a int PRIMARY KEY, b text, c int UNIQUE);
+CREATE TABLE c (a int, t text, d int);
+ALTER TABLE c ADD FOREIGN KEY (a) REFERENCES nope;
+ALTER TABLE c ADD FOREIGN KEY (a) REFERENCES p (nope);
+ALTER TABLE c ADD FOREIGN KEY (a) REFERENCES p (b);
+ALTER TABLE c ADD FOREIGN KEY (t) REFERENCES p;
+ALTER TABLE c ADD FOREIGN KEY (a, d) REFERENCES p;
+ALTER TABLE c ADD FOREIGN KEY (nope) REFERENCES p;
+INSERT INTO c VALUES (1, 'x', 2);
+ALTER TABLE c ADD FOREIGN KEY (a) REFERENCES p;
+INSERT INTO p VALUES (1, 'x', 2);
+ALTER TABLE c ADD CONSTRAINT k FOREIGN KEY (a) REFERENCES p;
+ALTER TABLE c ADD CONSTRAINT k FOREIGN KEY (d) REFERENCES p (c);
+ALTER TABLE c ADD COLUMN e int REFERENCES p;
+ALTER TABLE c ADD COLUMN f int REFERENCES nope;
+ALTER TABLE c ADD COLUMN g int DEFAULT 9 REFERENCES p;
+SELECT conname FROM pg_constraint WHERE conrelid = 'c'::regclass ORDER BY 1;
+DELETE FROM p;
+
+-- case: add column errors
+CREATE TABLE t (a int, b int);
+INSERT INTO t VALUES (1, 2), (1, 3);
+ALTER TABLE t ADD COLUMN a int;
+ALTER TABLE t ADD COLUMN c int NOT NULL;
+ALTER TABLE t ADD COLUMN c int UNIQUE;
+ALTER TABLE t ADD COLUMN d int DEFAULT 1 UNIQUE;
+ALTER TABLE t ADD COLUMN d int PRIMARY KEY;
+ALTER TABLE t ADD COLUMN e int CHECK (e > 0);
+ALTER TABLE t ADD COLUMN f int DEFAULT 0 CHECK (f > 0);
+ALTER TABLE t ADD COLUMN g int CHECK (g > a);
+ALTER TABLE t ADD COLUMN h nosuch;
+ALTER TABLE nope ADD COLUMN c int;
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+SELECT * FROM t ORDER BY b;
+
+-- case: not null
+CREATE TABLE t (a int NOT NULL, b int, c int CONSTRAINT cnn NOT NULL, d int PRIMARY KEY);
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+INSERT INTO t VALUES (NULL, 1, 1, 1);
+INSERT INTO t VALUES (1, 1, NULL, 1);
+ALTER TABLE t DROP CONSTRAINT t_a_not_null;
+INSERT INTO t VALUES (NULL, 1, 1, 1);
+ALTER TABLE t ALTER a SET NOT NULL;
+ALTER TABLE t DROP CONSTRAINT cnn;
+ALTER TABLE t DROP CONSTRAINT t_d_not_null;
+ALTER TABLE t ALTER d DROP NOT NULL;
+ALTER TABLE t ALTER nope SET NOT NULL;
+ALTER TABLE t ALTER nope DROP NOT NULL;
+ALTER TABLE t ALTER b SET NOT NULL;
+ALTER TABLE t ADD CONSTRAINT bnn NOT NULL b;
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+
+-- case: defaults
+CREATE TABLE t (a int, b text, g int GENERATED ALWAYS AS (a * 2) STORED, i int GENERATED ALWAYS AS IDENTITY);
+ALTER TABLE t ALTER a SET DEFAULT 'x';
+ALTER TABLE t ALTER a SET DEFAULT b;
+ALTER TABLE t ALTER nope SET DEFAULT 1;
+ALTER TABLE t ALTER g SET DEFAULT 1;
+ALTER TABLE t ALTER g DROP DEFAULT;
+ALTER TABLE t ALTER i SET DEFAULT 1;
+ALTER TABLE t ALTER i DROP DEFAULT;
+ALTER TABLE t ALTER a SET DEFAULT (SELECT 1);
+ALTER TABLE t ALTER a SET DEFAULT max(1);
+INSERT INTO t (g) VALUES (1);
+INSERT INTO t (i) VALUES (1);
+UPDATE t SET g = 1;
+
+-- case: rename
+CREATE TABLE t (a int, b int);
+CREATE TABLE u (a int);
+CREATE VIEW v AS SELECT a FROM t;
+CREATE INDEX i ON t (a);
+ALTER TABLE t RENAME TO u;
+ALTER TABLE t RENAME TO v;
+ALTER TABLE t RENAME TO i;
+ALTER TABLE t RENAME a TO b;
+ALTER TABLE t RENAME nope TO c;
+ALTER TABLE nope RENAME TO c;
+ALTER TABLE nope RENAME a TO c;
+ALTER TABLE IF EXISTS nope RENAME TO c;
+ALTER TABLE t ADD CONSTRAINT ck CHECK (a > 0);
+
+-- case: drop constraint and column
+CREATE TABLE t (a int, b int, CONSTRAINT ck CHECK (a > 0));
+ALTER TABLE t DROP CONSTRAINT nope;
+ALTER TABLE t DROP CONSTRAINT IF EXISTS nope;
+ALTER TABLE t DROP COLUMN nope;
+ALTER TABLE t DROP COLUMN IF EXISTS nope;
+ALTER TABLE nope DROP COLUMN a;
+ALTER TABLE t ADD CONSTRAINT ck CHECK (b > 0);
+ALTER TABLE t ADD CONSTRAINT ck UNIQUE (b);
+ALTER TABLE t ADD CONSTRAINT t UNIQUE (b);
+ALTER TABLE t ADD CONSTRAINT x CHECK (nope > 0);
+ALTER TABLE t ADD CONSTRAINT x CHECK (a);
+ALTER TABLE t ADD CONSTRAINT x UNIQUE (nope);
+ALTER TABLE t ADD CONSTRAINT x PRIMARY KEY (nope);
+ALTER TABLE t ADD CONSTRAINT x CHECK (sum(a) > 0);
+ALTER TABLE t ADD PRIMARY KEY (a);
+ALTER TABLE t ADD PRIMARY KEY (b);
+
+-- case: indexes
+CREATE TABLE t (a int, b text);
+CREATE INDEX i ON nope (a);
+CREATE INDEX i ON t (nope);
+CREATE INDEX i ON t (a);
+CREATE INDEX i ON t (a);
+CREATE INDEX IF NOT EXISTS i ON t (b);
+CREATE INDEX ON t (lower(b));
+CREATE INDEX ON t (lower(b), a);
+CREATE INDEX ON t ((a + 1));
+CREATE INDEX ON t ((a + 1), (a + 2));
+CREATE INDEX ON t (coalesce(b, ''));
+CREATE INDEX ON t (upper(b), upper(b || 'x'));
+CREATE INDEX ON t ((b::varchar));
+CREATE INDEX ON t (a);
+CREATE INDEX ON t (a);
+CREATE INDEX ON t (a, b) WHERE a > 1;
+CREATE INDEX j ON t (random());
+CREATE INDEX j ON t ((now()));
+CREATE INDEX j ON t (count(a));
+CREATE INDEX j ON t (a) WHERE nope > 1;
+CREATE VIEW v AS SELECT a FROM t;
+CREATE INDEX j ON v (a);
+SELECT indexname FROM pg_indexes WHERE tablename = 't' ORDER BY 1;
+DROP INDEX i;
+DROP INDEX i;
+
+-- case: views
+CREATE TABLE t (a int, b int);
+CREATE VIEW v AS SELECT nope FROM t;
+CREATE VIEW v AS SELECT a FROM nope;
+CREATE VIEW v AS SELECT a, a FROM t;
+CREATE VIEW v (x) AS SELECT a, b FROM t;
+CREATE VIEW v (x, y, z) AS SELECT a, b FROM t;
+CREATE VIEW v2 (x) AS SELECT a, b FROM t;
+CREATE VIEW v2 AS SELECT a FROM t;
+CREATE OR REPLACE VIEW v AS SELECT a FROM t;
+CREATE OR REPLACE VIEW v2 AS SELECT b FROM t;
+CREATE OR REPLACE VIEW v2 AS SELECT a::text FROM t;
+CREATE OR REPLACE VIEW v2 AS SELECT a, b FROM t;
+CREATE OR REPLACE VIEW t AS SELECT 1 AS a;
+DROP TABLE t;
+
+-- case: sequences
+CREATE SEQUENCE s;
+CREATE SEQUENCE s;
+CREATE SEQUENCE s2 INCREMENT 0;
+CREATE SEQUENCE s2 MINVALUE 10 MAXVALUE 5;
+CREATE SEQUENCE s2 START 5 MAXVALUE 3;
+CREATE SEQUENCE s2 MAXVALUE 2;
+SELECT nextval('s2'), nextval('s2'), nextval('s2');
+SELECT currval('s');
+SELECT nextval('nope');
+SELECT setval('s2', 99);
+ALTER SEQUENCE s OWNED BY nope.a;
+CREATE TABLE t (a int);
+ALTER SEQUENCE s OWNED BY t.nope;
+ALTER SEQUENCE s OWNED BY t.a;
+DROP TABLE t;
+SELECT nextval('s');
+
+-- case: schemas
+CREATE SCHEMA a;
+CREATE SCHEMA a;
+CREATE SCHEMA pg_x;
+CREATE TABLE nosuch.t (a int);
+CREATE TABLE a.t (a int CHECK (a > 0), b int UNIQUE);
+CREATE TABLE a.t (a int);
+CREATE INDEX ON a.t (a);
+INSERT INTO a.t VALUES (0, 1);
+INSERT INTO a.t VALUES (1, 1), (2, 1);
+SELECT conname FROM pg_constraint WHERE conrelid = 'a.t'::regclass ORDER BY 1;
+CREATE TABLE t (a int CHECK (a > 0), b int UNIQUE);
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+DROP TABLE a.nope;
+DROP INDEX a.nope;
+DROP SCHEMA nope;
+DROP SCHEMA IF EXISTS nope;
+DROP SCHEMA a;
+DROP TABLE a.t;
+DROP SCHEMA a;
+
+-- case: column declarations that conflict
+CREATE TABLE t (a int NULL PRIMARY KEY);
+CREATE TABLE t (a int PRIMARY KEY NULL);
+CREATE TABLE t (a int NULL GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE t (a serial NULL);
+CREATE TABLE t (a int DEFAULT 1 GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE t (a serial DEFAULT 1);
+CREATE TABLE t (a int DEFAULT 1 GENERATED ALWAYS AS (1) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS IDENTITY GENERATED ALWAYS AS (1) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS IDENTITY GENERATED ALWAYS AS IDENTITY);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (b) STORED GENERATED ALWAYS AS (2) STORED);
+
+-- case: generated columns
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (b) STORED, c int GENERATED ALWAYS AS (a) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (a) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (nope) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (random()) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (sum(b)) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS ((SELECT 1)) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (b > 1) STORED);
+CREATE TABLE t (b int, a int GENERATED ALWAYS AS (b + 1) STORED);
+INSERT INTO t VALUES (1);
+SELECT * FROM t;
+
+-- case: defaults of another type
+CREATE TABLE t (b int DEFAULT true);
+CREATE TABLE t (b boolean DEFAULT 1);
+CREATE TABLE t (b date DEFAULT 1);
+CREATE TABLE t (b int DEFAULT 1.5, c text DEFAULT 'x', d date DEFAULT current_date, e timestamptz DEFAULT now(), f numeric DEFAULT 1);
+CREATE TABLE u (a int UNIQUE, b int UNIQUE DEFAULT a);
+CREATE TABLE u (a int DEFAULT (SELECT 1));
+CREATE TABLE u (a int DEFAULT sum(1));
+CREATE TABLE u (a int DEFAULT row_number() OVER ());
+
+-- case: checks
+CREATE TABLE t (b int CHECK (row_number() OVER () > 1));
+CREATE TABLE t (b int CHECK (b > 1), CHECK (t.nope > 1));
+CREATE TABLE t (b int, CHECK (x.b > 1));
+CREATE TABLE t (b int, CHECK (b IS NOT NULL), CHECK (b IN (1, 2)), CHECK (NOT b = 3 OR b BETWEEN 1 AND 2), CHECK (t.b > 0));
+CREATE TABLE u (b text, CONSTRAINT x CHECK (b > '1'), CONSTRAINT x CHECK (b > '3'));
+CREATE TABLE u (b text, CONSTRAINT x CHECK (b > '1'), CONSTRAINT x UNIQUE (b));
+CREATE TABLE u (a int, b text, UNIQUE (a), PRIMARY KEY (nope), CHECK (nope2 > 1));
+INSERT INTO t VALUES (3);
+
+-- case: a foreign key to its own table
+CREATE TABLE t1 (a int REFERENCES t1 (a));
+CREATE TABLE t2 (a int UNIQUE REFERENCES t2 (a));
+CREATE TABLE t3 (a int REFERENCES t3);
+CREATE TABLE t4 (a int PRIMARY KEY, b text REFERENCES t4);
+CREATE TABLE t5 (a int PRIMARY KEY, b int REFERENCES t5, c int, FOREIGN KEY (c) REFERENCES t5 (c));
+CREATE TABLE t6 (a int PRIMARY KEY, FOREIGN KEY (a, a) REFERENCES t6 (a, a));
+CREATE TABLE t7 (a int, b int, c int, d int, PRIMARY KEY (a, b), FOREIGN KEY (c, d) REFERENCES t7 (b, a), FOREIGN KEY (c, d) REFERENCES t7);
+
+-- case: index predicates and expressions
+CREATE TABLE t (a int, b text);
+CREATE INDEX ON t (a) WHERE a;
+CREATE INDEX ON t (a) WHERE sum(a) > 1;
+CREATE INDEX ON t (a) WHERE a = (SELECT 1);
+CREATE INDEX ON t (a) WHERE a IN (SELECT 1);
+CREATE INDEX ON t ((sum(a)));
+CREATE INDEX ON t ((row_number() OVER ()));
+CREATE INDEX ON t (a) WHERE random() > 1;
+CREATE INDEX ON t (nope);
+CREATE INDEX ON t (a) WHERE nope IS NULL;
+CREATE INDEX ON t ((nope + 1));
+CREATE INDEX i ON t (a, a);
+CREATE INDEX ON t (lower(b)) WHERE a > 1 AND b IS NOT NULL;
+CREATE SEQUENCE s;
+CREATE INDEX ON s (last_value);
+CREATE INDEX ON i (a);
+SELECT indexname FROM pg_indexes WHERE tablename = 't' ORDER BY 1;
+
+-- case: alter of another kind of relation
+CREATE TABLE t (a int, b text);
+CREATE INDEX i ON t (a);
+CREATE VIEW v AS SELECT a FROM t;
+CREATE SEQUENCE s;
+ALTER TABLE v ADD COLUMN c int;
+ALTER TABLE v DROP COLUMN a;
+ALTER TABLE v ALTER a TYPE text;
+ALTER TABLE v ALTER a SET NOT NULL;
+ALTER TABLE v ALTER a DROP NOT NULL;
+ALTER TABLE v ADD CHECK (a > 0);
+ALTER TABLE v ADD UNIQUE (a);
+ALTER TABLE v ADD FOREIGN KEY (a) REFERENCES t;
+ALTER TABLE v DROP CONSTRAINT x;
+ALTER TABLE i ADD COLUMN c int;
+ALTER TABLE i ALTER a SET DEFAULT 1;
+ALTER TABLE i ALTER a DROP DEFAULT;
+ALTER TABLE s ADD COLUMN c int;
+ALTER TABLE s DROP COLUMN c;
+
+-- case: the types of a foreign key when a column changes
+CREATE TABLE p (a int PRIMARY KEY, b text UNIQUE);
+CREATE TABLE c (a int REFERENCES p, b text REFERENCES p (b));
+ALTER TABLE c ALTER a TYPE text;
+ALTER TABLE p ALTER a TYPE text;
+ALTER TABLE c ALTER a TYPE bigint;
+ALTER TABLE p ALTER b TYPE varchar(10);
+ALTER TABLE p ALTER b TYPE int USING b::int;
+INSERT INTO p VALUES (1, 'x');
+INSERT INTO c VALUES (1, 'x');
+INSERT INTO c VALUES (2, 'x');
+
+-- case: alter type
+CREATE TABLE t (a text, b int, c int DEFAULT 5, CHECK (b > 0));
+INSERT INTO t VALUES ('x', 1, 2);
+ALTER TABLE t ALTER a TYPE int;
+ALTER TABLE t ALTER a TYPE int USING a::int;
+ALTER TABLE t ALTER a TYPE int USING length(a);
+ALTER TABLE t ALTER a TYPE text USING nope;
+ALTER TABLE t ALTER b TYPE date;
+ALTER TABLE t ALTER c TYPE boolean;
+ALTER TABLE t ALTER c TYPE text USING sum(c);
+ALTER TABLE t ALTER c TYPE text USING (SELECT 1);
+ALTER TABLE t ALTER c TYPE nosuch;
+ALTER TABLE t ALTER nope TYPE int;
+ALTER TABLE t ALTER c TYPE text;
+INSERT INTO t (a, b) VALUES (1, 2);
+SELECT * FROM t ORDER BY b;
+
+-- case: dropping with IF EXISTS and wrong names
+CREATE TABLE t (a int);
+CREATE VIEW v AS SELECT a FROM t;
+CREATE INDEX i ON t (a);
+DROP TABLE nope;
+DROP TABLE IF EXISTS nope, t;
+DROP TABLE IF EXISTS v;
+DROP VIEW IF EXISTS t;
+DROP INDEX IF EXISTS nope;
+DROP INDEX IF EXISTS v;
+DROP SEQUENCE IF EXISTS nope, i;
+DROP TABLE t, t CASCADE;
+DROP VIEW v;
+DROP TABLE a.b;
+DROP TABLE IF EXISTS a.b;
+
+-- case: not null constraints
+CREATE TABLE t (a int, b int NOT NULL);
+ALTER TABLE t ADD CONSTRAINT ann NOT NULL a;
+ALTER TABLE t ADD NOT NULL b;
+ALTER TABLE t ADD CONSTRAINT x NOT NULL b;
+ALTER TABLE t ADD NOT NULL nope;
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+INSERT INTO t VALUES (NULL, 1);
+ALTER TABLE t DROP CONSTRAINT ann;
+INSERT INTO t VALUES (NULL, 1);
+ALTER TABLE t ADD NOT NULL a;
+CREATE TABLE u (a int, CONSTRAINT z NOT NULL a, NOT NULL a);
+CREATE TABLE u (a int, CONSTRAINT z NOT NULL a);
+SELECT conname FROM pg_constraint WHERE conrelid = 'u'::regclass ORDER BY 1;
+
+-- case: alter type used by a view
+CREATE TABLE t (a int, b text, c int, g int GENERATED ALWAYS AS (c + 1) STORED);
+CREATE VIEW v AS SELECT a FROM t;
+CREATE VIEW v2 AS SELECT b FROM t WHERE b <> '';
+ALTER TABLE t ALTER COLUMN a TYPE bigint;
+ALTER TABLE t ALTER COLUMN b TYPE varchar(10);
+ALTER TABLE t ALTER COLUMN c TYPE bigint;
+ALTER TABLE t ALTER COLUMN g TYPE bigint;
+ALTER TABLE t ALTER COLUMN a TYPE int;
+DROP VIEW v, v2;
+ALTER TABLE t ALTER COLUMN a TYPE bigint;
+CREATE VIEW v3 AS SELECT * FROM t;
+ALTER TABLE t ALTER a TYPE text;
+ALTER TABLE t ALTER nope TYPE text;
+CREATE VIEW v4 AS SELECT 1 AS x FROM t;
+ALTER TABLE v4 ALTER x TYPE text;
+CREATE SCHEMA s;
+CREATE TABLE s.u (a int);
+CREATE VIEW s.w AS SELECT a FROM s.u;
+ALTER TABLE s.u ALTER a TYPE bigint;
+
+-- case: alter type of keys and checks
+CREATE TABLE p (a int PRIMARY KEY, b int UNIQUE, c int CHECK (c > 0));
+CREATE TABLE q (a int REFERENCES p, b int REFERENCES p (b));
+INSERT INTO p VALUES (1, 2, 3);
+INSERT INTO q VALUES (1, 2);
+ALTER TABLE p ALTER b TYPE bigint;
+ALTER TABLE p ALTER b TYPE text;
+ALTER TABLE q ALTER b TYPE text;
+ALTER TABLE p ALTER c TYPE bigint;
+SELECT * FROM p;
+
+-- case: wrong kind of object
+CREATE TABLE t (a int);
+CREATE VIEW v AS SELECT 1 AS x;
+CREATE INDEX i ON t (a);
+CREATE SEQUENCE s;
+DROP TABLE v;
+DROP TABLE i;
+DROP TABLE s;
+DROP VIEW t;
+DROP VIEW i;
+DROP VIEW s;
+DROP INDEX t;
+DROP INDEX v;
+DROP INDEX s;
+DROP SEQUENCE t;
+DROP SEQUENCE v;
+DROP SEQUENCE i;
+DROP TABLE IF EXISTS v;
+DROP VIEW IF EXISTS t;
+DROP INDEX IF EXISTS t;
+DROP SEQUENCE IF EXISTS t;
+DROP TABLE nope;
+DROP VIEW nope;
+DROP INDEX nope;
+DROP SEQUENCE nope;
+DROP TABLE t, v;
+DROP TABLE nosuch.t;
+DROP TABLE IF EXISTS nosuch.t;
+DROP TYPE nope;
+DROP SCHEMA nope;
+CREATE SCHEMA z;
+CREATE VIEW z.v AS SELECT 1 AS a;
+DROP TABLE z.v;
+DROP TABLE z.nope;
+DROP INDEX z.nope;
+ALTER TABLE i ADD COLUMN x int;
+ALTER TABLE s ADD COLUMN x int;
+ALTER TABLE v ADD COLUMN x int;
+ALTER SEQUENCE t RESTART;
+
+-- case: could not create unique index
+CREATE TABLE t (a int, b text, c numeric(5,2), d date);
+INSERT INTO t VALUES (1, 'x', 1.5, '2020-01-01'), (1, 'X', 1.50, '2020-01-01'), (2, 'x', 3, NULL), (3, NULL, 4, NULL);
+CREATE UNIQUE INDEX i ON t (a);
+CREATE UNIQUE INDEX ON t (b);
+CREATE UNIQUE INDEX i ON t (lower(b), a);
+CREATE UNIQUE INDEX i ON t (lower(b)) WHERE a < 3;
+CREATE UNIQUE INDEX i ON t (a, c);
+CREATE UNIQUE INDEX i ON t (d);
+CREATE UNIQUE INDEX i ON t ((a + 1));
+CREATE UNIQUE INDEX i ON t ((a > 1), a);
+ALTER TABLE t ADD UNIQUE (a);
+ALTER TABLE t ADD UNIQUE (a, d);
+ALTER TABLE t ADD PRIMARY KEY (a);
+ALTER TABLE t ADD CONSTRAINT zz PRIMARY KEY (a, c);
+ALTER TABLE t ADD CONSTRAINT zz UNIQUE (a, c);
+ALTER TABLE t ADD PRIMARY KEY (b);
+CREATE UNIQUE INDEX i ON t (b, a);
+CREATE UNIQUE INDEX i ON t (a DESC);
+ALTER TABLE t ALTER a TYPE int, ADD UNIQUE (c);
+
+-- case: unique index on an expression
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE t (a text, m mood, n int, d date, f float8);
+CREATE UNIQUE INDEX i ON t (lower(a));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+INSERT INTO t VALUES ('x', 'ok', 1, '2020-02-01', 1.5);
+UPDATE t SET a = 'x';
+INSERT INTO t VALUES ('y', 'ok', 1, '2020-02-01', 1.5);
+UPDATE t SET a = 'x';
+DROP INDEX i;
+DELETE FROM t WHERE a = 'y';
+CREATE UNIQUE INDEX i ON t ((m > 'ok'::mood));
+INSERT INTO t VALUES ('x', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t ((n + 1), a);
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t ((d + 1));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t ((f * 2));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t ((a || '-' || n::text));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t (coalesce(a, 'z'), length(a));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+DROP INDEX i;
+CREATE UNIQUE INDEX i ON t ((n = 1));
+INSERT INTO t VALUES ('X', 'ok', 1, '2020-02-01', 1.5);
+CREATE TABLE "T b" ("A a" text, "B" int);
+CREATE UNIQUE INDEX j ON "T b" ("A a", (upper("A a")), "B");
+INSERT INTO "T b" VALUES ('q', 1);
+INSERT INTO "T b" VALUES ('q', 1);
+
+-- case: names of checks
+CREATE TABLE p (a int, m int, CHECK (m > 0), CHECK (a > m), CHECK (m < 100), CHECK (a < 1000 AND m <> 5), CHECK (1 > 0));
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'p'::regclass ORDER BY 1;
+INSERT INTO p VALUES (1, -1);
+INSERT INTO p VALUES (1, 2);
+INSERT INTO p VALUES (500, 200);
+INSERT INTO p VALUES (2000, 1);
+ALTER TABLE p DROP CONSTRAINT p_m_check;
+ALTER TABLE p DROP CONSTRAINT p_check;
+ALTER TABLE p ADD CHECK (m > 0);
+ALTER TABLE p ADD CHECK (m > 1);
+ALTER TABLE p ADD CHECK (a > m);
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'p'::regclass ORDER BY 1;
+CREATE TABLE q (a int CHECK (a > 0) CHECK (a < 10), b int CHECK (b > 0), CHECK (a > 1), CHECK (b <> a));
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'q'::regclass ORDER BY 1;
+CREATE TABLE r (a int CHECK (a > b), b int, CONSTRAINT r_a_check CHECK (a > 3), CHECK (a <> 7), CONSTRAINT r_check CHECK (b > 1), CHECK (a <> b));
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'r'::regclass ORDER BY 1;
+CREATE TABLE s (a int, CONSTRAINT x CHECK (a > 0), CONSTRAINT x CHECK (a > 1));
+
+-- case: long names
+CREATE TABLE this_is_a_very_long_table_name_for_a_test_of_names (this_is_a_long_column_name_one int, this_is_a_long_column_name_two int, UNIQUE (this_is_a_long_column_name_one, this_is_a_long_column_name_two), CHECK (this_is_a_long_column_name_one > 0), CHECK (this_is_a_long_column_name_one > this_is_a_long_column_name_two), PRIMARY KEY (this_is_a_long_column_name_two), FOREIGN KEY (this_is_a_long_column_name_one) REFERENCES this_is_a_very_long_table_name_for_a_test_of_names);
+SELECT conname FROM pg_constraint WHERE conrelid = 'this_is_a_very_long_table_name_for_a_test_of_names'::regclass ORDER BY 1;
+INSERT INTO this_is_a_very_long_table_name_for_a_test_of_names VALUES (0, 0);
+INSERT INTO this_is_a_very_long_table_name_for_a_test_of_names VALUES (1, 2);
+INSERT INTO this_is_a_very_long_table_name_for_a_test_of_names VALUES (5, 1);
+CREATE INDEX ON this_is_a_very_long_table_name_for_a_test_of_names (this_is_a_long_column_name_one, this_is_a_long_column_name_two);
+SELECT indexname FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1;
+CREATE TABLE this_is_a_very_long_table_name_for_a_test_of_names2 (this_is_a_long_serial_name serial);
+SELECT relname FROM pg_class WHERE relkind = 'S';
+
+-- case: names that collide
+CREATE TABLE t (a int, b int, UNIQUE (a, b), UNIQUE (b, a), UNIQUE (a), UNIQUE (b));
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+CREATE TABLE t_a_key (x int);
+CREATE TABLE u_a_key (x int);
+CREATE TABLE u (a int UNIQUE, b int);
+SELECT conname FROM pg_constraint WHERE conrelid = 'u'::regclass ORDER BY 1;
+INSERT INTO u VALUES (1), (1);
+CREATE TABLE f (a int REFERENCES u (a), FOREIGN KEY (a) REFERENCES u (a), CHECK (a > 0));
+SELECT conname FROM pg_constraint WHERE conrelid = 'f'::regclass ORDER BY 1;
+INSERT INTO f VALUES (9);
+CREATE TABLE a_b (c int UNIQUE);
+CREATE TABLE a (b_c int UNIQUE);
+SELECT conrelid::regclass::text, conname FROM pg_constraint WHERE conrelid IN ('a'::regclass, 'a_b'::regclass) ORDER BY 2;
+CREATE TABLE w_pkey (x int);
+CREATE TABLE w (a int PRIMARY KEY);
+SELECT conname FROM pg_constraint WHERE conrelid = 'w'::regclass AND contype = 'p';
+INSERT INTO w VALUES (1), (1);
+CREATE TABLE y_a_seq (x int);
+CREATE TABLE y (a serial);
+SELECT relname FROM pg_class WHERE relname LIKE 'y%' ORDER BY 1;
+CREATE TABLE dup (a int, UNIQUE (a), UNIQUE (a));
+SELECT conname FROM pg_constraint WHERE conrelid = 'dup'::regclass ORDER BY 1;
+CREATE TABLE dup2 (a int CONSTRAINT k1 UNIQUE CONSTRAINT k2 UNIQUE);
+SELECT conname FROM pg_constraint WHERE conrelid = 'dup2'::regclass ORDER BY 1;
+CREATE TABLE dup3 (a int PRIMARY KEY, UNIQUE (a));
+SELECT conname FROM pg_constraint WHERE conrelid = 'dup3'::regclass AND contype <> 'n' ORDER BY 1;
+
+-- case: a sequence others use
+CREATE SEQUENCE s;
+CREATE TABLE t (a int DEFAULT nextval('s'), b int);
+CREATE TABLE u (z int, a bigint DEFAULT nextval('s') + 1);
+DROP SEQUENCE s;
+DROP SEQUENCE IF EXISTS s;
+CREATE VIEW v AS SELECT nextval('s') AS n;
+DROP SEQUENCE s;
+SET client_min_messages = notice;
+DROP SEQUENCE s CASCADE;
+INSERT INTO t (b) VALUES (1);
+SELECT * FROM t;
+SELECT table_name, column_default FROM information_schema.columns WHERE table_name IN ('t', 'u') ORDER BY 1, 2;
+CREATE TABLE w (a serial, b int);
+DROP SEQUENCE w_a_seq;
+CREATE TABLE x (a int DEFAULT nextval('w_a_seq'));
+DROP TABLE w;
+DROP SEQUENCE w_a_seq CASCADE;
+INSERT INTO w (b) VALUES (1);
+SELECT * FROM w;
+CREATE TABLE i (a int GENERATED ALWAYS AS IDENTITY);
+DROP SEQUENCE i_a_seq;
+DROP SEQUENCE i_a_seq CASCADE;
+CREATE TABLE y (a serial);
+CREATE TABLE z (a int DEFAULT nextval('y_a_seq'));
+DROP TABLE y;
+DROP TABLE y CASCADE;
+INSERT INTO z DEFAULT VALUES;
+SELECT * FROM z;
+CREATE TABLE y (a serial, b int);
+CREATE TABLE z2 (a int DEFAULT nextval('y_a_seq'));
+ALTER TABLE y DROP COLUMN a;
+ALTER TABLE y DROP COLUMN a CASCADE;
+
+-- case: drop schema
+CREATE SCHEMA x;
+CREATE TABLE x.t (a int PRIMARY KEY, b text);
+CREATE VIEW v AS SELECT a FROM x.t;
+CREATE TABLE c (a int REFERENCES x.t);
+CREATE SEQUENCE x.s;
+CREATE TABLE d (a int DEFAULT nextval('x.s'));
+CREATE VIEW x.w AS SELECT b FROM x.t;
+CREATE VIEW v2 AS SELECT * FROM v;
+DROP SCHEMA x;
+SET client_min_messages = notice;
+DROP SCHEMA x RESTRICT;
+DROP SCHEMA x CASCADE;
+SELECT relname, relkind FROM pg_class WHERE relnamespace = 'public'::regnamespace ORDER BY 1;
+INSERT INTO c VALUES (4);
+INSERT INTO d DEFAULT VALUES;
+CREATE SCHEMA e;
+DROP SCHEMA e;
+CREATE SCHEMA e;
+CREATE TABLE e.t (a int);
+DROP SCHEMA e;
+DROP SCHEMA e CASCADE;
+CREATE SCHEMA e1;
+CREATE SCHEMA e2;
+CREATE TABLE e1.t (a int);
+CREATE VIEW e2.v AS SELECT * FROM e1.t;
+DROP SCHEMA e1, e2;
+DROP SCHEMA e1, e2 CASCADE;
+DROP SCHEMA IF EXISTS e1;
+
+-- case: a view that groups by a key
+CREATE TABLE t (a int PRIMARY KEY, b int, c int);
+CREATE TABLE u (a int, b int, PRIMARY KEY (a, b));
+CREATE VIEW v AS SELECT a, b, count(*) FROM t GROUP BY a;
+CREATE VIEW v1 AS SELECT a, count(*) FROM t GROUP BY a;
+CREATE VIEW v2 AS SELECT t.a, t.c FROM t JOIN u ON t.a = u.a GROUP BY t.a;
+ALTER TABLE t DROP CONSTRAINT t_pkey;
+SET client_min_messages = notice;
+ALTER TABLE t DROP CONSTRAINT t_pkey CASCADE;
+SELECT viewname FROM pg_views WHERE schemaname = 'public' ORDER BY 1;
+
+-- case: several actions with cascade
+CREATE TABLE t (a int PRIMARY KEY, b int, c int UNIQUE, d int);
+CREATE VIEW v1 AS SELECT b FROM t;
+CREATE VIEW v2 AS SELECT d FROM t;
+CREATE TABLE f (c int REFERENCES t (c));
+SET client_min_messages = notice;
+ALTER TABLE t DROP COLUMN b CASCADE, DROP COLUMN d;
+ALTER TABLE t DROP COLUMN b CASCADE, DROP COLUMN d CASCADE;
+ALTER TABLE t ADD x int, DROP CONSTRAINT t_c_key CASCADE, ADD y int;
+SELECT * FROM t;
+ALTER TABLE t DROP COLUMN IF EXISTS q, ADD COLUMN IF NOT EXISTS a int;
+
+-- case: deferred at commit
+CREATE TABLE p (a int PRIMARY KEY);
+CREATE TABLE c (a int REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+BEGIN;
+INSERT INTO c VALUES (1);
+COMMIT;
+SELECT * FROM c;
+BEGIN;
+INSERT INTO p VALUES (5);
+COMMIT;
+SELECT * FROM p;
+INSERT INTO c VALUES (7);
+SELECT * FROM c;
+
+-- case: order of the violations
+CREATE TABLE p (a int PRIMARY KEY);
+CREATE TABLE c (n int, a int REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+CREATE TABLE d (n int, a int REFERENCES p DEFERRABLE INITIALLY DEFERRED, b text);
+INSERT INTO p VALUES (1), (2);
+BEGIN;
+INSERT INTO d VALUES (1, 9);
+INSERT INTO c VALUES (1, 8), (2, 7);
+INSERT INTO p VALUES (9), (8);
+COMMIT;
+SELECT count(*) FROM c;
+INSERT INTO c VALUES (1, 3), (1, 4);
+BEGIN;
+INSERT INTO c VALUES (1, 1);
+COMMIT;
+BEGIN;
+DELETE FROM p WHERE a = 1;
+COMMIT;
+SELECT * FROM p ORDER BY 1;
+DELETE FROM p WHERE a = 1;
+BEGIN;
+SAVEPOINT s;
+INSERT INTO c VALUES (1, 30);
+ROLLBACK TO s;
+INSERT INTO d VALUES (1, 31);
+SET CONSTRAINTS ALL IMMEDIATE;
+ROLLBACK;
+BEGIN;
+INSERT INTO d VALUES (1, 31);
+COMMIT AND CHAIN;
+BEGIN;
+UPDATE c SET a = 5;
+UPDATE p SET a = 6 WHERE a = 2;
+UPDATE c SET a = 6;
+COMMIT;
+SELECT * FROM c;
+
+-- case: two columns
+CREATE TABLE p (a int, b text, PRIMARY KEY (a, b));
+CREATE TABLE c (x int, y text, FOREIGN KEY (x, y) REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO p VALUES (1, 'x');
+INSERT INTO c VALUES (1, 'x');
+BEGIN;
+INSERT INTO c VALUES (1, 'z');
+DELETE FROM p;
+COMMIT;
+BEGIN;
+DELETE FROM p;
+INSERT INTO c VALUES (1, 'z');
+END;
+SELECT * FROM p;
+
+-- case: names given and made
+CREATE TABLE r (a int CHECK (a > b), b int, CONSTRAINT r_a_check CHECK (a > 3), CHECK (a <> 7), CONSTRAINT r_check2 CHECK (b > 1), CHECK (a <> b));
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'r'::regclass ORDER BY 1;
+CREATE TABLE s (a int, CONSTRAINT x CHECK (a > 0), CONSTRAINT x CHECK (a > 1));
+CREATE TABLE r0 (a int CHECK (a > b), b int, CONSTRAINT r0_check CHECK (b > 1));
+CREATE TABLE r1 (a int, CONSTRAINT r1_check CHECK (a > 1), b int CHECK (a > b));
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'r1'::regclass ORDER BY 1;
+CREATE TABLE s2 (a int, CONSTRAINT y UNIQUE (a), CONSTRAINT y FOREIGN KEY (a) REFERENCES s2 (a));
+CREATE TABLE s3 (a int, b int, CONSTRAINT y1 UNIQUE (a), CONSTRAINT y1 UNIQUE (b));
+CREATE TABLE s4 (a int UNIQUE, CONSTRAINT kk UNIQUE (a), PRIMARY KEY (a), UNIQUE (a));
+SELECT conname, contype FROM pg_constraint WHERE conrelid = 's4'::regclass ORDER BY 1;
+CREATE TABLE s5 (a int, UNIQUE (a), CONSTRAINT kk5 UNIQUE (a));
+SELECT conname, contype FROM pg_constraint WHERE conrelid = 's5'::regclass ORDER BY 1;
+CREATE TABLE s6 (a int CONSTRAINT kk5 PRIMARY KEY);
+CREATE TABLE s8 (a int CONSTRAINT s8 PRIMARY KEY, b int CHECK (b > 0));
+CREATE TABLE a_b (c int CHECK (c > 0), d int NOT NULL);
+CREATE TABLE a (b_c int CHECK (b_c > 0), b_d int NOT NULL);
+SELECT conname, contype FROM pg_constraint WHERE conrelid = 'a'::regclass ORDER BY 1;
+CREATE INDEX ON a (b_c, abs(b_c), (b_c+1), (b_c+2), abs(b_d), (b_d::text), (CASE WHEN b_d > 1 THEN b_c END), greatest(b_c, 1), nullif(b_c, 1), (b_d IS NULL), (-b_c));
+SELECT indexname FROM pg_indexes WHERE tablename = 'a' ORDER BY 1;
+CREATE TABLE cc (a int, CONSTRAINT c1 CHECK (a > 0));
+CREATE TABLE dd (a int, CONSTRAINT c1 CHECK (a > 0));
+CREATE TABLE ee (a int, CONSTRAINT dd UNIQUE (a));
+CREATE TABLE ee (a int, CONSTRAINT dd CHECK (a>0));
+CREATE TABLE ff (a int, CONSTRAINT ff_a_fkey CHECK (a > 1), FOREIGN KEY (a) REFERENCES s5 (a), CONSTRAINT ff_a_fkey1 FOREIGN KEY (a) REFERENCES s5 (a));
+
+-- case: names after a rename
+CREATE TABLE t (a int PRIMARY KEY, b int UNIQUE, c int NOT NULL CHECK (c > 0), FOREIGN KEY (b) REFERENCES t);
+CREATE INDEX ON t (c);
+ALTER TABLE t RENAME TO u;
+ALTER TABLE u RENAME b TO bb;
+ALTER TABLE u RENAME c TO cc;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'u'::regclass ORDER BY 1;
+INSERT INTO u VALUES (1, 2, 3);
+INSERT INTO u VALUES (1, 1, 3);
+INSERT INTO u VALUES (1, 1, -3);
+CREATE TABLE t (a int PRIMARY KEY, b int UNIQUE, c int NOT NULL CHECK (c > 0), FOREIGN KEY (b) REFERENCES t);
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace ORDER BY 1;
+ALTER TABLE u DROP CONSTRAINT t_b_fkey;
+ALTER TABLE u DROP CONSTRAINT t_b_key;
+ALTER TABLE u DROP CONSTRAINT t_pkey;
+ALTER TABLE t DROP CONSTRAINT t_b_key1;
+SELECT conname FROM pg_constraint WHERE conrelid IN ('u'::regclass, 't'::regclass) ORDER BY 1;
+
+-- case: names of ALTER TABLE ADD
+CREATE TABLE t (a int, b int);
+ALTER TABLE t ADD COLUMN c int CHECK (c > 0) CHECK (a > c);
+ALTER TABLE t ADD COLUMN d int CONSTRAINT dd NOT NULL;
+ALTER TABLE t ADD CHECK (c > 0);
+ALTER TABLE t ADD UNIQUE (a);
+ALTER TABLE t ADD UNIQUE (a);
+ALTER TABLE t ADD FOREIGN KEY (b) REFERENCES t (a);
+ALTER TABLE t ADD FOREIGN KEY (b) REFERENCES t (a);
+ALTER TABLE t ADD CONSTRAINT dd CHECK (a > 0);
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+ALTER TABLE t DROP CONSTRAINT t_b_fkey;
+INSERT INTO t VALUES (3, 5, 1, 1);
+ALTER TABLE t DROP CONSTRAINT t_b_fkey1;
+INSERT INTO t VALUES (3, 5, 1, 1);
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1;
+
+-- case: checks that are not made
+CREATE TABLE k (z timestamptz, a int, b bigint, n numeric, y text, CHECK (to_char(z, 'TZ') <> ''), CONSTRAINT g CHECK (gcd(a, 0) > 0), CHECK (lcm(b, 2) >= 0), CHECK ((z AT TIME ZONE 'UTC') IS NOT NULL), CHECK (y IS NULL OR timezone(y, z) IS NOT NULL), CHECK (gcd(n, a) > 0), CHECK (lcm(b, a) >= 0), CHECK (z AT TIME ZONE 'UTC' AT TIME ZONE 'EST' > z));
+SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'k'::regclass AND contype = 'c' ORDER BY conname, 1;
+CREATE TABLE span (a date, b date CHECK (b > a));
+SELECT conname FROM pg_constraint WHERE conrelid = 'span'::regclass;
+
+-- case: a check of ALTER TABLE by the types of its operands
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE t (m mood, j jsonb, n numeric);
+INSERT INTO t VALUES ('ok', '{"a": "b"}', 1);
+ALTER TABLE t ADD CHECK (m > 'ok');
+ALTER TABLE t ADD CHECK (n > 1.5);
+ALTER TABLE t ADD CHECK (m > 'sad'), ADD CHECK (j->>'a' = 'b'), ADD CHECK (n < 1.5);
+INSERT INTO t VALUES ('happy', '{"a": "b"}', 1.2);
+INSERT INTO t VALUES ('happy', '{"a": "b"}', 1.7);
+INSERT INTO t VALUES ('happy', '{"a": "c"}', 1.2);
+INSERT INTO t VALUES ('sad', '{"a": "b"}', 1.2);
+ALTER TABLE t DROP CONSTRAINT t_n_check;
+ALTER TABLE t ALTER n TYPE boolean USING n > 1.1;
+SELECT * FROM t;
+
+-- case: defaults
+CREATE TABLE t (n int, a int DEFAULT 1.5, b boolean DEFAULT 'f', c numeric DEFAULT 1, d bigint DEFAULT 2.5, e smallint DEFAULT -1.5, f date DEFAULT '2020-01-02', g text DEFAULT 5);
+INSERT INTO t VALUES (1);
+SELECT * FROM t;
+CREATE TABLE u (n int, d date DEFAULT current_date);
+INSERT INTO u VALUES (1);
+SELECT d = current_date FROM u;
+CREATE VIEW v AS SELECT current_date = d AS x FROM u;
+SELECT * FROM v;
+SELECT pg_get_viewdef('v'::regclass);
+SELECT column_default FROM information_schema.columns WHERE table_name = 'u' ORDER BY ordinal_position;
+CREATE VIEW w (x) AS SELECT n, a FROM t;
+SELECT * FROM w;
+SELECT pg_get_viewdef('w'::regclass);
+
+-- case: what views of other schemas and CTEs name
+CREATE SCHEMA s;
+CREATE TABLE s.t (a int, b text);
+CREATE TABLE t (a int, c text[]);
+CREATE VIEW v1 AS SELECT t.a, x.b FROM t JOIN s.t x ON x.a = t.a;
+CREATE VIEW v2 AS WITH q AS (SELECT a FROM t), r(z) AS (SELECT a FROM q) SELECT z, (SELECT count(*) FROM s.t WHERE s.t.a = r.z) AS n FROM r;
+CREATE VIEW v3 AS SELECT a, u FROM t, unnest(c) AS u;
+CREATE VIEW v4 AS SELECT g, t.* FROM generate_series(1, 3) g LEFT JOIN t ON t.a = g;
+CREATE VIEW v5 AS SELECT relname FROM pg_class WHERE relkind = 'r';
+CREATE VIEW v6 AS SELECT table_name FROM information_schema.tables;
+CREATE VIEW v7 AS SELECT t.a, l.b FROM t, LATERAL (SELECT b FROM s.t WHERE s.t.a = t.a) l;
+CREATE VIEW v8 AS SELECT a FROM t UNION SELECT a FROM s.t ORDER BY a;
+CREATE VIEW v9 AS SELECT a, row_number() OVER (PARTITION BY a ORDER BY a) FROM t;
+CREATE VIEW va AS SELECT a, count(*) FROM v1 GROUP BY a HAVING count(*) > 1;
+CREATE VIEW vc AS SELECT a FROM t, s.t;
+CREATE VIEW ve AS WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r;
+CREATE VIEW vf AS VALUES (1, 'a'), (2, 'b');
+SELECT * FROM vf;
+SELECT viewname FROM pg_views WHERE schemaname = 'public' ORDER BY 1;
+
+-- case: what materialized views depend on
+SET client_min_messages = notice;
+CREATE SCHEMA s;
+CREATE TABLE t (id int PRIMARY KEY, a text, n int);
+INSERT INTO t VALUES (1, 'x', 5), (2, 'x', 6);
+CREATE MATERIALIZED VIEW m AS SELECT id, a, count(*) AS c FROM t GROUP BY id;
+CREATE MATERIALIZED VIEW s.sm AS SELECT id, n FROM t;
+CREATE VIEW v AS SELECT * FROM s.sm;
+ALTER TABLE t ALTER COLUMN n TYPE bigint;
+ALTER TABLE t DROP CONSTRAINT t_pkey;
+ALTER TABLE t DROP COLUMN n;
+CREATE SEQUENCE q;
+DROP SCHEMA s;
+DROP TABLE t;
+DROP TABLE m;
+DROP VIEW m;
+DROP INDEX m;
+DROP SEQUENCE m;
+DROP MATERIALIZED VIEW q;
+DROP MATERIALIZED VIEW v;
+DROP MATERIALIZED VIEW t;
+DROP MATERIALIZED VIEW t_pkey;
+CREATE TABLE r (x int REFERENCES m (id));
+CREATE UNIQUE INDEX dup ON m (a);
+CREATE TABLE m (x int);
+CREATE SEQUENCE m;
+CREATE INDEX m ON t (a);
+ALTER TABLE m ADD CHECK (id > 0);
+ALTER TABLE m RENAME TO m2;
+REFRESH MATERIALIZED VIEW m2;
+SELECT relname, relkind, relchecks FROM pg_class WHERE relname IN ('m', 'm2', 'sm') ORDER BY 1;
+SELECT conname FROM pg_constraint WHERE conrelid = 'm2'::regclass;
+DROP SCHEMA s CASCADE;
+ALTER TABLE t DROP CONSTRAINT t_pkey CASCADE;
+SELECT relname, relkind FROM pg_class WHERE relname IN ('m', 'm2', 'sm', 'v', 't') ORDER BY 1;
+
+-- case: names and errors through views
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (id int, m mood, a inet, CHECK (m > 'sad'), CHECK (a << '10/8' OR id > 5), UNIQUE (m, a));
+CREATE UNIQUE INDEX pe ON p ((m > 'ok'), (host(a)));
+CREATE VIEW v AS SELECT id, m, a FROM p WHERE id < 100 WITH CHECK OPTION;
+INSERT INTO v VALUES (1, 'happy', '10.0.0.1');
+INSERT INTO v VALUES (2, 'sad', '10.0.0.1');
+INSERT INTO v VALUES (2, 'ok', '11.0.0.1');
+INSERT INTO v VALUES (2, 'ok', '10.0.0.1');
+INSERT INTO v VALUES (2, 'happy', '10.0.0.1/8');
+INSERT INTO v VALUES (200, 'ok', '10.0.0.3');
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'p'::regclass AND contype <> 'n' ORDER BY 1;
+ALTER TABLE p ALTER COLUMN m TYPE text;
+ALTER TABLE v ALTER COLUMN m TYPE text;
+DROP TABLE v;
+ALTER TABLE p DROP CONSTRAINT p_m_check;
+INSERT INTO v VALUES (3, 'sad', '10.0.0.3');

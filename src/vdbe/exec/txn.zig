@@ -46,7 +46,15 @@ pub fn opAutoCommit(e: *Exec, op: *OpFor(.AutoCommit)) Error!Flow {
             aux.vdbeError(v, "cannot commit transaction - SQL statements in progress", .{});
             return error.Busy;
         } else {
-            aux.checkFkDeferred(v) catch |err| return fkReturn(e, err);
+            aux.checkFkDeferred(v) catch |err| {
+                if (!@import("../../dialect/dialect.zig").spec(v.xq_lang.dialect).hooks.commit_ends) return fkReturn(e, err);
+                // xqlite: PostgreSQL's COMMIT that fails rolls back.
+                main_mod.rollbackAll(db, error.AbortRollback);
+                db.auto_commit = true;
+                aux.halt(v) catch {};
+                main_mod.closeSavepoints(db);
+                return fkReturn(e, err);
+            };
             db.auto_commit = desired;
         }
         aux.halt(v) catch {
@@ -77,7 +85,7 @@ pub fn opAutoCommit(e: *Exec, op: *OpFor(.AutoCommit)) Error!Flow {
 
 /// A deferred foreign key constraint failed at a commit: unlike other
 /// errors, it leaves the run with its code (goto vdbe_return), so that
-/// the transaction stays open.
+/// the transaction stays open (but for Hooks.commit_ends).
 fn fkReturn(e: *Exec, err: aux.FkError) Flow {
     e.rc = int.resultCode(err, e.v.rc);
     return .ret;
@@ -356,7 +364,7 @@ pub fn opSqlExec(e: *Exec, op: *OpFor(.SqlExec)) Error!Flow {
         defer _ = dialect.swapLang(e.db, .sqlite);
         break :blk dialect.runSteps(saved_lang.dialect, e.db, e.v, sql, &err_msg, &state);
     } else if (op.p1 & 0x0004 != 0)
-        execDialect(e.db, sql, saved_lang, &err_msg, &state)
+        execDialect(e.v, sql, saved_lang, &err_msg, &state)
     else
         legacy.execNoCallback(e.db, sql, &err_msg);
     _ = dialect.swapLang(e.db, saved_lang);
@@ -371,21 +379,33 @@ pub fn opSqlExec(e: *Exec, op: *OpFor(.SqlExec)) Error!Flow {
         if (err_msg) |m| e.db.gpa.free(m);
         return e.abort(if (rc != RC.OK) rc else RC.ERROR);
     }
+    // A statement that counts the rows of its steps: those of the last
+    // (PostgreSQL's CREATE MATERIALIZED VIEW, its REFRESH).
+    if (op.p1 & 0x0004 != 0 and e.v.change_cnt_on) e.v.n_change = e.db.n_change;
     return .next;
 }
 
 const legacy = @import("../../sql/legacy.zig");
 
-/// xqlite: OP_SqlExec's 0x0004: `sql` in dialect `lang`, all or none (a
-/// savepoint), and the state of its error in `state`.
-fn execDialect(db: *int.Sqlite3, sql: [:0]const u8, lang: @import("../../dialect/dialect.zig").Lang, err_msg: *?[:0]u8, state: *?int.ErrorState) i32 {
+/// xqlite: OP_SqlExec's 0x0004 of `v`: `sql` in dialect `lang`, all or
+/// none (a savepoint), and the state of its error in `state`. Its notices
+/// are those of `v`.
+fn execDialect(v: *vi.Vdbe, sql: [:0]const u8, lang: @import("../../dialect/dialect.zig").Lang, err_msg: *?[:0]u8, state: *?int.ErrorState) i32 {
     const dialect = @import("../../dialect/dialect.zig");
+    const db = v.db;
     var rc = legacy.execNoCallback(db, "SAVEPOINT xq_steps", err_msg);
     if (rc != RC.OK) return rc;
     _ = dialect.swapLang(db, lang);
+    const notices_to = db.xq.notices_to;
+    db.xq.notices_to = v;
     rc = legacy.execNoCallback(db, sql, err_msg);
+    db.xq.notices_to = notices_to;
     _ = dialect.swapLang(db, .sqlite);
-    if (rc != RC.OK) state.* = db.err_state;
+    if (rc != RC.OK) {
+        state.* = db.err_state;
+        // The extended code (which constraint failed), which exec() masks.
+        if (db.err_code & 0xff == rc & 0xff) rc = db.err_code;
+    }
     var ignored: ?[:0]u8 = null;
     if (rc != RC.OK) _ = legacy.execNoCallback(db, "ROLLBACK TO xq_steps", &ignored);
     _ = legacy.execNoCallback(db, "RELEASE xq_steps", &ignored);

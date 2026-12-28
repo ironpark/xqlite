@@ -44,7 +44,7 @@ pub fn select(s: *Parser, name: []const u8) Error!?*tree.Select {
 /// The user tables and views as a FROM term `tl`: db and name (SQLite's),
 /// type, sch and tname (MariaDB's database and name).
 fn userTables(s: *Parser) []const u8 {
-    const filter = "FROM pragma_table_list x WHERE x.`schema` <> 'temp' AND x.name NOT LIKE 'sqlite\\_%' AND x.name" ++ catalog.not_catalog_table;
+    const filter = "FROM pragma_table_list x WHERE x.`schema` <> 'temp' AND x.name NOT LIKE 'sqlite\\_%' AND x.name" ++ catalog.not_catalog_table ++ " AND x.name" ++ catalog.matview.not_companion;
     if (!catalog.exists(s.p.db, catalog.main_schema)) {
         return "(SELECT x.`schema` AS db, x.name AS name, x.type AS type, x.`schema` AS sch, x.name AS tname " ++ filter ++ ") tl";
     }

@@ -48,6 +48,7 @@
 | `pg/Backend.zig` | 한 PostgreSQL 클라이언트: startup, 인증, 단순 질의, 확장 질의(문장과 포털), `COPY`의 데이터 주고받기 |
 | `pg/copy.zig` | `COPY`의 텍스트·CSV 줄 읽기와 쓰기, 이진 형식의 틀 |
 | `pg/wire.zig` | 메시지 틀: 타입 바이트, 길이, 본문. 읽기와 쓰기 |
+| `pg/usertypes.zig` | 데이터베이스가 정의한 타입(열거형과 그 배열)의 OID와 이진 형식. 방언의 훅 `user_types`가 목록을 줍니다 |
 | `pg/values.zig` | `types.Logical` → 타입 OID·typlen·typmod, 값의 텍스트·이진 형식, 매개변수 읽기 |
 | `pg/auth.zig` | cleartext, MD5, SCRAM-SHA-256 |
 | `pg/test.zig` | 테스트용 최소 PostgreSQL 클라이언트와 루프백 테스트 |
@@ -173,8 +174,8 @@ var srv = try server.Server(server.pg.Protocol).init(io, gpa, &protocol, .{ .add
 
 ### 확장 질의
 
-- `Parse`: 이름 있는 문장과 이름 없는 문장(새 `Parse`가 바꿈), 클라이언트가 준 매개변수 타입 OID(0이면 문장이 매긴 타입, 그것도 없으면 `text`). 이미 있는 이름은 `42P05`. 캐스트한 매개변수(`$1::date`)는 그 타입입니다. 클라이언트가 준 OID는 값을 읽는 데만 씁니다(엔진의 매개변수 타입에는 아직 반영하지 않음, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)).
-- `Bind`: 포털(이름 없는 것은 새 `Bind`가 바꿈). 매개변수는 텍스트 형식, 또는 이진 형식의 `bool`, `int2`, `int4`, `int8`, `float4`, `float8`, `numeric`(NBASE 10000), `bytea`, `text`/`varchar`/`bpchar`/`name`/`json`, `jsonb`, `uuid`, `oid`, `date`(2000-01-01부터의 일), `time`·`timestamp`·`timestamptz`(마이크로초), `timetz`(마이크로초와 서쪽으로 센 초), `interval`과 그 배열(`int4[]` ...: 차원, 하한, 원소마다 그 타입의 이진 형식; 그 밖은 `0A000`). 텍스트 값은 매개변수의 타입으로 읽습니다: 정수, 실수, 불리언(`t`, `yes`, `on`, `1` ...), `bytea`(`\x` 16진수나 escape 형식)는 그 값으로, 나머지(`numeric`, 날짜·시각 ...)는 텍스트 그대로 바인딩하고 문장이 읽습니다(저장 함수, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)). 읽을 수 없으면 `22P02`, 정수가 타입의 범위를 넘으면 `22003`. 결과 형식 코드는 텍스트와, 이진 매개변수와 같은 타입의 이진 형식입니다. 이진으로 보낼 수 없는 열(`inet` ...)을 이진으로 달라고 하면 `Bind`가 `0A000`으로 실패합니다.
+- `Parse`: 이름 있는 문장과 이름 없는 문장(새 `Parse`가 바꿈), 클라이언트가 준 매개변수 타입 OID(0이면 문장이 매긴 타입, 그것도 없으면 `text`). 이미 있는 이름은 `42P05`. 캐스트한 매개변수(`$1::date`)는 그 타입입니다. 클라이언트가 준 타입은 문장을 컴파일할 때 그 매개변수의 타입입니다(`Session.prepareTyped()`, `Db.prepareTyped()`: `$1 >> $2`가 정수의 시프트인지 `inet`의 포함인지). 스키마가 바뀌어 다시 컴파일해도 그대로입니다. 다만 문자열 타입(`text`, `varchar` ...)과 `json`·`jsonb`의 선언은 값을 읽는 데만 쓰고 타입은 문장이 정합니다: 드라이버가 다른 타입의 값도 문자열로 선언해 보내기 때문입니다(PostgreSQL은 `integer = character varying`을 거절).
+- `Bind`: 포털(이름 없는 것은 새 `Bind`가 바꿈). 매개변수는 텍스트 형식, 또는 이진 형식의 `bool`, `int2`, `int4`, `int8`, `float4`, `float8`, `numeric`(NBASE 10000), `bytea`, `text`/`varchar`/`bpchar`/`name`/`json`, `jsonb`, `uuid`, `oid`, `date`(2000-01-01부터의 일), `time`·`timestamp`·`timestamptz`(마이크로초), `timetz`(마이크로초와 서쪽으로 센 초), `interval`, `inet`·`cidr`(주소족, 길이, `cidr`인지, 주소의 바이트), `macaddr`·`macaddr8`과 그 배열(`int4[]` ...: 차원, 하한, 원소마다 그 타입의 이진 형식; 그 밖은 `0A000`). 텍스트 값은 매개변수의 타입으로 읽습니다: 정수, 실수, 불리언(`t`, `yes`, `on`, `1` ...), `bytea`(`\x` 16진수나 escape 형식)는 그 값으로, 나머지(`numeric`, 날짜·시각 ...)는 텍스트 그대로 바인딩하고 문장이 읽습니다(저장 함수, [타입을 읽는 코드 생성](architecture.md#타입을-읽는-코드-생성)). 읽을 수 없으면 `22P02`, 정수가 타입의 범위를 넘으면 `22003`. 결과 형식 코드는 텍스트와, 이진 매개변수와 같은 타입의 이진 형식입니다. 이진으로 보낼 수 없는 열(`int2vector` ...)을 이진으로 달라고 하면 `Bind`가 `0A000`으로 실패합니다.
 - `Describe`: 문장(`S`)은 `ParameterDescription`과 `RowDescription`(또는 `NoData`), 포털(`P`)은 그 형식 코드의 `RowDescription`. 프로토콜의 포털이 아닌 이름이면 그 이름의 커서(`DECLARE`)를 설명합니다: PostgreSQL에서 커서는 포털이고, psycopg 3는 서버 쪽 커서를 `DECLARE` 뒤에 이렇게 설명합니다(`FETCH FORWARD 0 FROM name`을 준비해 그 열을 보냄). 실행 전의 타입입니다([준비된 문장](#준비된-문장)): 식의 타입을 문장이 모르면 `text`입니다. FROM의 `generate_series()`, `unnest()`, `generate_subscripts()`, `_pg_expandarray()`의 열과 select 목록의 `unnest()`는 PostgreSQL처럼 인자의 타입을 따릅니다(`postgres/srftype.zig`).
 - 열이 없는 질의(`SELECT;`, `SELECT FROM t`)는 PostgreSQL처럼 필드가 없는 `RowDescription`, 값이 없는 `DataRow`를 행마다 보냅니다(`Stmt.queryOfNoColumns()`).
 - `Execute`: 행 수 제한이 있으면 그만큼 보내고 `PortalSuspended`, 다음 `Execute`가 이어 갑니다. 끝난 포털을 다시 실행하면 행 없이 `CommandComplete`. 실패한 트랜잭션의 규칙(`Session.admit()`)은 실행할 때 봅니다(`Bind`는 받음).
@@ -208,7 +209,7 @@ psql -h 127.0.0.1 -p 5433 -v ON_ERROR_STOP=1 -f app.sql
 
 ### 값과 타입
 
-- 열의 타입 OID: `boolean` 16, `int1`/`int2` 21, `int4` 23, `int8` 20, `float4` 700, `float8` 701, `numeric` 1700, `text` 25, `varchar` 1043, `char` 1042(`bpchar`), `bytes` 17(`bytea`), `date` 1082, `time` 1083, `time_tz` 1266, `timestamp` 1114, `timestamp_tz` 1184, `interval` 1186, `uuid` 2950, `json` 114, `jsonb` 3802, 모름은 `text` 25. 배열은 원소 타입의 배열 OID입니다(`pg_type.typarray`: `bool[]` 1000, `int2[]` 1005, `int4[]` 1007, `text[]` 1009, `varchar[]` 1015, `int8[]` 1016, `float8[]` 1022, `numeric[]` 1231, `jsonb[]` 3807 ...; 원소 타입을 모르는 배열(`name[]`)은 `text[]`). typmod(배열은 원소의 것): `varchar(n)`/`char(n)`은 n+4, `numeric(p,s)`는 ((p<<16)|s)+4, 시각·타임스탬프는 소수 자릿수, 그 밖은 -1. 테이블 OID와 열 번호는 0입니다.
+- 열의 타입 OID: `boolean` 16, `int1`/`int2` 21, `int4` 23, `int8` 20, `float4` 700, `float8` 701, `numeric` 1700, `text` 25, `varchar` 1043, `char` 1042(`bpchar`), `bytes` 17(`bytea`), `date` 1082, `time` 1083, `time_tz` 1266, `timestamp` 1114, `timestamp_tz` 1184, `interval` 1186, `uuid` 2950, `json` 114, `jsonb` 3802, 모름은 `text` 25. 배열은 원소 타입의 배열 OID입니다(`pg_type.typarray`: `bool[]` 1000, `int2[]` 1005, `int4[]` 1007, `text[]` 1009, `varchar[]` 1015, `int8[]` 1016, `float8[]` 1022, `numeric[]` 1231, `jsonb[]` 3807 ...; 원소 타입을 모르는 배열(`name[]`)은 `text[]`). 열거형과 그 배열은 데이터베이스의 `pg_type`에 있는 OID이고(`pg/usertypes.zig`, typlen 4와 -1), 이진 형식은 레이블의 텍스트입니다. 매개변수에 레이블이 아닌 값이 오면 `Bind`가 `22P02`로 실패합니다. typmod(배열은 원소의 것): `varchar(n)`/`char(n)`은 n+4, `numeric(p,s)`는 ((p<<16)|s)+4, 시각·타임스탬프는 소수 자릿수, 그 밖은 -1. 테이블 OID와 열 번호는 0입니다.
 - 텍스트 형식의 값: `xqlite.display.text()`가 아는 것은 그것(`t`/`f`, `numeric(p,s)`의 s자리, `timestamptz`의 `+00`), 정수는 십진수, 실수는 PostgreSQL의 float8 텍스트(되읽으면 같은 값인 가장 짧은 자릿수, 지수 -4..14는 고정 소수점: `100`, `0.1`, `1e+20`, `NaN`, `Infinity`; `real` 열은 float4의 자릿수), 블롭은 `\x`와 16진수, NULL은 길이 -1.
 - 배열의 값은 PostgreSQL의 텍스트(`{1,2}`, `{t,NULL}`, `[0:1]={1,2}`)이고 텍스트 형식은 그대로, 이진 형식은 그 텍스트를 읽어 원소마다 원소 타입의 이진 형식으로 씁니다. 이진으로 받은 배열 매개변수는 같은 텍스트가 되어 바인딩됩니다.
 - 이진 형식의 값은 열의 타입으로 바꿉니다(SQLite는 어느 열에나 어느 값이든 저장하므로). 바꿀 수 없으면(정수 열의 `'abc'`) 그 `Execute`가 `22P03`으로 실패합니다.
@@ -403,7 +404,7 @@ podman run --rm mariadb:11 mariadb-admin -h host.containers.internal -P 33061 -u
 
 ## 다음 단계
 
-1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, 클라이언트가 준 매개변수 타입을 엔진의 매개변수 타입으로, TLS, `COPY`의 `WHERE`·`ON_ERROR ignore`·`DEFAULT`.
+1. **pgwire 다듬기**: 드라이버(pgjdbc, pgx)로 검증, TLS, `COPY`의 `WHERE`·`ON_ERROR ignore`·`DEFAULT`.
 2. **방언의 타입 서술자**: 선언 타입 텍스트를 프로토콜 중립 타입으로 바꾸는 방언 훅. 각 방언의 타입 enum 위의 망라적 switch라서 `types.zig`의 이름 표가 필요 없어지고, `UNSIGNED`, `enum`, `year`, `xml`, 배열 같은 것도 다룹니다.
 3. TDS.
 4. MySQL 프로토콜의 나머지: `caching_sha2_password`(MySQL 8 클라이언트의 기본)와 SSL, 세션 추적(`USE`의 현재 데이터베이스, 시스템 변수), `COM_STMT_FETCH` 커서, `COM_CHANGE_USER`.

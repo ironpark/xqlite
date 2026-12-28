@@ -29,7 +29,9 @@ const template = @import("../template.zig");
 const pgc = @import("pgcatalog.zig");
 const session = @import("session.zig");
 
-const user_tables = " m.name NOT LIKE 'sqlite\\_%' AND m.name" ++ catalog.not_catalog_table;
+const user_tables = " m.name NOT LIKE 'sqlite\\_%' AND m.name" ++ catalog.not_catalog_table ++ " AND m.name" ++ catalog.matview.not_companion ++
+    // information_schema has no materialized views.
+    " AND m.name NOT IN (SELECT x.tbl FROM {cat} x JOIN sqlite_schema y ON y.name = x.value WHERE x.key = '" ++ catalog.matview.key ++ "')";
 
 /// The schema `n` (from {ns}) of a mangled name `x`, joined.
 fn nsJoin(comptime x: []const u8) []const u8 {
@@ -42,6 +44,11 @@ fn bare(comptime x: []const u8) []const u8 {
     return "CASE WHEN n.nspname IS NULL THEN " ++ x ++ " ELSE substr(" ++ x ++ ", length(n.nspname) + 2) END";
 }
 
+/// The OID of the relation of the row `m` of sqlite_schema, and what may
+/// be done to its rows if it is a view.
+const rel_oid = "(quote_ident(" ++ schema_of ++ ") || '.' || quote_ident(" ++ bare("m.name") ++ "))::regclass::oid";
+const updatable = "pg_relation_is_updatable(" ++ rel_oid ++ ", false)";
+
 // `{cat}`, `{seq}` and `{ns}` stand for xq_catalog, xq_sequence and the
 // registered schemas (nspname, nspowner, oid), or for an empty query of
 // the same columns when the database has none.
@@ -52,7 +59,8 @@ const tables =
     \\  CASE m.type WHEN 'view' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type,
     \\  NULL AS self_referencing_column_name, NULL AS reference_generation,
     \\  NULL AS user_defined_type_catalog, NULL AS user_defined_type_schema, NULL AS user_defined_type_name,
-    \\  CASE m.type WHEN 'view' THEN 'NO' ELSE 'YES' END AS is_insertable_into,
+    \\  CASE WHEN m.type = 'view' AND
+++ " " ++ updatable ++ " & 8 = 0 THEN 'NO' ELSE 'YES' END AS is_insertable_into," ++
     \\  'NO' AS is_typed, NULL AS commit_action
     \\FROM sqlite_schema m
 ++ nsJoin("m.name") ++ " WHERE m.type IN ('table', 'view') AND" ++ user_tables;
@@ -64,7 +72,7 @@ const columns =
 ++ " xq_pg_column_default(c.dflt_value, k.value) AS column_default," ++
     \\
     \\  CASE WHEN c."notnull" <> 0 OR c.pk <> 0 THEN 'NO' ELSE 'YES' END AS is_nullable,
-    \\  xq_pg_data_type(k.value, c.type) AS data_type,
+    \\  CASE WHEN u.col = k.value THEN 'USER-DEFINED' ELSE xq_pg_data_type(k.value, c.type) END AS data_type,
     \\  xq_pg_char_max(k.value, c.type)::integer AS character_maximum_length,
     \\  CASE WHEN xq_pg_data_type(k.value, c.type) IN ('text', 'character varying', 'character') THEN coalesce(xq_pg_char_max(k.value, c.type) * 4, 1073741824) END::integer AS character_octet_length,
     \\  xq_pg_num_precision(k.value, c.type)::integer AS numeric_precision,
@@ -75,8 +83,8 @@ const columns =
     \\  NULL AS character_set_catalog, NULL AS character_set_schema, NULL AS character_set_name,
     \\  NULL AS collation_catalog, NULL AS collation_schema, NULL AS collation_name,
     \\  NULL AS domain_catalog, NULL AS domain_schema, NULL AS domain_name,
-    \\  current_database() AS udt_catalog, 'pg_catalog' AS udt_schema,
-    \\  xq_pg_udt_name(k.value, c.type) AS udt_name,
+    \\  current_database() AS udt_catalog, CASE WHEN u.col IS NULL THEN 'pg_catalog' ELSE 'public' END AS udt_schema,
+    \\  CASE WHEN u.col IS NULL THEN xq_pg_udt_name(k.value, c.type) WHEN u.col = k.value THEN u.col ELSE '_' || u.col END AS udt_name,
     \\  NULL AS scope_catalog, NULL AS scope_schema, NULL AS scope_name,
     \\  NULL::integer AS maximum_cardinality, (c.cid + 1)::text AS dtd_identifier, 'NO' AS is_self_referencing,
     \\  CASE WHEN i.value IS NULL THEN 'NO' ELSE 'YES' END AS is_identity,
@@ -84,11 +92,14 @@ const columns =
     \\  NULL AS identity_start, NULL AS identity_increment, NULL AS identity_maximum, NULL AS identity_minimum, 'NO' AS identity_cycle,
     \\  CASE WHEN c.hidden IN (2, 3) THEN 'ALWAYS' ELSE 'NEVER' END AS is_generated,
     \\  NULL AS generation_expression,
-    \\  CASE WHEN m.type = 'view' THEN 'NO' ELSE 'YES' END AS is_updatable
+    \\  CASE WHEN m.type = 'view' AND NOT
+++ " pg_column_is_updatable(" ++ rel_oid ++ ", (c.cid + 1)::smallint, false) THEN 'NO' ELSE 'YES' END AS is_updatable" ++
+    \\
     \\FROM sqlite_schema m, pragma_table_xinfo(m.name) c
     \\  LEFT JOIN (SELECT tbl, col, value FROM {cat} WHERE key = 'type'
-    \\    UNION ALL SELECT v.tbl, v.col, format_type(v.typid::oid, v.typmod::integer)
+    \\    UNION ALL SELECT v.tbl, v.col, coalesce(v.enumtype, format_type(v.typid::oid, v.typmod::integer))
     \\    FROM xq_pg_view_columns v) k ON k.tbl = m.name AND k.col = c.name
+    \\  LEFT JOIN {cat} u ON u.tbl = '' AND u.key = 'enum' AND (u.col = k.value OR u.col || '[]' = k.value)
     \\  LEFT JOIN {cat} i ON i.tbl = m.name AND i.col = c.name AND i.key = 'identity_kind'
 ++ nsJoin("m.name") ++
     \\
@@ -99,7 +110,12 @@ const views_ =
     \\SELECT current_database() AS table_catalog,
 ++ " " ++ schema_of ++ " AS table_schema, " ++ bare("m.name") ++ " AS table_name," ++
     " pg_get_viewdef(quote_ident(" ++ schema_of ++ ") || '.' || quote_ident(" ++ bare("m.name") ++ ")) AS view_definition," ++
-    \\  'NONE' AS check_option, 'NO' AS is_updatable, 'NO' AS is_insertable_into,
+    \\
+    \\  coalesce((SELECT CASE WHEN strpos(o.value, 'check_option=cascaded') > 0 THEN 'CASCADED' WHEN strpos(o.value, 'check_option=local') > 0 THEN 'LOCAL' END
+    \\    FROM {cat} o WHERE o.tbl = m.name AND o.col = '' AND o.key = 'pg.reloptions'), 'NONE') AS check_option,
+++ " CASE WHEN " ++ updatable ++ " & 20 = 20 THEN 'YES' ELSE 'NO' END AS is_updatable," ++
+    " CASE WHEN " ++ updatable ++ " & 8 = 8 THEN 'YES' ELSE 'NO' END AS is_insertable_into," ++
+    \\
     \\  'NO' AS is_trigger_updatable, 'NO' AS is_trigger_deletable, 'NO' AS is_trigger_insertable_into
     \\FROM sqlite_schema m
 ++ nsJoin("m.name") ++ " WHERE m.type = 'view' AND" ++ user_tables;
@@ -120,6 +136,14 @@ const sequences =
     \\  CASE WHEN s.cycle <> 0 THEN 'YES' ELSE 'NO' END AS cycle_option
     \\FROM {seq} s
 ++ nsJoin("s.name");
+
+const pg_matviews =
+    \\SELECT n.nspname AS schemaname, c.relname AS matviewname, pg_get_userbyid(c.relowner) AS matviewowner,
+    \\  NULL::name AS tablespace, c.relhasindex AS hasindexes, c.relispopulated AS ispopulated,
+    \\  pg_get_viewdef(c.oid) AS definition
+    \\FROM pg_class c LEFT JOIN pg_namespace n ON n.oid = c.relnamespace
+    \\WHERE c.relkind = 'm'
+;
 
 const pg_tables =
     \\SELECT n.nspname AS schemaname, c.relname AS tablename, pg_get_userbyid(c.relowner) AS tableowner,
@@ -461,7 +485,7 @@ const defs = [_]Def{
     }) },
     .{ .schema = "pg_catalog", .name = "pg_publication_rel", .text = empty(&.{ .{ "oid", .oid }, .{ "prpubid", .oid }, .{ "prrelid", .oid }, .{ "prqual", .text }, .{ "prattrs", .text } }) },
     .{ .schema = "pg_catalog", .name = "pg_publication_namespace", .text = empty(&.{ .{ "oid", .oid }, .{ "pnpubid", .oid }, .{ "pnnspid", .oid } }) },
-    .{ .schema = "pg_catalog", .name = "pg_enum", .text = empty(&.{ .{ "oid", .oid }, .{ "enumtypid", .oid }, .{ "enumsortorder", .float4 }, .{ "enumlabel", .name } }) },
+    .{ .schema = "pg_catalog", .name = "pg_enum", .text = rel("pg_enum") },
     .{ .schema = "pg_catalog", .name = "pg_extension", .text = pg_extension },
     .{ .schema = "pg_catalog", .name = "pg_available_extensions", .text = pg_available_extensions },
     .{ .schema = "pg_catalog", .name = "pg_auth_members", .text = empty(&.{ .{ "oid", .oid }, .{ "roleid", .oid }, .{ "member", .oid }, .{ "grantor", .oid }, .{ "admin_option", .bool }, .{ "inherit_option", .bool }, .{ "set_option", .bool } }) },
@@ -470,10 +494,7 @@ const defs = [_]Def{
         .{ "partclass", .text }, .{ "partcollation", .text }, .{ "partexprs", .text },
     }) },
     .{ .schema = "pg_catalog", .name = "pg_foreign_table", .text = empty(&.{ .{ "ftrelid", .oid }, .{ "ftserver", .oid }, .{ "ftoptions", .text } }) },
-    .{ .schema = "pg_catalog", .name = "pg_matviews", .text = empty(&.{
-        .{ "schemaname", .name }, .{ "matviewname", .name }, .{ "matviewowner", .name }, .{ "tablespace", .name },
-        .{ "hasindexes", .bool }, .{ "ispopulated", .bool }, .{ "definition", .text },
-    }) },
+    .{ .schema = "pg_catalog", .name = "pg_matviews", .text = pg_matviews },
     .{ .schema = "pg_catalog", .name = "pg_range", .text = pg_range },
     .{ .schema = "pg_catalog", .name = "pg_event_trigger", .text = empty(&.{ .{ "oid", .oid }, .{ "evtname", .name }, .{ "evtevent", .name }, .{ "evtowner", .oid }, .{ "evtfoid", .oid }, .{ "evtenabled", .char }, .{ "evttags", .text } }) },
 };

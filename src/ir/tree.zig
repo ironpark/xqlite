@@ -555,6 +555,9 @@ pub const FromItem = struct {
     alias: ?Alias = null,
     on: ?*Expr = null,
     using: []Name = &.{},
+    /// `source` is a view, read with the rowid of its table's rows
+    /// (sql/view_dml.zig's rows(): for the engine's own statements).
+    view_rows: bool = false,
 };
 
 pub const Source = union(enum) {
@@ -617,6 +620,24 @@ pub const Insert = struct {
     /// Where RETURNING is in the text (a frontend's; 0 if not kept).
     returning_pos: u32 = 0,
     pos: u32 = 0,
+    /// INSERT into a view, made one into its table: `table` and the
+    /// columns assigned (`cols`, DO UPDATE's) are the table's.
+    through: ?Through = null,
+};
+
+/// A statement that writes a view through its table (sql/view_dml.zig).
+/// What it reads of the row (RETURNING, WHERE, SET's values, ON CONFLICT)
+/// names the view's columns.
+pub const Through = struct {
+    view: *const @import("../sql/view_dml.zig").View,
+    /// The view, and the table it is written to.
+    name: QName,
+    table: QName,
+    /// The name of the view in the statement: its alias, else its own.
+    label: Name,
+    /// The views whose WHERE a row written must meet (WITH CHECK OPTION),
+    /// the innermost first.
+    checks: []const *const @import("../sql/view_dml.zig").View = &.{},
 };
 
 /// ON CONFLICT [(target) [WHERE]] DO NOTHING | DO UPDATE SET ... [WHERE].
@@ -651,6 +672,9 @@ pub const Update = struct {
     /// Where RETURNING is in the text (a frontend's; 0 if not kept).
     returning_pos: u32 = 0,
     pos: u32 = 0,
+    /// `table` is a view, written through: the columns SET assigns
+    /// are its table's.
+    through: ?Through = null,
 };
 
 pub const Delete = struct {
@@ -667,6 +691,8 @@ pub const Delete = struct {
     /// Where RETURNING is in the text (a frontend's; 0 if not kept).
     returning_pos: u32 = 0,
     pos: u32 = 0,
+    /// `table` is a view, written through.
+    through: ?Through = null,
 };
 
 pub const Truncate = struct {
@@ -761,6 +787,9 @@ pub const IndexItem = struct {
     expr: *Expr,
     collate: ?[]const u8 = null,
     desc: bool = false,
+    /// What an expression is called in the name PostgreSQL gives an index
+    /// without one (t_lower_idx); null: "expr".
+    name: ?[]const u8 = null,
 };
 
 pub const CreateIndex = struct {
@@ -787,6 +816,9 @@ pub const CreateView = struct {
     /// ...): kept in a comment of the text for the dialect's display
     /// (render.zig's createView()).
     display: ?[]const u8 = null,
+    /// An entry of the catalog for the view: a dialect's own key and its
+    /// value (PostgreSQL's options).
+    entry: ?struct { key: []const u8, value: []const u8 } = null,
 };
 
 pub const SeqOpts = struct {
@@ -831,6 +863,9 @@ pub const AlterTable = struct {
     /// runs, each compiled after the one before has run; `action` is the
     /// first.
     steps: []const [:0]const u8 = &.{},
+    /// The steps are those of one ADD COLUMN: the column, then each of
+    /// its constraints.
+    one_column: bool = false,
 };
 
 /// ALTER TABLE ... ALTER COLUMN `name`.
@@ -840,12 +875,15 @@ pub const AlterColumn = struct {
         /// The column's new DEFAULT (a constraint `default`).
         set_default: ColConstraint,
         drop_default,
-        set_not_null,
+        /// As a constraint (ADD CONSTRAINT n NOT NULL c): its name, "" if
+        /// it has none.
+        set_not_null: ?[]const u8,
         drop_not_null,
         /// SET DATA TYPE: `def` is the column of its new type (its type,
         /// declared type, and the constraints of the type: a CHECK, a
         /// COLLATE), `using` what the values become (null: a cast).
-        set_type: struct { def: ColumnDef, using: *Expr },
+        /// `written` is USING's expression as given.
+        set_type: struct { def: ColumnDef, using: *Expr, written: ?*Expr = null },
         /// ADD GENERATED ... AS IDENTITY; an empty sequence name is the
         /// dialect's to choose.
         add_identity: Identity,

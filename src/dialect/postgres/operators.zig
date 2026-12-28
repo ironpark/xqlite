@@ -9,7 +9,8 @@
 //!  2. else the rows each operand's type casts to implicitly (integers
 //!     to wider ones, to numeric and to floats; numeric to floats; date
 //!     to timestamp(tz); timestamp to timestamptz; time to interval;
-//!     strings among themselves), a string literal matching any type;
+//!     strings among themselves; cidr to inet), a string literal
+//!     matching any type;
 //!  3. of those, the rows with the most exact matches, then with the
 //!     most preferred types (double precision, text, timestamptz,
 //!     interval) where a cast is needed; then for a string literal the
@@ -18,11 +19,12 @@
 //!  4. one row is the operator; none is "operator does not exist: date
 //!     + text" (42883), several "operator is not unique" (42725).
 //! The operators are the arithmetic and bit operators of numbers, dates,
-//! times, timestamps and intervals, and jsonb's `-` (its other operators
-//! and `||` are overload.zig's: `||` is PostgreSQL's polymorphic
-//! text || anynonarray). A row's implementation is the engine's own
-//! opcode (native: the numbers) or an engine function of the same
-//! arguments (datetime.zig's xq_pg_date_pli() ..., jfuncs.zig's
+//! times, timestamps and intervals, those of network addresses
+//! (netops.zig) but the comparisons, and jsonb's `-` (its other
+//! operators and `||` are overload.zig's: `||` is PostgreSQL's
+//! polymorphic text || anynonarray). A row's implementation is the
+//! engine's own opcode (native: the numbers) or an engine function of the
+//! same arguments (datetime.zig's xq_pg_date_pli() ..., jfuncs.zig's
 //! xq_pg_jsonb_delete()).
 //!
 //! overload.zig asks resolve() for every such operator whose operands'
@@ -59,6 +61,10 @@ pub const T = enum {
     json,
     jsonb,
     text_array,
+    inet,
+    cidr,
+    macaddr,
+    macaddr8,
 
     /// PostgreSQL's name of the type (format_type()), as its errors say.
     pub fn name(t: T) []const u8 {
@@ -83,6 +89,10 @@ pub const T = enum {
             .json => "json",
             .jsonb => "jsonb",
             .text_array => "text[]",
+            .inet => "inet",
+            .cidr => "cidr",
+            .macaddr => "macaddr",
+            .macaddr8 => "macaddr8",
         };
     }
 
@@ -109,6 +119,10 @@ pub const T = enum {
             .json => .json,
             .jsonb => .jsonb,
             .text_array => .unknown,
+            .inet => .inet,
+            .cidr => .cidr,
+            .macaddr => .macaddr,
+            .macaddr8 => .macaddr8,
         };
     }
 
@@ -135,6 +149,10 @@ pub const T = enum {
             .uuid => .uuid,
             .json => .json,
             .jsonb => .jsonb,
+            .inet => .inet,
+            .cidr => .cidr,
+            .macaddr => .macaddr,
+            .macaddr8 => .macaddr8,
             .time_tz, .unknown => null,
             // An array of strings (name[]: of no Logical).
             .array => switch (ty.element) {
@@ -145,7 +163,7 @@ pub const T = enum {
         };
     }
 
-    const Category = enum { numeric, string, datetime, timespan, boolean, user, array };
+    const Category = enum { numeric, string, datetime, timespan, boolean, user, array, network };
 
     fn category(t: T) Category {
         return switch (t) {
@@ -154,7 +172,8 @@ pub const T = enum {
             .date, .time, .timestamp, .timestamptz => .datetime,
             .interval => .timespan,
             .boolean => .boolean,
-            .bytea, .uuid, .json, .jsonb => .user,
+            .bytea, .uuid, .json, .jsonb, .macaddr, .macaddr8 => .user,
+            .inet, .cidr => .network,
             .text_array => .array,
         };
     }
@@ -162,7 +181,7 @@ pub const T = enum {
     /// The preferred type of its category.
     fn preferred(t: T) bool {
         return switch (t) {
-            .float8, .text, .timestamptz, .interval, .boolean => true,
+            .float8, .text, .timestamptz, .interval, .boolean, .inet => true,
             else => false,
         };
     }
@@ -190,6 +209,9 @@ pub const T = enum {
             .date => to == .timestamp or to == .timestamptz,
             .timestamp => to == .timestamptz,
             .time => to == .interval,
+            .cidr => to == .inet,
+            .macaddr => to == .macaddr8,
+            .macaddr8 => to == .macaddr,
             else => false,
         };
     }
@@ -208,6 +230,12 @@ pub const Op = enum {
     shr,
     /// `#` (the parser's xq_pg_int_xor(a, b): no opcode of its own).
     bit_xor,
+    bit_not,
+    /// `<<=`, `>>=` and `&&` of networks (the parser's calls:
+    /// netops.zig).
+    sub_eq,
+    sup_eq,
+    overlap,
 
     pub fn text(o: Op) []const u8 {
         return switch (o) {
@@ -221,11 +249,15 @@ pub const Op = enum {
             .shl => "<<",
             .shr => ">>",
             .bit_xor => "#",
+            .bit_not => "~",
+            .sub_eq => "<<=",
+            .sup_eq => ">>=",
+            .overlap => "&&",
         };
     }
 
     fn unary(o: Op) bool {
-        return o == .neg;
+        return o == .neg or o == .bit_not;
     }
 };
 
@@ -283,6 +315,7 @@ pub const entries = blk: {
     list = list ++ [_]Entry{ numericRow(.mod, &.{ .numeric, .numeric }), numericRow(.neg, &.{.numeric}) };
     for ([_]T{ .int2, .int4, .int8, .float4, .float8 }) |a| list = list ++ [_]Entry{native(.neg, &.{a}, a)};
     for (ints) |a| list = list ++ [_]Entry{
+        native(.bit_not, &.{a}, a),
         native(.bit_and, &.{ a, a }, a),
         native(.bit_or, &.{ a, a }, a),
         .{ .op = .bit_xor, .args = &.{ a, a }, .result = a, .func = @import("integer.zig").defs.int_xor.name },
@@ -325,6 +358,26 @@ pub const entries = blk: {
         .{ .op = .sub, .args = &.{ .jsonb, .text }, .result = .jsonb, .func = "xq_pg_jsonb_delete" },
         .{ .op = .sub, .args = &.{ .jsonb, .int4 }, .result = .jsonb, .func = "xq_pg_jsonb_delete" },
         .{ .op = .sub, .args = &.{ .jsonb, .text_array }, .result = .jsonb, .func = "xq_pg_jsonb_delete_keys" },
+        // inet (inet.zig); a cidr is one.
+        .{ .op = .shl, .args = &.{ .inet, .inet }, .result = .boolean, .func = "xq_pg_inet_sub" },
+        .{ .op = .sub_eq, .args = &.{ .inet, .inet }, .result = .boolean, .func = "xq_pg_inet_subeq" },
+        .{ .op = .shr, .args = &.{ .inet, .inet }, .result = .boolean, .func = "xq_pg_inet_sup" },
+        .{ .op = .sup_eq, .args = &.{ .inet, .inet }, .result = .boolean, .func = "xq_pg_inet_supeq" },
+        .{ .op = .overlap, .args = &.{ .inet, .inet }, .result = .boolean, .func = "xq_pg_inet_overlap" },
+        .{ .op = .bit_not, .args = &.{.inet}, .result = .inet, .func = "xq_pg_inet_not" },
+        .{ .op = .bit_and, .args = &.{ .inet, .inet }, .result = .inet, .func = "xq_pg_inet_and" },
+        .{ .op = .bit_or, .args = &.{ .inet, .inet }, .result = .inet, .func = "xq_pg_inet_or" },
+        .{ .op = .add, .args = &.{ .inet, .int8 }, .result = .inet, .func = "xq_pg_inet_pl" },
+        .{ .op = .add, .args = &.{ .int8, .inet }, .result = .inet, .func = "xq_pg_int8_pl_inet" },
+        .{ .op = .sub, .args = &.{ .inet, .int8 }, .result = .inet, .func = "xq_pg_inet_mi_int8" },
+        .{ .op = .sub, .args = &.{ .inet, .inet }, .result = .int8, .func = "xq_pg_inet_mi" },
+        // macaddr, macaddr8 (macaddr.zig).
+        .{ .op = .bit_not, .args = &.{.macaddr}, .result = .macaddr, .func = "xq_pg_macaddr_not" },
+        .{ .op = .bit_and, .args = &.{ .macaddr, .macaddr }, .result = .macaddr, .func = "xq_pg_macaddr_and" },
+        .{ .op = .bit_or, .args = &.{ .macaddr, .macaddr }, .result = .macaddr, .func = "xq_pg_macaddr_or" },
+        .{ .op = .bit_not, .args = &.{.macaddr8}, .result = .macaddr8, .func = "xq_pg_macaddr8_not" },
+        .{ .op = .bit_and, .args = &.{ .macaddr8, .macaddr8 }, .result = .macaddr8, .func = "xq_pg_macaddr8_and" },
+        .{ .op = .bit_or, .args = &.{ .macaddr8, .macaddr8 }, .result = .macaddr8, .func = "xq_pg_macaddr8_or" },
     };
     break :blk list[0..list.len].*;
 };
@@ -495,6 +548,9 @@ pub fn hint(r: Resolution) []const u8 {
     else
         "No operator matches the given name and argument types. You might need to add explicit type casts.";
 }
+
+/// hint() of a prefix operator that does not exist.
+pub const unary_hint = "No operator matches the given name and argument type. You might need to add an explicit type cast.";
 
 /// The message of a resolution that failed: "operator does not exist:
 /// date + text", "operator is not unique: date + unknown".

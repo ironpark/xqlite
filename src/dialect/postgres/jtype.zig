@@ -335,15 +335,17 @@ const T = struct {
             sc = try tree.new(t.arena(), Scope, .{ .ctes = ctes.items });
         }
         if (ins.source) |src| _ = try t.select(src, sc);
-        const target_name = if (ins.alias) |a| a.text else ins.table.name.text;
+        // Through a view (viewdml.zig) the names are the view's.
+        const named = if (ins.through) |x| x.name else ins.table;
+        const target_name = if (ins.through) |x| x.label.text else if (ins.alias) |a| a.text else ins.table.name.text;
         const cols = (try t.tableCols(ins.table)) orelse return;
         const stores = try t.storeTypes(ins.table);
         if (ins.source) |src| if (stores) |st| try t.coerceInsert(ins, src, cols, st);
-        const tsc = try t.tableScope(ins.table, target_name, null);
+        const tsc = try t.tableScope(named, target_name, null);
         if (ins.on_conflict) |oc| {
             const items = try t.arena().alloc(Item, 2);
             items[0] = tsc.items[0];
-            items[1] = .{ .name = "excluded", .cols = cols };
+            items[1] = .{ .name = "excluded", .cols = tsc.items[0].cols };
             const csc = try tree.new(t.arena(), Scope, .{ .items = items });
             for (oc.target) |e| _ = try t.expr(e, csc);
             if (oc.target_where) |w| _ = try t.expr(w, csc);
@@ -360,8 +362,9 @@ const T = struct {
         try items.append(t.arena(), .{ .name = name, .cols = cols });
         try t.fromItems(u.from, &items, null);
         const sc = try tree.new(t.arena(), Scope, .{ .items = items.items });
-        if (cols) |cs| {
-            try t.sets(u.sets, cs, try t.storeTypes(u.table), sc);
+        const target = if (u.through) |x| x.table else u.table;
+        if (try t.tableCols(target)) |cs| {
+            try t.sets(u.sets, cs, try t.storeTypes(target), sc);
         } else for (u.sets) |s| {
             _ = try t.expr(s.value, sc);
         }

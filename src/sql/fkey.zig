@@ -400,8 +400,7 @@ fn fkCheckImpl(p: *Parse, t: *Table, reg_old: Reg, reg_new: Reg, a_change: ?[]co
     const zdb = db.dbs.items[i_db].name;
 
     // The foreign keys of `t` (as the child).
-    var fk_it = t.u.tab.fkey;
-    while (fk_it) |fk| : (fk_it = fk.next_from) {
+    for (try inOrder(p, t.u.tab.fkey, "next_from")) |fk| {
         if (a_change) |ac| {
             if (!ctype.eqlNoCase(t.name, fk.to) and !fkChildIsModified(t, fk, ac, chng_rowid)) continue;
         }
@@ -453,8 +452,7 @@ fn fkCheckImpl(p: *Parse, t: *Table, reg_old: Reg, reg_new: Reg, a_change: ?[]co
     }
 
     // The foreign keys referring to `t` (as the parent).
-    fk_it = fkReferences(t);
-    while (fk_it) |fk| : (fk_it = fk.next_to) {
+    for (try inOrder(p, fkReferences(t), "next_to")) |fk| {
         if (a_change) |ac| if (!fkParentIsModified(t, fk, ac, chng_rowid)) continue;
         const deferred = isDeferred(p, fk);
 
@@ -490,6 +488,17 @@ fn fkCheckImpl(p: *Parse, t: *Table, reg_old: Reg, reg_new: Reg, a_change: ?[]co
             if (!deferred and e_action != OE.Cascade and e_action != OE.SetNull) main_mod.mayAbort(p);
         }
     }
+}
+
+/// The foreign keys of list `first`, in the order they are checked:
+/// SQLite's, the last one made first, or xqlite: the reverse in a dialect
+/// that reports the first one made (Hooks.foreign_keys_in_order).
+fn inOrder(p: *Parse, first: ?*FKey, comptime next: []const u8) Oom![]const *FKey {
+    var list: std.ArrayList(*FKey) = .empty;
+    var it = first;
+    while (it) |fk| : (it = @field(fk, next)) try list.append(p.arena, fk);
+    if (dialect.hooks(p.db).foreign_keys_in_order) std.mem.reverse(*FKey, list.items);
+    return list.items;
 }
 
 /// COLUMN_MASK(): bit `x` of a column mask (all bits past the 32nd).

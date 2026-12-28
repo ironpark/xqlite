@@ -52,7 +52,19 @@ X'80000000000000000000025B7F3D400080000001800000008000000000000000'|X'8000000000
 ok|NULL
 0cc175b9c0f1b6a831c399e269772661|D14A028C2A3A2BC9476102BB288234C415A2B01F828EA62AC5B3E42F|BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD|48|64
 00ff5c41|\000\377\\A|aGVsbG8gd29ybGQ=|68656C6C6F|6869
+10.0.0.0/8|::ffff:1.2.3.4|10.1.0.0/16|10.0.0.0/8|10.1.2.3/32|10.1.2.3/32|NULL
+10.0.0.0/8|10.0.0.9|NULL|10.1/16|10.0.0.0/8
+245.254.253.252/8|10.0.0.0|10.1.2.255|10.0.1.0/8|9.255.255.255|::ffff|-254
+1|1|0|1|1|0
+10.1.2.3|10.255.255.255/8|0.0.15.255|255.255.240.0|10.1.0.0/20|10.1.2.3/8|0|192.168.0.0/22
+0.0.0.0/0 9.1.1.1 10.0.0.0/8 10.0.0.9/8 10.0.0.9 10.0.0.10 ::1
+08:00:2b:01:02:03|08:00:2b:ff:fe:01:02:03|08:00:2b:01:02:03|f7:ff:d4:fe:fd:fc|08:00:00:00:00:03|ff:00:2b:01:02:ff|08:00:2b:00:00:00
+f7:ff:d4:00:01:fe:fd:fc|08:00:00:00:00:00:00:03|ff:00:2b:ff:fe:01:02:ff|08:00:2b:00:00:00:00:00|02:00:2b:ff:fe:01:02:03
+{10.0.0.0/8,::1,NULL}|{10.0.0.0/8}|{08:00:2b:01:02:03}|{08:00:2b:ff:fe:01:02:03}
 true|false|NULL|t|f|bigint|text
+{ok,sad,NULL}|NULL|{}
+sad|ok|{sad,ok,"a b"}|{ok,"a b"}|{}
+1|0|1|1
 -- errors
 line 5: invalid input syntax for type boolean: "maybe"
 line 7: smallint out of range
@@ -89,3 +101,14 @@ line 82: invalid input syntax for type inet: "1.2.3"
 line 83: invalid cidr value: "10.0.0.1/8"
 line 86: invalid input value for enum mood: "meh"
 line 89: unrecognized encoding: "nope"
+line 92: invalid input syntax for type inet: "10.0.0.1/33"
+line 93: invalid cidr value: "10.0.0.1/8"
+DETAIL:  Value has bits set to right of mask.
+line 96: cannot AND inet values of different sizes
+line 97: result is out of range
+line 103: invalid input syntax for type macaddr: "08:00:2b"
+line 104: macaddr8 data out of range to convert to macaddr
+HINT:  Only addresses that have FF and FE as values in the 4th and 5th bytes from the left, for example xx:xx:xx:ff:fe:xx:xx:xx, are eligible to be converted from macaddr8 to macaddr.
+line 111: invalid input value for enum mood: "meh"
+line 112: malformed array literal: "{ok"
+DETAIL:  Unexpected end of input.

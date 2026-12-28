@@ -5,9 +5,7 @@
 //! foreign key's (`Key (pid)=(9) is not present in table "p".`, `Key
 //! (id)=(1) is still referenced from table "c".`) and the row of a NOT
 //! NULL or CHECK (`Failing row contains (1, null).`). An unnamed
-//! constraint has PostgreSQL's name: <table>_pkey, <table>_<columns>_key,
-//! <table>_<columns>_fkey (CHECKs are named by the parser,
-//! <table>_<column>_check and <table>_check).
+//! constraint has PostgreSQL's name (names.zig).
 
 const std = @import("std");
 const dialect = @import("../dialect.zig");
@@ -16,6 +14,7 @@ const types = @import("../../sql/types.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
 const api = @import("../../vdbe/api.zig");
 const valuetext = @import("../valuetext.zig");
+const names = @import("names.zig");
 
 const Violation = dialect.Violation;
 const Failure = dialect.Failure;
@@ -25,17 +24,21 @@ pub const constraint: dialect.Constraint = .{
     .message = message,
     .foreign_key = .{ .msg = "insert or update violates foreign key constraint", .state = .of("23503") },
     .value_text = valueText,
+    .check_names = names.checks,
+    .key_columns = @import("indexkey.zig").columns,
 };
 
 fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
     const t = Violation.bare(v.table);
     return switch (v.kind) {
         .not_null => fields(a, .of("23502"), try std.fmt.allocPrint(a, "null value in column \"{s}\" of relation \"{s}\" violates not-null constraint", .{ v.columns[0], t }), try failingRow(a, v)),
-        .unique, .primary_key, .unique_index => if (v.op == .create_index) .{
-            .msg = try std.fmt.allocPrint(a, "could not create unique index \"{s}\"", .{try name(a, v)}),
-            .state = .of("23505"),
-        } else fields(a, .of("23505"), try std.fmt.allocPrint(a, "duplicate key value violates unique constraint \"{s}\"", .{try name(a, v)}), try keyDetail(a, v, v.columns, "already exists.", .{})),
+        .unique, .primary_key, .unique_index => if (v.op == .create_index or v.rebuild)
+            fields(a, .of("23505"), try std.fmt.allocPrint(a, "could not create unique index \"{s}\"", .{try name(a, v)}), try keyDetail(a, v, v.shown_columns orelse v.columns, "is duplicated.", .{}))
+        else
+            fields(a, .of("23505"), try std.fmt.allocPrint(a, "duplicate key value violates unique constraint \"{s}\"", .{try name(a, v)}), try keyDetail(a, v, v.shown_columns orelse v.columns, "already exists.", .{})),
         .check => fields(a, .of("23514"), try std.fmt.allocPrint(a, "new row for relation \"{s}\" violates check constraint \"{s}\"", .{ t, try name(a, v) }), try failingRow(a, v)),
+        // ExecWithCheckOptions().
+        .view_check => fields(a, .of("44000"), try std.fmt.allocPrint(a, "new row violates check option for view \"{s}\"", .{Violation.bare(v.name.?)}), try failingRow(a, v)),
         // ri_ReportViolation().
         .foreign_key => fields(a, .of("23503"), try std.fmt.allocPrint(a, "insert or update on table \"{s}\" violates foreign key constraint \"{s}\"", .{ t, try name(a, v) }), try keyDetail(a, v, v.columns, "is not present in table \"{s}\".", .{Violation.bare(v.parent)})),
         .referenced => fields(a, .of("23503"), try std.fmt.allocPrint(a, "update or delete on table \"{s}\" violates foreign key constraint \"{s}\" on table \"{s}\"", .{ Violation.bare(v.parent), try name(a, v), t }), try keyDetail(a, v, v.parent_columns, "is still referenced from table \"{s}\".", .{t})),
@@ -98,21 +101,7 @@ fn valueText(gpa: Allocator, out: *std.Io.Writer, t: ?types.Type, m: *vi.Mem, ro
 /// The constraint's name: the user's, else PostgreSQL's.
 fn name(a: Allocator, v: Violation) error{OutOfMemory}![]const u8 {
     if (v.name) |n| return Violation.bare(n);
-    const t = Violation.bare(v.table);
-    return switch (v.kind) {
-        .primary_key => std.fmt.allocPrint(a, "{s}_pkey", .{t}),
-        .check => std.fmt.allocPrint(a, "{s}_check", .{t}),
-        .foreign_key, .referenced => fkeyName(a, t, v.columns),
-        else => std.fmt.allocPrint(a, "{s}_{s}_key", .{ t, try Violation.joined(a, v.columns, "{s}", "_") }),
-    };
-}
-
-/// PostgreSQL's name of an unnamed foreign key of table `table` (its
-/// name in its schema) on columns `cols`: <table>_<columns>_fkey
-/// (ChooseConstraintName()). pgcatalog.zig and setconstraints.zig name it
-/// so too.
-pub fn fkeyName(a: Allocator, table: []const u8, cols: []const []const u8) error{OutOfMemory}![]const u8 {
-    return std.fmt.allocPrint(a, "{s}_{s}_fkey", .{ table, try Violation.joined(a, cols, "{s}", "_") });
+    return names.ofColumns(a, v.kind, Violation.bare(v.table), v.columns);
 }
 
 test message {

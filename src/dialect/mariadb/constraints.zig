@@ -38,6 +38,11 @@ fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
             .msg = try std.fmt.allocPrint(a, "CONSTRAINT {f} failed for {f}.{f}", .{ B{ .z = v.name orelse "CONSTRAINT_1" }, B{ .z = db }, B{ .z = t } }),
             .state = .numbered("23514", 4025),
         },
+        // Not of a view this dialect writes: PostgreSQL's words.
+        .view_check => .{
+            .msg = try std.fmt.allocPrint(a, "new row violates check option for view \"{s}\"", .{Violation.bare(v.name.?)}),
+            .state = .of("44000"),
+        },
         .foreign_key, .referenced => .{
             .msg = try std.fmt.allocPrint(a, "{s}: a foreign key constraint fails ({f}.{f}, CONSTRAINT {f} FOREIGN KEY ({s}) REFERENCES {f} ({s}))", .{
                 if (v.kind == .foreign_key) "Cannot add or update a child row" else "Cannot delete or update a parent row",

@@ -21,8 +21,9 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 | **고유 식별자** | `uuid` | 16바이트 `BLOB` | 표준 36자 하이픈 형식 텍스트와 16바이트 BLOB 간 자동 변환됩니다. `gen_random_uuid()` (v4) 및 `uuidv7()`을 지원합니다. |
 | **JSON** | `json`<br>`jsonb` | 정규화 텍스트 / `jsonb` 바이너리 | `json`은 텍스트 보존형, `jsonb`는 공백 제거 및 키 정렬이 적용된 바이너리/정규화 표현입니다. |
 | **배열** | `T[]` (예: `int[]`, `text[]`, `numeric[]` 등) | `TEXT` | 다차원 배열, 슬라이스, 리터럴(`'{1, 2, 3}'` 또는 `ARRAY[1, 2, 3]`)을 지원합니다. |
-| **네트워크 주소** | `inet`<br>`cidr` | `TEXT` | PostgreSQL이 쓰는 텍스트로 저장합니다(`'192.168.1.5'`, `'10.1.2.3/8'`, IPv6는 RFC 5952의 줄인 꼴 `'2001:db8::1'`). 입력은 캐스트와 저장할 때 읽고, 잘못된 값은 `22P02: invalid input syntax for type inet`입니다. `cidr`은 길이 오른쪽에 비트가 있으면 오류입니다. 비교와 정렬은 텍스트 순서입니다. |
-| **열거형** | `CREATE TYPE name AS ENUM (...)` | `TEXT` | 레이블의 텍스트로 저장하고, 열마다 레이블 중 하나인지 보는 CHECK(`invalid input value for enum name`, `22P02`)를 둡니다. 비교, `ORDER BY`, `min`·`max`, `greatest`·`least`는 레이블의 순서입니다. 열과 비교하는 문자열 상수가 레이블이 아니면 문장이 `22P02`로 실패합니다. |
+| **네트워크 주소** | `inet`<br>`cidr` | `TEXT` | PostgreSQL이 쓰는 텍스트로 저장합니다(`'192.168.1.5'`, `'10.1.2.3/8'`, IPv6는 RFC 5952의 줄인 꼴 `'2001:db8::1'`; `cidr`은 늘 길이를 붙임). 입력은 캐스트와 저장할 때 읽고, 잘못된 값은 `22P02: invalid input syntax for type inet`입니다. `cidr`은 길이 오른쪽에 비트가 있으면 오류이고, `'10.1'`처럼 줄인 네트워크도 받습니다. 비교, `ORDER BY`, `min`·`max`, `greatest`·`least`는 PostgreSQL의 순서(주소족, 네트워크 비트, 길이, 주소)입니다. 주소와 비교하는 문자열 상수가 주소가 아니면 문장이 `22P02`로 실패합니다. |
+| **MAC 주소** | `macaddr`<br>`macaddr8` | `TEXT` | `'08:00:2b:01:02:03'` 꼴로 저장합니다. 입력은 PostgreSQL이 받는 꼴(`'08-00-2b-01-02-03'`, `'0800.2b01.0203'`, `'08002b010203'` ...)이고, 잘못된 값은 `22P02`입니다. `macaddr`는 `macaddr8`로(가운데에 `ff:fe`), 가운데가 `ff:fe`인 `macaddr8`은 `macaddr`로 바뀝니다. |
+| **열거형** | `CREATE TYPE name AS ENUM (...)` | `TEXT` | 레이블의 텍스트로 저장하고, 열마다 레이블 중 하나인지 보는 CHECK(`invalid input value for enum name`, `22P02`)를 둡니다. 비교, `ORDER BY`, `min`·`max`, `greatest`·`least`는 레이블의 순서입니다. 열과 비교하거나 열에 넣는 문자열 상수가 레이블이 아니면 문장이 `22P02`로 실패합니다. 배열(`name[]`)도 원소마다 레이블을 검사하고 원소의 순서로 비교합니다. |
 | **기타 / 카탈로그** | `bytea`<br>`oid`, `name`, `regtype`, `regclass` | `BLOB` / `INTEGER` / `TEXT` | 시스템 카탈로그 및 드라이버 연동에 필요한 특수 타입을 지원합니다. |
 
 ---
@@ -38,31 +39,37 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - 정체성 열: `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`
   - 생성 열: `GENERATED ALWAYS AS (expr) STORED`
   - `IF NOT EXISTS`, `TEMPORARY` / `TEMP` 테이블 지원
+  - 이름 없는 제약은 PostgreSQL의 이름을 받습니다: `t_pkey`, `t_a_b_key`, `t_a_fkey`, `t_a_not_null`, CHECK는 읽는 열이 하나면 `t_a_check`, 아니면 `t_check`. 63바이트를 넘으면 테이블과 열의 이름을 긴 쪽부터 자르고, 스키마에 있는 이름이면 `t_check1`처럼 번호를 붙입니다. 테이블이나 열의 이름을 바꿔도 제약의 이름은 남습니다. v0.0.6까지 만든 테이블의 CHECK도 같은 이름으로 보이고 지워집니다.
+  - 정의의 검사: 키의 열(`column "b" named in key does not exist`), CHECK의 타입(`argument of CHECK must be type boolean, not type integer`), 식에 쓸 수 없는 집계·윈도 함수·서브쿼리, DEFAULT의 열과 타입, 생성 열의 다른 생성 열과 변할 수 있는 함수, 외래 키가 참조하는 테이블·열·키(`42830`)와 타입(`42804`). 참조하는 테이블은 먼저 있어야 합니다.
 - **`ALTER TABLE`**
-  - `ADD COLUMN [IF NOT EXISTS]`
+  - `ADD COLUMN [IF NOT EXISTS]`: 열의 `NOT NULL`(DEFAULT가 없을 때), `CHECK`, `UNIQUE`, `PRIMARY KEY`, `REFERENCES`는 열을 더한 뒤 하나씩 `ADD CONSTRAINT`처럼 더하므로 있는 행을 검사합니다. 생성 열과 정체성 열은 더할 수 없습니다(`0A000`).
   - `DROP COLUMN [IF EXISTS] c [CASCADE]`: 그 열이 든 인덱스(식·부분 인덱스 포함), 기본 키, `UNIQUE`, 외래 키, CHECK도 함께 지웁니다. 뷰, 다른 테이블의 외래 키, 생성 열이 그 열을 쓰면 `2BP01`과 목록(DETAIL)이고, `CASCADE`면 그것들까지 지웁니다. 마지막 남은 열은 지울 수 없습니다.
   - `RENAME COLUMN old TO new`, `RENAME TO new_table`
   - `ALTER [COLUMN] c SET DEFAULT expr / DROP DEFAULT`: 행은 값을 그대로 가집니다(ADD COLUMN 전의 행도).
   - `ALTER [COLUMN] c SET NOT NULL / DROP NOT NULL`: NULL인 행이 있으면 `column "c" of relation "t" contains null values`(23502). 기본 키 열은 `DROP NOT NULL`할 수 없습니다(42P16).
-  - `ALTER [COLUMN] c [SET DATA] TYPE type [COLLATE c] [USING expr]`: 저장 타입과 타입의 CHECK를 바꾸고 값을 `USING`(없으면 열 자신)의 캐스트로 다시 씁니다. 정수 기본 키(rowid) 열을 INTEGER 아닌 타입으로 바꾸는 것은 지원하지 않습니다.
-  - `ADD [CONSTRAINT name] CHECK (expr) | FOREIGN KEY (...) REFERENCES ... | UNIQUE (...)`: 있는 행을 먼저 검사합니다(`check constraint ... is violated by some row`, 외래 키 위반). 이름이 없으면 PostgreSQL의 이름(`t_a_check`, `t_a_fkey`, `t_a_key`, 겹치면 `t_a_check1` ...).
+  - `ALTER [COLUMN] c [SET DATA] TYPE type [COLLATE c] [USING expr]`: 저장 타입과 타입의 CHECK를 바꾸고 값을 `USING`(없으면 열 자신)의 캐스트로 다시 씁니다. 대입으로 바뀌지 않는 타입은 `USING`이 있어야 합니다(`42804`). 뷰나 생성 열이 쓰는 열은 `0A000`이고, 외래 키의 두 열이 맞지 않게 되면 `42804`입니다. 정수 기본 키(rowid) 열을 INTEGER 아닌 타입으로 바꾸는 것은 지원하지 않습니다.
+  - `ADD [CONSTRAINT name] CHECK (expr) | FOREIGN KEY (...) REFERENCES ... | UNIQUE (...)`: 있는 행을 먼저 검사합니다(`check constraint ... is violated by some row`, 외래 키 위반과 그 키의 DETAIL, `could not create unique index`와 DETAIL `Key (a)=(1) is duplicated.`). 이름이 없으면 PostgreSQL의 이름(`t_a_check`, `t_a_fkey`, `t_a_key`, 겹치면 `t_a_check1` ...).
   - `ADD [CONSTRAINT name] PRIMARY KEY (...)`: 열에 `NOT NULL`을 더하고, NULL이나 겹치는 값이 있으면 실패합니다(`23502`, `23505`). 이미 기본 키가 있으면 `42P16`입니다. 더한 정수 기본 키는 rowid가 아니라 고유 인덱스입니다([차이점](differences.md)).
-  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE]`: CHECK, 외래 키, UNIQUE, PRIMARY KEY. 이름을 주지 않은 것도 PostgreSQL의 이름(`t_pkey`, `t_a_key`, `t_a_fkey`, `t_a_check`)으로 지웁니다. 외래 키가 참조하는 키는 `2BP01`이고, `CASCADE`면 그 외래 키도 지웁니다.
+  - `ADD [CONSTRAINT name] NOT NULL c`: 이미 다른 이름의 `NOT NULL`이 있으면 `55000`입니다.
+  - `DROP CONSTRAINT [IF EXISTS] name [CASCADE]`: CHECK, 외래 키, UNIQUE, PRIMARY KEY, NOT NULL. 이름을 주지 않은 것도 PostgreSQL의 이름(`t_pkey`, `t_a_key`, `t_a_fkey`, `t_a_check`)으로 지웁니다. 외래 키가 참조하는 키와, 그 기본 키에 기대어 `GROUP BY`를 줄여 쓴 뷰가 있는 키는 `2BP01`이고, `CASCADE`면 그것들도 지웁니다.
   - `ALTER [COLUMN] c ADD GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`: 열은 `NOT NULL`이고 DEFAULT가 없어야 합니다.
   - `OWNER TO role`: 받지만 효과가 없습니다(역할이 없음). `ALTER VIEW`·`ALTER SEQUENCE`·`ALTER SCHEMA`도 같습니다.
   - 한 문장에 여러 동작(`ADD COLUMN a int, ADD COLUMN b text, ALTER COLUMN c SET NOT NULL`): 동작마다 앞의 것이 바꾼 테이블에서 차례로 돌고, 하나가 실패하면 모두 되돌립니다.
   - 상수가 아닌 DEFAULT의 `ADD COLUMN`(`DEFAULT now()`): 있는 행은 그 값을 받습니다(SQLite의 ADD COLUMN은 받지 않음).
 - 문자열 상수의 `DEFAULT`는 테이블을 만들 때 열의 타입으로 읽습니다(`bool DEFAULT 'f'`는 false, `int DEFAULT '0'`, 날짜, `inet`, 열거형). 읽을 수 없으면 그 타입의 입력 오류입니다.
-- **`CREATE TYPE name AS ENUM ('a', ...)`**, **`ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'v' [BEFORE | AFTER 'w']`**, **`ALTER TYPE name RENAME VALUE 'a' TO 'b'`**(행의 값도 바뀜), **`DROP TYPE [IF EXISTS] name`**(그 타입의 열이 있으면 `2BP01`). 타입은 `public`에만 둡니다. 복합 타입·범위 타입은 지원하지 않습니다.
+- **`CREATE TYPE name AS ENUM ('a', ...)`**, **`ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'v' [BEFORE | AFTER 'w']`**, **`ALTER TYPE name RENAME VALUE 'a' TO 'b'`**(행의 값, 배열의 원소, `DEFAULT`·CHECK·인덱스 조건·뷰의 레이블도 바뀜), **`DROP TYPE [IF EXISTS] name, ... [CASCADE]`**(그 타입이나 배열의 열, 그 타입의 값을 쓰는 뷰·CHECK·`DEFAULT`가 있으면 `2BP01`과 목록이고, `CASCADE`면 그것들도 지움). 타입은 `public`에만 둡니다. `enum_first(x)`, `enum_last(x)`, `enum_range(x)`, `enum_range(a, b)`가 있습니다. 타입과 그 배열은 `pg_type`(`typtype` `e`, 배열 `_name`)과 `pg_enum`에 나오고, `information_schema.columns`에는 `USER-DEFINED`와 `udt_name`으로, 와이어 프로토콜에는 같은 OID로 나옵니다([서버](../server.md#값과-타입)). 복합 타입·범위 타입은 지원하지 않습니다.
 - **`DROP EXTENSION [IF EXISTS] name`**: 설치된 확장이 없으므로 `IF EXISTS`면 NOTICE만 냅니다.
 - **`CREATE INDEX`**
   - 일반 인덱스 및 고유 인덱스 (`UNIQUE`)
   - 식 인덱스 (`CREATE INDEX ON tbl (lower(email))`)
   - 부분 인덱스 (`WHERE active = true`)
   - `IF NOT EXISTS` 지원
-- **`CREATE VIEW`** / **`DROP VIEW`**: `CREATE OR REPLACE VIEW`, `IF EXISTS`
-- **`DROP TABLE`** / **`DROP VIEW`의 의존성**: 뷰나 다른 테이블의 외래 키가 쓰는 테이블·뷰는 `2BP01`로 거절하고, `CASCADE`면 그 뷰와 외래 키도 지웁니다.
-- **`CREATE SCHEMA`** / **`DROP SCHEMA`**: 네임스페이스 격리 및 `CASCADE` 지원
+  - 식과 조건에 `now()`처럼 변할 수 있는 함수는 쓸 수 없습니다(`42P17`). 고유 식 인덱스의 위반도 DETAIL이 있습니다(`Key (lower(a))=(x) already exists.`).
+- **`CREATE VIEW`** / **`DROP VIEW`**: `CREATE OR REPLACE VIEW`(열을 빼거나 이름·타입을 바꾸면 `42P16`), `IF EXISTS`. 질의가 없는 테이블이나 열을 읽으면 만들 때 오류입니다.
+  - `WITH [LOCAL | CASCADED] CHECK OPTION`과 `WITH (check_option = local | cascaded, security_barrier, security_invoker)`, `ALTER VIEW v SET (...)` / `RESET (...)`. 옵션은 `pg_class.reloptions`에 보이고(`{check_option=local}`), `security_*`는 저장만 하고 효과가 없습니다(역할이 하나). 자동으로 갱신할 수 없는 뷰에 `check_option`을 주면 PostgreSQL의 0A000 오류입니다. 뷰의 텍스트에는 옵션이 들어가지 않습니다(`pg_get_viewdef()`도 보이지 않음).
+- **`CREATE MATERIALIZED VIEW [IF NOT EXISTS] name [(열, ...)] AS query [WITH [NO] DATA]`**, **`REFRESH MATERIALIZED VIEW [CONCURRENTLY] name [WITH [NO] DATA]`**, **`ALTER MATERIALIZED VIEW [IF EXISTS] name {RENAME TO | RENAME [COLUMN] a TO b | OWNER TO}`**, **`DROP MATERIALIZED VIEW [IF EXISTS] name, ... [CASCADE | RESTRICT]`**: 열의 타입은 질의의 타입입니다. `CREATE INDEX`, `COMMENT ON MATERIALIZED VIEW`, `COPY ... TO`를 쓸 수 있습니다. 채워지지 않은 뷰를 읽으면 `55000`, `REFRESH`가 아닌 쓰기는 `42809`입니다. 실패한 `REFRESH`는 전의 행을 그대로 둡니다. 질의의 `*`는 만들 때의 열이고, 읽는 테이블·열의 이름을 바꾸면 따라갑니다. 다른 점은 [차이](differences.md#22-고급-스키마-및-관리-기능)에 있습니다.
+- **`DROP`의 의존성**: 뷰나 다른 테이블의 외래 키가 쓰는 테이블·뷰, 다른 테이블의 `DEFAULT nextval('s')`가 쓰는 시퀀스는 `2BP01`로 거절하고, `CASCADE`면 그 뷰, 외래 키, DEFAULT도 지우고 `drop cascades to ...` NOTICE를 냅니다. 종류가 다르면 `42809: "v" is not a table`과 HINT(`Use DROP VIEW to remove a view.`)입니다.
+- **`CREATE SCHEMA`** / **`DROP SCHEMA`**: 네임스페이스 격리. `CASCADE`는 다른 스키마에서 그 안의 것을 쓰는 뷰, 외래 키, DEFAULT도 지웁니다.
 - **`CREATE SEQUENCE`** / **`ALTER SEQUENCE [IF EXISTS]`**: `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CYCLE`, `OWNED BY {table.column | NONE}`, `ALTER`의 `RESTART [WITH n]`. 소유한 열이나 테이블을 지우면 시퀀스도 지워집니다. `AS type`은 읽기만 하고, `RENAME TO`와 `SET SCHEMA`는 지원하지 않습니다(`0A000`).
 - **`pg_dump`의 출력**: PostgreSQL 18의 `pg_dump`(텍스트 형식)가 쓴 스키마와 데이터를 psql로 `xqlite serve --pg`에 복원합니다([서버](../server.md#pg_dump-복원)).
 - **`TRUNCATE TABLE [tbl, ...]`**: 테이블 고속 비우기
@@ -106,10 +113,15 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - 제약, 기본값, identity, 생성 열, 열 타입의 저장 변환은 `INSERT`·`UPDATE`의 것 그대로입니다. 바뀐 행 수가 명령 태그(`MERGE n`)입니다
   - `WITH m AS (MERGE ... RETURNING ...) SELECT ...`
   - `WHEN` 절이 볼 수 없는 쪽을 쓰면 `invalid reference to FROM-clause entry for table "s"`(42P01), `merge_action()`을 `RETURNING` 밖에서 쓰면 42601
-  - 뷰가 대상(PostgreSQL 17): 자동으로 갱신할 수 있는 뷰(테이블 하나를 읽고 `DISTINCT`, `GROUP BY`, `HAVING`, 집합 연산, `WITH`, `LIMIT`/`OFFSET`, 집계, 윈도우 함수가 없는 뷰)는 그 테이블에 씁니다. 뷰의 `WHERE`가 빼는 행은 대상이 아니고, 테이블의 열인 뷰의 열(이름을 바꾼 것도)만 쓸 수 있으며(어느 열인지는 이름이 아니라 질의가 가리키는 열로 정함: `t.x`, `"X"`, `(x)`) 계산한 열은 읽기만 합니다. `RETURNING`(`merge_action()` 포함)은 뷰의 열입니다. 뷰에서의 `UPDATE SET col = DEFAULT`는 PostgreSQL처럼 NULL(뷰의 열에는 기본값이 없음), `INSERT`가 빠뜨린 열은 테이블의 기본값입니다.
-    - 갱신할 수 없는 뷰는 PostgreSQL의 오류: `cannot update view "v"`(55000, DETAIL 그 이유, HINT `INSTEAD OF` 트리거), 테이블의 열이 아닌 열에 쓰면 `cannot merge into column "c" of view "v"`(0A000), 뷰에 없는 열은 42703. `DO NOTHING`만 있으면 갱신할 수 없는 뷰도 됩니다. `pg_get_viewdef()`의 정규화(`deparse.zig`)가 아직 다시 쓰지 못하는 뷰(`IN (SELECT ...)`·`EXISTS`, 집계의 `FILTER`, `NATURAL JOIN` 등)도 집합 연산부터 테이블 하나가 아님까지의 이유는 SQLite가 저장한 질의에서 찾아 같은 55000 오류를 내고, 갱신할 수 있는 모양이면 0A000(`MERGE into this view`)입니다.
-    - 지원하지 않음(0A000): 뷰의 뷰, `INSTEAD OF` 트리거의 뷰(PostgreSQL 방언에는 트리거가 없음), `WITH CHECK OPTION`(뷰를 만들 수 없음), 뷰가 대상일 때의 `RETURNING`의 `OLD`/`NEW`, 뷰의 열에 `SET (a, b) = (SELECT ...)`·`SET arr[i] = ...`. 뷰에 대한 `INSERT`·`UPDATE`·`DELETE`는 여전히 지원하지 않습니다.
-  - `EXPLAIN MERGE ...`: 단계마다(조인, `WHEN` 절의 동작, 뷰의 `UPDATE`가 새 값을 계산하는 단계) 그 문장의 계획을 단계 이름의 줄 아래에 보이고, `RETURNING`의 질의 계획이 뒤에 옵니다. 데이터 변경 `WITH`의 `EXPLAIN`도 하위 문장마다(`WITH d: DELETE`) 그렇게 보입니다. 단계는 실행되지 않습니다. 형식은 PostgreSQL의 것과 다릅니다.
+  - 뷰가 대상(PostgreSQL 17): 아래의 자동으로 갱신할 수 있는 뷰(뷰의 뷰 포함)에 씁니다. 뷰의 `WHERE`가 빼는 행은 대상이 아니고, `RETURNING`(`merge_action()`, `OLD`·`NEW` 포함)은 뷰의 열이며, `WITH CHECK OPTION`도 지킵니다. 갱신할 수 없는 뷰는 55000(HINT `INSTEAD OF` 트리거), 테이블의 열이 아닌 열에 쓰면 `cannot merge into column "c" of view "v"`(0A000). `DO NOTHING`만 있으면 갱신할 수 없는 뷰도 됩니다.
+  - `EXPLAIN MERGE ...`: 단계마다(조인, `WHEN` 절의 동작) 그 문장의 계획을 단계 이름의 줄 아래에 보이고, `RETURNING`의 질의 계획이 뒤에 옵니다. 데이터 변경 `WITH`의 `EXPLAIN`도 하위 문장마다(`WITH d: DELETE`) 그렇게 보입니다. 단계는 실행되지 않습니다. 형식은 PostgreSQL의 것과 다릅니다.
+- **자동으로 갱신할 수 있는 뷰**: 테이블 하나나 그런 뷰 하나를 읽고 `DISTINCT`, `GROUP BY`, `HAVING`, 집합 연산, `WITH`, `LIMIT`/`OFFSET`, 집계, 윈도우 함수, 집합 반환 함수가 없는 뷰에 `INSERT`·`UPDATE`·`DELETE`·`MERGE`하면 그 테이블에 씁니다. 데이터 변경 `WITH`와 `EXPLAIN`, 와이어 서버의 명령 태그·Describe도 테이블에 쓰는 문장과 같습니다.
+  - `INSERT`: `VALUES`, `SELECT`, `DEFAULT VALUES`, 열 목록, `OVERRIDING`, `ON CONFLICT`(대상과 `SET`·`WHERE`는 뷰의 열, `excluded`도 뷰의 열), `RETURNING`. 빠뜨린 열과 `DEFAULT`는 테이블의 기본값입니다. 뷰의 `WHERE`에 맞지 않는 행도 들어갑니다(`WITH CHECK OPTION`이 없으면).
+  - `UPDATE`(`SET`, `FROM`, `WHERE`, `RETURNING`)와 `DELETE`(`USING`, `WHERE`, `RETURNING`)는 뷰가 보여 주는 행만 바꿉니다. `SET col = DEFAULT`는 PostgreSQL처럼 NULL입니다(뷰의 열에는 기본값이 없음).
+  - 테이블의 열인 뷰의 열(이름을 바꾼 것도)만 쓸 수 있고, 계산한 열은 읽기만 합니다: `cannot insert into column "c" of view "v"`(0A000)와 이유. 갱신할 수 없는 뷰는 `cannot update view "v"`(55000)와 DETAIL·HINT, 뷰에 없는 열은 42703입니다. `RETURNING`은 뷰의 열이고 `OLD`·`NEW`도 됩니다.
+  - `WITH CHECK OPTION`: 쓴 행이 뷰의 `WHERE`에 맞지 않으면 `new row violates check option for view "v"`(44000). `CASCADED`는 아래 뷰의 `WHERE`까지, `LOCAL`은 자신의 것과 아래 뷰가 가진 옵션만 봅니다.
+  - `COPY v FROM`은 PostgreSQL처럼 `cannot copy to view "v"`(42809)이고, `WHERE CURRENT OF`는 0A000입니다.
+  - 지원하지 않음(0A000): 뷰에 대한 `ON CONFLICT DO UPDATE SET (a, b) = (SELECT ...)`, SQLite 방언으로 만든 `WITHOUT ROWID` 테이블의 뷰에 대한 `UPDATE`·`DELETE`·`MERGE`, SQLite 방언의 `INSTEAD OF` 트리거가 있는 뷰에 대한 `MERGE`와 데이터 변경 `WITH`(`INSERT`·`UPDATE`·`DELETE` 문장은 그 트리거가 돕니다). `RETURNING`에 `FROM`·`USING`의 열을 쓰지 못하는 것은 테이블과 같습니다.
 - **데이터 변경 `WITH`**: `WITH d AS (DELETE ... RETURNING *) INSERT INTO log SELECT * FROM d`, `WITH u AS (UPDATE ... RETURNING ...) SELECT ...`, `INSERT`·`UPDATE`·`DELETE`·`MERGE`를 여럿, 다른 `WITH` 질의와 섞어서. 읽지 않아도 돕니다. `RETURNING`이 없는 것을 읽으면 `WITH query "d" does not have a RETURNING clause`(0A000), 최상위가 아닌 `WITH`에 있으면 0A000입니다. 명령 태그는 바깥 문장의 것입니다(`INSERT 0 n`). 스냅숏의 차이는 [차이점](differences.md#1-엔진-설계-및-동작-차이점)에 있습니다.
 
 ### 2.3 커서
@@ -121,7 +133,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 - **`FETCH [direction] [FROM | IN] name`**, **`MOVE [direction] [FROM | IN] name`**: `NEXT`, `PRIOR`, `FIRST`, `LAST`, `ABSOLUTE n`, `RELATIVE n`, `n`, `ALL`, `FORWARD [n | ALL]`, `BACKWARD [n | ALL]`. 첫 행 앞, 행 위, 마지막 행 뒤의 위치와 행 수는 PostgreSQL의 `DoPortalRunFetch()`·`PortalRunSelect()`를 그대로 따릅니다(`FETCH 0`, `MOVE BACKWARD ALL`, 음수 개수 ...). `FETCH`는 준비해 두고 여러 번 실행해도 실행할 때마다 커서를 움직입니다. `MOVE`는 행을 내지 않고, 지나간 행 수가 문장의 `changes()`입니다(와이어 서버의 `MOVE n`).
   - 없는 커서는 `34000: cursor "x" does not exist`, `NO SCROLL` 커서를 뒤로 움직이면 `55000: cursor can only scan forward`(HINT도 같음).
   - `SCROLL`도 `NO SCROLL`도 없으면 PostgreSQL처럼 계획이 뒤로 갈 수 있을 때만 뒤로 갑니다. xqlite는 계획 대신 질의의 꼴로 정합니다: 집계, 윈도우, 조인, 집합 연산, `FROM` 없는 질의, 한 행의 `VALUES`, `FOR UPDATE`는 뒤로 가지 못하고, `GROUP BY`·`DISTINCT`·`IN (SELECT ...)`는 `ORDER BY`가 있을 때만 갑니다. `pg_cursors.is_scrollable`도 이것입니다.
-- **`DECLARE name BINARY CURSOR ...`**: 와이어 서버의 단순 질의로 `FETCH`하면 PostgreSQL처럼 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1). 와이어 서버가 이진 형식을 모르는 타입(`inet` ...)의 열은 텍스트(형식 코드 0)입니다. 확장 질의의 `FETCH`는 `Bind`의 결과 형식을 따르고, 내장 API의 결과는 그대로입니다. `pg_cursors.is_binary`가 참입니다.
+- **`DECLARE name BINARY CURSOR ...`**: 와이어 서버의 단순 질의로 `FETCH`하면 PostgreSQL처럼 행을 이진 형식으로 보냅니다(`RowDescription`의 형식 코드 1). 와이어 서버가 이진 형식을 모르는 타입(`int2vector` ...)의 열은 텍스트(형식 코드 0)입니다. 확장 질의의 `FETCH`는 `Bind`의 결과 형식을 따르고, 내장 API의 결과는 그대로입니다. `pg_cursors.is_binary`가 참입니다.
 - **`CLOSE name`**, **`CLOSE ALL`**.
 - **`UPDATE ... WHERE CURRENT OF name`**, **`DELETE ... WHERE CURRENT OF name`**: 커서가 테이블 하나를 그대로 훑는 질의일 때(조인, 집계, `DISTINCT`, 집합 연산이 없고, `ORDER BY`는 `FOR UPDATE`/`FOR SHARE`와 함께일 때만: PostgreSQL의 "simply updatable scan") 커서가 선 행입니다. `DECLARE`가 행마다 `rowid`를 함께 기억합니다. 그렇지 않으면 `24000: cursor "c" is not a simply updatable scan of table "t"`, 행 위에 있지 않으면 `24000: cursor "c" is not positioned on a row`.
 - **`pg_cursors`** 뷰: `name`, `statement`, `is_holdable`, `is_binary`, `is_scrollable`, `creation_time`.
@@ -131,6 +143,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 
 - **`COPY {table [(columns)] | (query)} {FROM STDIN | TO STDOUT} [options]`**: 와이어 서버의 연결에서 텍스트, CSV, 이진 형식을 주고받습니다([서버의 COPY](../server.md#copy)). 내장 API와 셸에서는 `0A000`입니다.
 - **`COMMIT AND CHAIN`**, **`ROLLBACK AND CHAIN`**: 끝낸 자리에서 새 트랜잭션을 엽니다(`OP_AutoCommit`의 P3, PostgreSQL 방언만 씀). 트랜잭션 밖이면 `25P01: COMMIT AND CHAIN can only be used in transaction blocks`. `AND NO CHAIN`은 그냥 끝냅니다.
+- **미룬 외래 키가 실패한 `COMMIT`**: PostgreSQL처럼 `23503`을 내고 트랜잭션을 되돌려 끝냅니다(와이어 서버의 `ReadyForQuery`는 `I`). SQLite 방언은 트랜잭션을 열어 둡니다.
 - **`SET LOCAL name {TO | =} value`**, `set_config(name, value, true)`: 트랜잭션이 끝날 때까지만입니다. 트랜잭션 밖의 `SET LOCAL`은 아무것도 하지 않고 `WARNING: SET LOCAL can only be used in transaction blocks`입니다. `SET`도 PostgreSQL처럼 트랜잭션을 따릅니다: 롤백되면 트랜잭션 전의 값으로 돌아가고, 커밋되면 마지막 `SET`의 값이 남습니다(그 뒤의 `SET LOCAL`은 남지 않음). `RESET ALL`도 같습니다. 세이브포인트로 되돌리는 것은 설정을 되돌리지 않습니다.
 - **`PREPARE name [(type, ...)] AS statement`**, **`EXECUTE name [(arg, ...)]`**, **`DEALLOCATE [PREPARE] {name | ALL}`**: 문장의 텍스트를 세션에 두고(`src/dialect/postgres/commands.zig`), `EXECUTE`가 `$n`을 인자(`PREPARE`가 타입을 주었으면 그 타입으로 캐스트)로 바꾼 문장을 컴파일합니다. 계획을 한 번 세워 두지는 않으므로 `EXECUTE`마다 컴파일합니다. 오류: 같은 이름(`42P05`), 없는 이름(`26000`), 인자 수(`42601`, DETAIL `Expected 1 parameters but got 0.`; 매개변수가 없는 문장은 인자를 무시함). 와이어 서버의 태그는 실행한 문장의 것입니다(`INSERT 0 1`, `SELECT 2`).
 - **`DISCARD ALL | PLANS | SEQUENCES | TEMP`**: `ALL`은 커서를 닫고 준비된 문장을 지우고 `RESET ALL`과 아래 셋을 합니다(트랜잭션 블록 안이면 `25001`). `PLANS`는 컴파일된 문장을 만료시키고, `SEQUENCES`는 `currval()`·`lastval()`을 잊고, `TEMP`는 임시 테이블과 뷰를 지웁니다.
@@ -189,7 +202,9 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 - **문자열 함수**: `length`, `octet_length`, `lower`, `upper`, `substr` / `substring`, `trim`, `btrim`, `ltrim`, `rtrim`, `concat`, `concat_ws`, `format`, `split_part`, `replace`, `repeat`, `reverse`, `left`, `right`, `lpad`, `rpad`, `md5`
 - **바이너리 함수**: `sha224`, `sha256`, `sha384`, `sha512`(bytea), `encode(bytea, 'hex' | 'base64' | 'escape')`, `decode(text, format)`. 식 인덱스(`ON t (sha256(url::bytea))`)는 그 식의 `ON CONFLICT` 대상, `WHERE`, `ORDER BY`에서 쓰입니다(방언 함수는 세션의 문장에서도 스키마가 부르는 한정 이름 `xq_postgres_sha256`으로 내려갑니다).
 - **`pg_typeof()`**: 문장을 컴파일할 때 식의 타입을 알면 그 타입의 이름입니다(`bigint`, `smallint`, `character varying`, `integer[]`, 열거형의 이름, 집계 `count(*)`의 `bigint`; `xq_pg_typeof_as(x, 'bigint')`). 모르면 값의 저장 형태로 정합니다(정수는 32비트 범위면 `integer`).
-- **네트워크 주소 함수**: `host(inet)`, `masklen(inet)`, `family(inet)`
+- **네트워크 주소 함수와 연산자**: `abbrev`, `broadcast`, `family`, `host`, `hostmask`, `inet_merge`, `inet_same_family`, `masklen`, `netmask`, `network`, `set_masklen`, 캐스트인 호출 `text(inet)`·`cidr(inet)`·`inet(cidr)`
+  - 포함: `<<`, `<<=`, `>>`, `>>=`, `&&`. 산술: `~`, `&`, `|`, `inet + bigint`, `bigint + inet`, `inet - bigint`, `inet - inet`(`bigint`). `<<`·`>>`(정수의 시프트)와 `&&`(배열)는 피연산자의 타입이 정합니다.
+  - `macaddr`·`macaddr8`: `~`, `&`, `|`, `trunc`, `macaddr8_set7bit`. PostgreSQL처럼 `min`·`max`는 없습니다.
 - **수학 함수**: `abs`, `ceil`, `floor`, `round`, `trunc`, `power`, `sqrt`, `exp`, `ln`, `log`, `mod`, `sign`, `greatest`, `least`
   - 배정밀도: `sin`, `cos`, `tan`, `cot`, `asin`, `acos`, `atan`, `atan2`, 도 단위의 `sind`, `cosd`, `tand`, `cotd`, `asind`, `acosd`, `atand`, `atan2d`(특수 각에서 정확: `sind(30)`은 `0.5`), `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `cbrt`, `degrees`, `radians`, `erf`, `erfc`, `gamma`, `lgamma`. 오류(`input is out of range`, `value out of range: overflow`/`underflow`, 22003)와 결과 타입도 PostgreSQL과 같습니다. `exp`·`log`·`pow` 계열은 musl의 구현을 옮긴 `src/dialect/libm.zig`로 계산해 어느 플랫폼에서도 PostgreSQL(musl)과 같은 자릿수입니다. `round(x)`는 배정밀도에서 짝수 쪽 반올림(`round(2.5::float8)`은 `2`)입니다.
   - 난수: `random()`, `random(min, max)`(정수, bigint, numeric), `random_normal([mean [, stddev]])`, `setseed(s)`. PostgreSQL의 PRNG(xoroshiro128**)를 세션마다 두므로 `setseed()` 뒤의 값이 PostgreSQL과 같습니다.
@@ -205,6 +220,8 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 ### 4.2 시스템 카탈로그 및 뷰
 PostgreSQL의 표준 카탈로그 구조를 가상 테이블로 노출합니다.
 - `pg_catalog.pg_class`, `pg_attribute`, `pg_type`, `pg_namespace`, `pg_index`, `pg_constraint`, `pg_database`, `pg_tablespace`, `pg_am`, `pg_sequence`, `pg_cursors`(세션의 커서)
+- `pg_catalog.pg_matviews`, `pg_class.relispopulated`: 구체화된 뷰(`relkind` `m`). psql의 `\d`, `\dm`, `\sv`가 읽습니다. PostgreSQL처럼 `information_schema`에는 없습니다.
+- `pg_relation_is_updatable(oid, bool)`, `pg_column_is_updatable(oid, smallint, bool)`, `information_schema.views`의 `check_option`·`is_updatable`·`is_insertable_into`(`tables`, `columns`의 것도)는 뷰를 실제로 쓸 수 있는지를 말합니다.
 - `information_schema.tables`, `columns`, `schemata`, `views`, `table_constraints`, `key_column_usage`, `referential_constraints`
 - `pg_type`은 PostgreSQL 18의 행을 모두 가집니다. xqlite가 만드는 타입(내장 타입, `information_schema`의 도메인, 있는 시스템 관계의 행 타입) 밖의 것(기하·텍스트 검색·범위 타입, xqlite에 없는 시스템 관계와 `information_schema` 뷰의 행 타입, 그 배열)은 `tools/dialect/pg-systypes.sql`이 PostgreSQL 18에서 만든 `src/dialect/postgres/systypes.zig`에서 옵니다. `pg_range`도 같은 곳에서 범위 타입 6개를 가집니다. 테이블과 뷰마다 행 타입과 그 배열(`_book`)이 있고, 시퀀스에는 없습니다(`reltype` 0).
 - 시스템 열 `tableoid`: 테이블과 카탈로그 뷰의 `t.tableoid`(또는 FROM 항목이 하나일 때 `tableoid`)는 그 관계의 OID(`'schema.name'::regclass::oid`)입니다. psql의 `\dd`가 씁니다.

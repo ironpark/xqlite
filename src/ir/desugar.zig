@@ -756,6 +756,7 @@ fn deepEql(comptime T: type, x: T, y: T) bool {
         .@"struct" => |info| {
             if (T == Name) return std.mem.eql(u8, x.text, y.text);
             if (T == Expr) return sameExpr(&x, &y);
+            if (T == tree.Through) return x.view == y.view;
             inline for (info.field_names, info.field_types) |name, F| {
                 if (comptime (std.mem.eql(u8, name, "pos") or std.mem.eql(u8, name, "end") or std.mem.eql(u8, name, "src"))) continue;
                 if (!deepEql(F, @field(x, name), @field(y, name))) return false;

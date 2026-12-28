@@ -146,6 +146,21 @@ const pg: Spec = .{
     \\CREATE VIEW feel_v AS SELECT id, m, up FROM feel ORDER BY m, id;
     \\CREATE VIEW feel_x AS SELECT min(m) AS lo, greatest(max(m), 'ok') AS hi FROM feel;
     \\INSERT INTO feel (id, m) VALUES (1, 'happy'), (2, 'ok');
+    \\CREATE MATERIALIZED VIEW feel_m AS SELECT m, count(*) AS n FROM feel GROUP BY m;
+    \\CREATE UNIQUE INDEX feel_mi ON feel_m (m);
+    \\CREATE VIEW feel_w AS SELECT id, m FROM feel WHERE id < 100 WITH CHECK OPTION;
+    \\CREATE TABLE host (id int PRIMARY KEY, a inet CHECK (a > '1.0.0.0' AND a << '0.0.0.0/0'), n cidr UNIQUE, own bool GENERATED ALWAYS AS (a <<= '10/8') STORED, m macaddr);
+    \\CREATE INDEX host_hi ON host (id) WHERE a >= '10.0.0.10';
+    \\CREATE INDEX host_net ON host ((network(a)));
+    \\CREATE VIEW host_v AS SELECT id, a, n, own, a + 1 AS next, host(a) AS h, a::text AS t, trunc(m) AS maker FROM host ORDER BY a, id;
+    \\CREATE VIEW host_x AS SELECT min(a) AS lo, greatest(max(a), '10.0.0.9') AS hi, max(n) AS n FROM host;
+    \\INSERT INTO host (id, a, n, m) VALUES (1, '10.0.0.10', '10', '08002b010203'), (2, '10.0.0.9', '10.0.0.0/9', NULL);
+    \\CREATE TABLE feels (id int PRIMARY KEY, ms mood[] CHECK (ms <> '{sad}'));
+    \\CREATE INDEX feels_i ON feels ((ms > '{ok}'), ms);
+    \\CREATE VIEW feels_v AS SELECT id, ms, enum_range(ms[1]) AS r, enum_first(ms[1]) AS f FROM feels WHERE ms > '{sad}' OR 'sad' = ANY (ms) ORDER BY ms, id;
+    \\INSERT INTO feels VALUES (1, '{happy}'), (2, '{ok,sad}'), (3, '{sad,NULL}');
+    \\ALTER TYPE mood RENAME VALUE 'sad' TO 'Low, "x"';
+    \\ALTER TYPE mood RENAME VALUE 'Low, "x"' TO 'sad';
     \\INSERT INTO tok (v) VALUES ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11'), ('{11111111111111111111111111111111}');
     \\
     ,
@@ -163,6 +178,12 @@ const pg: Spec = .{
     \\SELECT xq_pg_jsonb_exists(body, 'kind'), xq_pg_regex(name, '^[a-z]+$', ''), xq_pg_array_valid(tags) FROM doc ORDER BY id;
     \\SELECT * FROM feel_v;
     \\SELECT * FROM feel_x;
+    \\SELECT * FROM feel_m ORDER BY m;
+    \\SELECT * FROM feel_w ORDER BY id;
+    \\SELECT * FROM host_v;
+    \\SELECT * FROM host_x;
+    \\SELECT id FROM host INDEXED BY host_net WHERE xq_postgres_network(a) = '10.0.0.9/32';
+    \\SELECT * FROM feels_v;
     \\SELECT hex(v), length(u), xq_postgres_uuid_extract_version(u), xq_postgres_uuid_extract_version(t) FROM tok ORDER BY v;
     \\SELECT hex(v) FROM tok INDEXED BY tok_text WHERE xq_pg_uuid_text(v) = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11';
     \\
@@ -184,6 +205,10 @@ const pg: Spec = .{
         "INSERT INTO tok (v) VALUES (x'0102')",
         "INSERT INTO feel (id, m) VALUES (3, 'sad')",
         "INSERT INTO feel (id, m) VALUES (3, 'none')",
+        "INSERT INTO host (id, a) VALUES (3, '0.9.9.9')",
+        "INSERT INTO host (id, a) VALUES (3, 'none')",
+        "INSERT INTO feels VALUES (4, '{sad}')",
+        "INSERT INTO feels VALUES (4, '{ok,none}')",
         "INSERT INTO tok (v) VALUES (x'00000000000000000000000000000000')",
     },
     .writes =
@@ -194,6 +219,7 @@ const pg: Spec = .{
     \\INSERT INTO item (doc_id, note) VALUES (11, 'by sqlite3'), (11, 'again');
     \\SELECT nextval('item_id_seq'), currval('item_id_seq'), lastval();
     \\INSERT INTO feel (id, m) VALUES (3, 'happy'), (4, 'ok');
+    \\INSERT INTO host (id, a) VALUES (3, '9.0.0.10'), (4, xq_pg_inet_in('10.0.0.11/8'));
     \\INSERT INTO tok (v) VALUES (xq_pg_uuid('22222222-2222-2222-2222-222222222222'));
     \\
     ,
@@ -204,6 +230,10 @@ const pg: Spec = .{
     \\INSERT INTO item (doc_id, note) VALUES (12, 'xqlite') RETURNING id;
     \\SELECT id FROM doc WHERE body @> '{"kind":"w"}';
     \\SELECT id, m, up FROM feel ORDER BY m DESC, id;
+    \\REFRESH MATERIALIZED VIEW feel_m;
+    \\SELECT * FROM feel_m ORDER BY m;
+    \\INSERT INTO feel_w VALUES (5, 'ok') RETURNING *;
+    \\SELECT id, a, own FROM host ORDER BY a DESC;
     \\SELECT v, uuid_extract_version(u) FROM tok WHERE v > '1fffffff-ffff-ffff-ffff-ffffffffffff' ORDER BY v;
     \\
     ,
@@ -222,6 +252,13 @@ const pg: Spec = .{
     \\3|happy|t
     \\2|ok|f
     \\4|ok|f
+    \\ok|2
+    \\happy|2
+    \\5|ok
+    \\1|10.0.0.10|t
+    \\2|10.0.0.9|t
+    \\4|10.0.0.11/8|t
+    \\3|9.0.0.10|f
     \\22222222-2222-2222-2222-222222222222|4
     \\a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|4
     \\

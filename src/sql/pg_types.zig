@@ -10,6 +10,10 @@ const Type = types.Type;
 
 pub const Oid = u32;
 
+/// The OIDs from here on are of a database's own types and objects
+/// (dialect/postgres/pgcatalog.zig).
+pub const first_user_oid: Oid = 16384;
+
 /// PostgreSQL's type OIDs (pg_type.dat).
 pub const oid = struct {
     pub const @"bool": Oid = 16;
@@ -21,6 +25,10 @@ pub const oid = struct {
     pub const text: Oid = 25;
     pub const oid: Oid = 26;
     pub const json: Oid = 114;
+    pub const cidr: Oid = 650;
+    pub const macaddr8: Oid = 774;
+    pub const macaddr: Oid = 829;
+    pub const inet: Oid = 869;
     pub const float4: Oid = 700;
     pub const float8: Oid = 701;
     pub const unknown: Oid = 705;
@@ -46,9 +54,10 @@ const arrays = [_]struct { Oid, Oid }{
     .{ oid.int8, 1016 },        .{ oid.float4, 1021 },   .{ oid.float8, 1022 },         .{ oid.oid, 1028 },
     .{ oid.json, 199 },         .{ oid.date, 1182 },     .{ oid.time, 1183 },           .{ oid.timestamp, 1115 },
     .{ oid.timestamptz, 1185 }, .{ oid.interval, 1187 }, .{ oid.timetz, 1270 },         .{ oid.numeric, 1231 },
-    .{ oid.uuid, 2951 },        .{ oid.jsonb, 3807 },
+    .{ oid.uuid, 2951 },        .{ oid.jsonb, 3807 },    .{ oid.inet, 1041 },           .{ oid.cidr, 651 },
+    .{ oid.macaddr, 1040 },     .{ oid.macaddr8, 775 },
     // Not the array types of their elements: after those.
-       .{ oid.int2, oid.int2vector }, .{ oid.oid, oid.oidvector },
+     .{ oid.int2, oid.int2vector }, .{ oid.oid, oid.oidvector },
 };
 
 /// The array type of element type `o`, null if it has none here.
@@ -87,6 +96,10 @@ pub fn ofType(t: Type) Oid {
         .uuid => oid.uuid,
         .json => oid.json,
         .jsonb => oid.jsonb,
+        .inet => oid.inet,
+        .cidr => oid.cidr,
+        .macaddr => oid.macaddr,
+        .macaddr8 => oid.macaddr8,
         .array => if (t.vector) (if (t.oid) oid.oidvector else oid.int2vector) else arrayOf(ofType(t.elementType())) orelse 1009,
     };
 }
@@ -121,6 +134,10 @@ pub fn typeOf(o: Oid) ?Type {
         oid.uuid => .uuid,
         oid.json => .json,
         oid.jsonb => .jsonb,
+        oid.inet => .inet,
+        oid.cidr => .cidr,
+        oid.macaddr => .macaddr,
+        oid.macaddr8 => .macaddr8,
         else => return null,
     } };
 }
@@ -132,6 +149,8 @@ pub fn typeLen(o: Oid) i16 {
         oid.int2 => 2,
         oid.int4, oid.float4, oid.date, oid.oid => 4,
         oid.int8, oid.float8, oid.time, oid.timestamp, oid.timestamptz => 8,
+        oid.macaddr => 6,
+        oid.macaddr8 => 8,
         oid.timetz => 12,
         oid.interval, oid.uuid => 16,
         oid.name => 64,

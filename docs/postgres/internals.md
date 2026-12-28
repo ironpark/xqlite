@@ -31,18 +31,26 @@ flowchart TD
 | `arrays.zig` | 다차원 배열 텍스트 직렬화 및 슬라이스/원소 접근자 처리. |
 | `ddl.zig`, `alter.zig` | DDL의 PostgreSQL 검사와 오류. `alter.zig`는 SQLite에 없는 ALTER TABLE: 여러 동작(동작마다 한 문장으로 차례로 실행, `catalog.codeExecDialect()`), `ALTER COLUMN`, `ADD`/`DROP CONSTRAINT`(`sqlite_schema`의 CREATE TABLE 텍스트를 `ir/coldef.zig`로 고치고 스키마를 다시 읽음, 행 검사는 그 앞, 새 타입의 값 쓰기는 그 뒤), 상수가 아닌 DEFAULT의 `ADD COLUMN`. |
 | `alterkey.zig` | `ADD PRIMARY KEY`·`ADD UNIQUE`와 키의 `DROP CONSTRAINT`. 고유 인덱스를 만들어 `sqlite_schema`의 행을 `sqlite_autoindex_t_N`(텍스트 NULL)으로 바꾸고 CREATE TABLE 텍스트에 제약을 더합니다. 그래서 파일은 처음부터 제약과 함께 만든 것과 같고 SQLite도 읽습니다. 지울 때는 뒤의 자동 인덱스의 번호를 당기고, rowid인 키는 값을 열에 씁니다. |
-| `depend.zig` | `DROP COLUMN`·`TABLE`·`VIEW`와 키의 `DROP CONSTRAINT`에서 의존하는 것 찾기. 뷰가 읽는 테이블과 열은 뷰의 질의를 해석해 얻고(`sql/view_uses.zig`), `CASCADE`와 열에 딸린 인덱스·키는 앞서 실행할 방언 문장으로 바꿉니다(`alter.steps()`). |
+| `depend.zig` | `DROP`(열, 테이블, 뷰, 시퀀스, 스키마, 열거형)과 키의 `DROP CONSTRAINT`에서 의존하는 것 찾기, 뷰·생성 열이 쓰는 열의 `ALTER COLUMN TYPE` 거절. 뷰가 읽는 테이블·열·시퀀스, 캐스트하거나 문자열과 비교하는 열거형, `GROUP BY`가 기대는 기본 키는 뷰의 질의를 해석해 얻고(`sql/view_uses.zig`), `CASCADE`와 열에 딸린 인덱스·키는 앞서 실행할 방언 문장으로 바꿉니다(`alter.steps()`). |
+| `ddlcheck.zig` | SQLite는 받고 PostgreSQL은 거절하는 정의: 키의 열, CHECK·DEFAULT·생성 열·인덱스의 식, 외래 키의 대상과 타입, 뷰의 열. 식의 이름과 타입은 테이블 위의 질의로 따로 해석해 얻습니다(`ddltype.resolveApart()`). 모르는 타입은 통과시킵니다. |
+| `names.zig` | 이름 없는 제약, 인덱스, 시퀀스의 이름(`makeObjectName()`, `ChooseConstraintName()`). CHECK의 이름은 CREATE TABLE 텍스트에, 다른 제약은 열로 만든 이름과 다를 때만 카탈로그(`constraint:...`)에 둡니다. |
+| `indexkey.zig` | 고유 인덱스 위반의 DETAIL에 쓰는 키의 열과 식의 텍스트(`Constraint.key_columns`). |
+| `matview.zig` | 구체화된 뷰: `CREATE`(질의의 열 이름과 타입은 `dml.probe()`, `*`는 열로 풀어 씀, `WITH NO DATA`로 만들고 `REFRESH`하는 두 문장), `REFRESH`(`DELETE`와 `INSERT ... SELECT`를 한 프로그램으로), `ALTER`, `DROP`, 다른 문장의 쓰기와 채워지지 않은 뷰의 읽기를 거절. 파일의 모양은 `src/catalog/matview.zig`: 행은 보통 STRICT 테이블, 질의는 그 옆의 뷰 `xq_matview:이름`, 둘을 잇는 `xq_catalog`의 `matview` 항목. 질의가 뷰이므로 이름 바꾸기, 열거형 레이블 바꾸기, `VACUUM`, `ROLLBACK`, 의존성 찾기가 뷰와 같고, sqlite3는 확장 없이 행을 읽습니다. |
 | `sequences.zig` | `ALTER SEQUENCE`(옵션, `RESTART`, `OWNED BY`)와 `ALTER VIEW`·`SCHEMA`·`SEQUENCE ... OWNER TO`. 소유는 `xq_catalog`의 열의 행(`key 'owns:시퀀스'`)입니다. |
-| `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, 순서(collation `xq_pg_enum:타입:레이블,...`), `CREATE`/`ALTER`/`DROP TYPE`. |
+| `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, 순서(collation `xq_pg_enum:타입:레이블,...`, 배열은 `xq_pg_enum_array:...`), `enum_range()` 등, `CREATE`/`ALTER`/`DROP TYPE`과 이름을 바꾼 레이블의 스키마 텍스트(`Rewriter`). |
+| `enumcat.zig` | 카탈로그에서 본 열거형: `pg_type`·`pg_enum`의 행과 OID, 이름으로 찾기, 와이어 서버의 훅(`Hooks.user_types`). |
 | `mathfuncs.zig` | 배정밀도의 삼각·쌍곡·특수 함수(`sind`, `erf`, `gamma` ...)와 그 오류, `round(x)`(짝수 쪽 반올림), PostgreSQL의 PRNG(xoroshiro128**, 세션의 `State.prng`)를 쓰는 `random()`·`random(min, max)`·`random_normal()`·`setseed()`. `exp`·`log`·`pow` 계열과 `erf`·`erfc`는 musl을 옮긴 `../libm.zig`. |
 | `ordered.zig` | 분수 배열의 `percentile_cont(float8[])`·`percentile_disc(float8[])`(`xq_pg_percentile_*_arr`). 통계·순서 집합·가상 집합 집계 자체는 방언 밖의 `../stats.zig`(실수)와 `../decimal_sql.zig`(numeric의 분산)에 있고, 파서가 `WITHIN GROUP`을 집계의 `ORDER BY`로 내립니다. |
 | `commands.zig` | `PREPARE`/`EXECUTE`/`DEALLOCATE`(세션의 문장 텍스트, `EXECUTE`는 인자를 넣어 `frontend.compile()`로 다시 컴파일하므로 문장의 명령(`Stmt.command()`)도 실행하는 문장의 것), `DISCARD`, `SET CONSTRAINTS`(이름을 찾고 `xq_pg_set_constraints()`를 부름), `LOCK TABLE`(`xq_pg_lock()`: 그 데이터베이스의 b-tree 트랜잭션을 `OP_Transaction`처럼 엶, `NOWAIT`는 바쁨 처리기를 부르지 않음). |
 | `copy.zig` | `COPY`: 옵션의 검사, 나갈 행의 질의나 한 줄을 넣는 `INSERT`로 컴파일, `Parse.xq_copy`(`sql/copy.zig`). 데이터는 와이어 서버(`src/server/pg/copy.zig`)가 나릅니다. |
 | `dtcompare.zig` | 날짜·시각의 비교: 날짜·시각과 만나는 리터럴과 매개변수를 상대의 타입으로 읽는 함수(`xq_pg_date()`, `xq_pg_timestamptz()` ...)로 감싸고, `date`와 `timestamp`를 비교하면 `date`를 `timestamp`로 바꿈. `overload.zig`가 비교·`IN`·`BETWEEN`에서 부름. |
-| `setconstraints.zig` | `SET CONSTRAINTS`의 외래 키별 모드(`State.constraints`, 세이브포인트별로 저장). `fkey.zig`가 `dialect.fkDeferred()`로 묻고, 모드가 바뀌거나 트랜잭션이 끝나면 문장을 만료시킴. `IMMEDIATE`는 `PRAGMA foreign_key_check`로 미뤄 둔 위반을 찾음. |
+| `setconstraints.zig` | `SET CONSTRAINTS`의 외래 키별 모드(`State.constraints`, 세이브포인트별로 저장). `fkey.zig`가 `dialect.fkDeferred()`로 묻고, 모드가 바뀌거나 트랜잭션이 끝나면 문장을 만료시킴. `IMMEDIATE`와 실패한 `COMMIT`은 `PRAGMA foreign_key_check`로 미뤄 둔 위반을 찾음. `Hooks.commit_ends`면 `OP_AutoCommit`이 그 `COMMIT`에서 트랜잭션을 되돌려 끝냄. |
 | `cursor.zig` | 커서: `DECLARE`(실행할 때 질의를 돌려 행을 세션의 메모리에 둠, `xq_pg_cursor_declare()`), `FETCH`(커서의 열을 `json_each(xq_pg_cursor_fetch(...))`의 행 번호 위에서 `xq_pg_cursor_value()`로 읽는 질의, 열마다 질의가 준 타입: `tree.Func.result_type_id`), `MOVE`(`changes()`가 지나간 행 수), `CLOSE`, `WHERE CURRENT OF`(`rowid = xq_pg_cursor_rowid(...)`), `pg_cursors`(`xq_pg_cursors()`). 트랜잭션과 세이브포인트의 끝은 코어가 `dialect.transactionEnded()`·`savepointEnded()`로 알립니다. |
-| `inet.zig` | `inet`·`cidr`의 입력과 PostgreSQL의 출력 텍스트, `xq_pg_inet()`·`xq_pg_cidr()`, `host()`·`masklen()`·`family()`. |
+| `inet.zig` | `inet`·`cidr`의 입력·출력 함수(`xq_pg_inet_in()`, `xq_pg_cidr_in()` ...), 연산자와 함수, 순서(collation `xq_pg_inet`). 주소의 파싱·출력·계산과 이진 형식은 `pkg/pgtext/src/net.zig`에 있고 와이어 서버도 씁니다. `xq_pg_inet()`·`xq_pg_cidr()`는 v0.0.6까지의 스키마가 부르던 입력입니다. |
+| `macaddr.zig` | `macaddr`·`macaddr8`의 입력, 연산자, `trunc()`. 텍스트의 순서가 곧 값의 순서라 collation이 없습니다. |
+| `netops.zig` | 식에서의 네트워크 주소: 상대가 주소인 리터럴·매개변수를 그 타입으로 읽는 함수로 감싸고, `cidr`를 `inet`으로 올리고, 순서 비교에 collation을 답니다. `overload.zig`가 비교·`IN`·`BETWEEN`·`CASE`·호출에서 부릅니다. |
 | `dml.zig` | `MERGE`와 데이터 변경 `WITH`: 문장이 돌 때 실행할 단계(문장들)와, 단계가 남긴 행을 읽는 바깥 질의를 만듭니다([6장](#6-merge와-데이터-변경-with)). |
+| `viewdml.zig` | 자동으로 갱신할 수 있는 뷰: 어느 뷰와 열에 쓸 수 있는지와 PostgreSQL의 오류, `WITH CHECK OPTION`과 뷰의 옵션([7장](#7-자동으로-갱신할-수-있는-뷰)). |
 | `rows.zig` | 단계의 실행(`Hooks.run_steps`, `OP_SqlExec`의 `0x0008`)과 단계가 남긴 행의 슬롯, 그것을 읽는 테이블 값 함수 `"xq_pg_rows_<hash>:<spec>"(slot)`. |
 
 ---
@@ -85,12 +93,16 @@ flowchart LR
 3. **불리언 열**:
    - `'t'`, `'true'`, `'1'`, `1`은 정수 `1`로, `'f'`, `'false'`, `'0'`, `0`은 정수 `0`으로 치환 저장됩니다.
 4. **`inet`·`cidr` 열**:
-   - 문자열과 매개변수는 `xq_pg_inet()`·`xq_pg_cidr()`를 거쳐 PostgreSQL의 출력 텍스트로 저장됩니다(`'2001:0db8::1'`은 `2001:db8::1`). 잘못된 값은 오류입니다.
+   - 문자열과 매개변수는 `xq_pg_inet_in()`·`xq_pg_cidr_in()`를 거쳐 PostgreSQL의 출력 텍스트로 저장됩니다(`'2001:0db8::1'`은 `2001:db8::1`). 잘못된 값은 오류입니다. 같은 주소는 같은 텍스트이므로 `=`와 고유 인덱스는 텍스트 비교입니다. `cidr` 열에 `inet`을 넣으면 호스트 비트를 지웁니다(`xq_pg_inet_to_cidr()`).
+   - `inet`의 텍스트는 길이가 최대면 길이를 쓰지 않고 `cidr`의 텍스트는 늘 쓰므로, 둘이 만나면 `cidr`를 `xq_pg_inet_in()`으로 감쌉니다. `cidr`와 상수만 만나는 `=`에서는 상수를 `cidr`의 꼴로 만들어(`xq_pg_cidr_key()`) 열의 인덱스를 씁니다.
+   - 순서는 열거형과 같이 열이 아니라 비교와 정렬에 붙습니다: `<`·`>`·`BETWEEN`의 왼쪽, `ORDER BY` 항, `min`·`max`의 인자의 `COLLATE xq_pg_inet`, 그리고 `xq_pg_inet_greatest()`·`xq_pg_inet_least()`. 순서가 하나뿐이라 이름이 고정된 collation이고, 스키마의 텍스트에 남으므로 모든 방언이 찾습니다(`Hooks.shared_collations`). 배열끼리의 비교는 `xq_pg_array_inet`입니다. 기존 열과 인덱스는 BINARY 그대로 유효합니다.
 5. **열거형 열**:
    - 레이블의 텍스트로 저장되고, 열의 CHECK(`invalid input value for enum T`)가 레이블 밖의 값을 막습니다. `ALTER TYPE ... ADD VALUE`/`RENAME VALUE`는 그 타입의 열이 있는 테이블마다 CHECK를 다시 씁니다.
    - 레이블의 순서는 열이나 인덱스가 아니라 비교와 정렬에 붙는 collation이 정합니다. `overload.zig`가 타입을 보고 `<`·`>`·`BETWEEN`의 왼쪽, `ORDER BY` 항, `min`·`max`의 인자에 `COLLATE "xq_pg_enum:mood:sad,ok,happy"`를 답니다. 이름이 순서를 다 말하므로 카탈로그 없이도 뜻이 같고, 뷰·CHECK·부분 인덱스의 텍스트에도 그대로 남습니다. 소문자, 숫자, `_`, `-`, ASCII 밖의 글자가 아닌 것은 `%xx`로 씁니다(collation 이름은 대소문자를 가리지 않으므로).
    - 열에 collation을 달지 않는 이유: 확장 없는 sqlite3에서도 테이블을 읽고 쓰고, 이전 버전이 만든 테이블도 고치지 않고 맞는 순서가 됩니다. 대신 범위 조건과 정렬은 인덱스를 쓰지 못합니다.
    - `ALTER TYPE`은 스키마 텍스트의 collation과 캐스트도 새 레이블로 바꿉니다. 남아 있는 레이블끼리의 순서는 그대로라 인덱스를 다시 만들 필요가 없지만, `RENAME VALUE`는 행보다 스키마를 먼저 바꾸므로 그 사이의 인덱스 조건이 어긋나지 않게 해당 테이블을 `REINDEX`합니다.
+   - 배열은 텍스트 `{ok,sad}`로 저장하고, 열의 CHECK는 `xq_pg_enum_array(열, 레이블, 타입)`의 결과를 봅니다. 비교와 정렬에는 `COLLATE "xq_pg_enum_array:mood:sad,ok,happy"`가 붙습니다.
+   - `RENAME VALUE`는 뷰·CHECK·인덱스 조건·`DEFAULT`의 문자열 가운데 그 타입인 것만 바꿉니다. 저장된 텍스트에는 상수의 타입이 없으므로 `deparse.zig`가 읽어 매긴 타입을 씁니다. 읽지 못하는 뷰에 같은 문자열이 있고 그 타입의 열을 가진 테이블을 읽으면, 어느 것이 레이블인지 알 수 없어 `0A000`으로 거부합니다. 바뀐 뷰는 저장해 둔 표시용 원문을 잃습니다.
 
 문자열 상수의 `DEFAULT`는 테이블을 만들 때 열 타입의 캐스트로 계산해 상수로 둡니다(`parser.zig`의 `foldDefault()`: `bool DEFAULT 'f'`는 `DEFAULT (0)`). SQLite의 ADD COLUMN은 상수 DEFAULT만 받기 때문이기도 합니다.
 
@@ -122,6 +134,8 @@ PostgreSQL 와이어 프로토콜 서버 및 드라이버 연동을 위해 내�
 | `uuid` | 2950 | 2951 | 128비트 UUID |
 | `jsonb` | 3802 | 3807 | 바이너리 JSON |
 
+열거형과 그 배열의 OID는 테이블처럼 이름에서 나옵니다(`pgcatalog.zig`의 `assign()`, 16384 이상). 그래서 연결을 바꾸거나 파일을 다시 열어도, `ADD VALUE`를 해도 같고, `pg_type.oid`, `pg_attribute.atttypid`, `'mood'::regtype`, 와이어 서버의 타입 OID가 모두 한 값입니다.
+
 ---
 
 ## 5. 엔진 전용 함수군 (`xq_pg_*`)
@@ -150,10 +164,24 @@ SQLite에 없는 두 문장은 문장이 돌 때 차례로 실행하는 **단계
 3. `WHEN` 절마다 그 절을 고른 조인 행에: `UPDATE t SET ... FROM rows AS s WHERE s.xq_tag = k AND t.rowid = s.xq_target`, `DELETE FROM t WHERE rowid IN (...)`, `INSERT INTO t (cols) SELECT values FROM rows AS s WHERE s.xq_tag = k ORDER BY s.rowid`(값의 `DEFAULT`는 그 열을 빼고, `DEFAULT VALUES`는 행마다 한 번). 바뀐 행 수가 문장의 `changes()`입니다.
 4. `RETURNING`이 있으면 각 동작이 바꾼 행의 대상 열(그리고 `old.*`, `new.*`)을 남기고, 조인 순서로 정렬합니다. 바깥 질의는 `SELECT <RETURNING> FROM rows(대상) AS t LEFT JOIN rows(조인) AS s ON s.rowid = t.xq_key`입니다.
 
-대상이 뷰이면(`View`) 컴파일할 때 뷰의 질의를 `pg_get_viewdef()`의 텍스트(`catalog_funcs.viewText()`)로 다시 읽어 자동으로 갱신할 수 있는지(PostgreSQL의 `view_query_is_auto_updatable()` 순서)와 뷰의 열마다 테이블의 어느 열인지를 정합니다. 조인은 대상 대신 그 질의에 테이블의 rowid를 붙인 `(SELECT q.rowid AS "xq_rid", ...)`를 읽으므로 이름은 뷰의 열과 원본의 열로 PostgreSQL처럼 풀립니다. `DELETE`·`INSERT`는 테이블에 바로 쓰고(열 이름은 테이블의 것으로), `UPDATE`는 먼저 한 단계가 그 절을 고른 행마다 `SET`의 식을 뷰의 행과 원본 위에서 계산해 슬롯에 남기고(값의 타입은 식의 것, 상수·매개변수는 타입 없이), 다음 단계가 테이블을 rowid로 바꿉니다. `RETURNING`은 뷰의 질의의 식을 테이블의 행 위에서 계산합니다. `UPDATE`가 남기는 rowid는 `old.rowid`입니다(`INTEGER PRIMARY KEY`를 바꾸면 rowid가 바뀜).
+대상이 뷰이면 동작은 그 뷰에 대한 `UPDATE`/`DELETE`/`INSERT` 문장이고, [7장](#7-자동으로-갱신할-수-있는-뷰)의 길로 테이블에 씁니다. 조인은 대상 앞에 표시(`"xq_view_rows:"`)를 붙여, 뷰의 행에 테이블의 rowid를 `xq_rid`로 더한 것을 읽습니다. 동작의 문장도 대상의 행을 `t."xq_rid" = s.xq_target`으로 찾고, `UPDATE`가 남기는 rowid는 `old."xq_rid"`입니다(`INTEGER PRIMARY KEY`를 바꾸면 rowid가 바뀜).
 
 `EXPLAIN`이면 단계를 실행하는 코드 대신, 이름(`Step.label`)이 있는 단계마다 그 줄과 단계 문장의 `EXPLAIN` 결과(컴파일할 때 따로 준비해 읽은 것, `rows.explainInto()`)를 `OP_Explain`으로 붙이고 바깥 질의의 계획을 뒤에 둡니다.
 
 데이터 변경 `WITH`의 문장은 앞의 `WITH` 질의(데이터 변경 문장은 그 결과를 읽는 질의로)를 붙여 차례로 돌고, `RETURNING` 대신 대상의 모든 열과 `old.*`, `new.*`를 남깁니다. 그 CTE의 질의는 남긴 행 위의 `RETURNING` 목록입니다.
 
 `RETURNING`의 `old.a`·`new.a`는 파서가 이름 `"\x00old"`·`"\x00new"`(SQL 텍스트에는 쓸 수 없는 이름)로 바꾸고, 코어의 `RETURNING` 해석(`resolve.zig`)이 그 이름을 바꾸기 전·뒤 행의 레지스터로 읽습니다(없는 쪽은 NULL). 단계가 남긴 행에서는 숨은 열 `"old.a"`·`"new.a"`입니다.
+
+---
+
+## 7. 자동으로 갱신할 수 있는 뷰
+
+뷰에 대한 `INSERT`·`UPDATE`·`DELETE`는 단계 없이, 테이블에 쓰는 한 문장으로 바꿔 컴파일합니다. 그래서 바뀐 행 수, `RETURNING`의 Describe, `EXPLAIN`, `WITH`가 테이블의 것과 같은 길을 갑니다. 방언과 무관한 부분은 `sql/view_dml.zig`, PostgreSQL의 규칙과 오류는 `viewdml.zig`입니다.
+
+- **뷰 읽기**(`view_dml.describe()`): 스키마가 가진 질의(SQLite 텍스트를 읽은, 해석하지 않은 `Select`)에서 쓸 수 없는 이유(`view_query_is_auto_updatable()`의 순서)와, 뷰의 열마다 읽는 테이블의 어느 열인지를 정합니다. 읽는 것이 뷰면 되풀이해 맨 아래 테이블(`View.root`)의 열까지 갑니다. `DISTINCT ON`처럼 풀어 쓴 질의로 저장된 뷰의 이유는 `pg_get_viewdef()`의 텍스트에서 찾습니다.
+- **문장**: 파서가 읽은 문장 끝에서 `viewdml.zig`가 PostgreSQL의 검사를 하고, 쓰는 열의 이름을 테이블의 것으로 바꾸고, `tree.Through`를 붙입니다. `lower.zig`가 이것을 보고 다음으로 내립니다.
+  - `UPDATE v SET a = e FROM f WHERE w` → `UPDATE t SET x = u.xq_v1 FROM (SELECT v.xq_rid, e AS xq_v1 FROM (뷰의 질의 + rowid) AS v, f WHERE w) AS u WHERE t.rowid = u.xq_rid`. 상수와 매개변수는 바로 대입해 열의 타입을 받습니다.
+  - `DELETE FROM v USING f WHERE w` → `DELETE FROM t WHERE rowid IN (SELECT v.xq_rid FROM (뷰의 질의 + rowid) AS v, f WHERE w)`.
+  - 플래너가 뷰의 질의를 펼치므로 `WHERE`는 테이블의 인덱스를 씁니다.
+- **쓴 행 위의 식**(`RETURNING`, `ON CONFLICT DO UPDATE`, `CHECK OPTION`): 테이블의 열인 뷰의 열은 그 열이고, 나머지 식은 그 행을 뷰로 본 한 행짜리 서브쿼리(`rowOf()`: 뷰의 질의에서 `FROM`을 행의 값으로 바꾸고 `WHERE`를 뺀 것) 위의 스칼라 서브쿼리입니다. 뷰에 없는 테이블의 열이 이름으로 잡히지 않도록 먼저 뷰의 열만으로 해석해 봅니다.
+- **`WITH CHECK OPTION`**: 옵션은 카탈로그의 뷰 항목 `pg.reloptions`에 `pg_class.reloptions`의 텍스트로 두고, 뷰의 텍스트는 그대로입니다(sqlite3가 읽음). 검사할 뷰의 `WHERE`들(안쪽 뷰부터)은 `RETURNING`의 자리(`Returning.xq_checks`)에서, 그 행의 제약을 모두 통과한 뒤에 계산합니다.

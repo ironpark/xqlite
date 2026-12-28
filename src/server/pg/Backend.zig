@@ -9,6 +9,7 @@ const wire = @import("wire.zig");
 const errors = @import("../errors.zig");
 const copy_data = @import("copy.zig");
 const values = @import("values.zig");
+const UserTypes = @import("usertypes.zig");
 const auth = @import("auth.zig");
 const pg = @import("root.zig");
 
@@ -38,6 +39,8 @@ skipping: bool = false,
 query: []const u8 = "",
 /// Per message: the parameters a Bind decodes.
 scratch: std.heap.ArenaAllocator,
+/// The enum types of the database.
+user_types: UserTypes,
 /// The column types of the statement of a simple query being sent.
 col_types: std.ArrayList(xqlite.types.Type) = .empty,
 /// Their OIDs, and whether each is sent in the binary format, where the
@@ -88,6 +91,7 @@ pub fn serve(p: *pg.Protocol, c: *Connection) !void {
         .gpa = c.gpa,
         .out = .{ .gpa = c.gpa, .w = c.out() },
         .scratch = .init(c.gpa),
+        .user_types = .init(c.gpa),
     };
     defer b.deinit();
     if (!try b.startup()) return;
@@ -112,6 +116,7 @@ fn deinit(b: *Backend) void {
     b.col_binary.deinit(b.gpa);
     for (b.reported) |v| if (v) |z| b.gpa.free(z);
     b.scratch.deinit();
+    b.user_types.deinit();
     b.in_buf.deinit(b.gpa);
     b.out.deinit();
 }
@@ -521,15 +526,16 @@ const SimpleSink = struct {
         s.any = true;
         const b = s.b;
         const binary = b.session.binary_rows;
+        b.user_types.stale = true;
         b.col_types.clearRetainingCapacity();
         b.col_oids.clearRetainingCapacity();
         b.col_binary.clearRetainingCapacity();
         for (cols) |c| {
             try b.col_types.append(b.gpa, c.type);
             if (!binary) continue;
-            const o = pg_types.ofType(c.type);
+            const o = try b.columnOid(c);
             try b.col_oids.append(b.gpa, o);
-            try b.col_binary.append(b.gpa, values.binaryOut(o));
+            try b.col_binary.append(b.gpa, b.user_types.binaryOut(o));
         }
         try b.rowDescription(cols, if (binary) b.col_binary.items else null);
     }
@@ -614,11 +620,33 @@ fn skipToSync(b: *Backend) !void {
 /// and the rest skipped to Sync.
 fn extendedError(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytype) !void {
     const msg = try std.fmt.allocPrint(b.scratch.allocator(), fmt, args);
-    try b.errorResponse("ERROR", code, msg, null);
+    return b.extendedFailed(code, .{ .message = msg });
+}
+
+fn extendedFailed(b: *Backend, code: *const [5]u8, f: xqlite.ErrorInfo.Fields) !void {
+    try b.errorFields("ERROR", code, f, null);
     try b.skipToSync();
     // As a failed statement: the implicit transaction rolls back, an open
     // one fails.
     b.session.markFailed();
+}
+
+/// A parameter of a Bind, as the CONTEXT of its error names it (its value
+/// is not told: log_parameter_max_length_on_error is 0).
+const BoundParameter = struct {
+    portal: []const u8,
+    number: usize,
+    text: bool,
+
+    pub fn format(p: BoundParameter, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (p.portal.len > 0) try w.print("portal \"{s}\"", .{p.portal}) else try w.writeAll("unnamed portal");
+        try w.print(" parameter ${d}{s}", .{ p.number, if (p.text) " = '...'" else "" });
+    }
+};
+
+fn parameterError(b: *Backend, at: BoundParameter, code: *const [5]u8, comptime fmt: []const u8, args: anytype) !void {
+    const a = b.scratch.allocator();
+    return b.extendedFailed(code, .{ .message = try std.fmt.allocPrint(a, fmt, args), .context = try std.fmt.allocPrint(a, "{f}", .{at}) });
 }
 
 fn parse(b: *Backend, body: *Body) !void {
@@ -631,7 +659,10 @@ fn parse(b: *Backend, body: *Body) !void {
     if (name.len == 0) b.dropStatement("");
     b.query = sql;
     var sink: ExtendedSink = .{ .b = b };
-    const prepared = try b.session.prepare(sql, &sink) orelse return;
+    b.user_types.stale = true;
+    const declared = try b.scratch.allocator().alloc(?[]const u8, n);
+    for (declared, client_oids) |*d, o| d.* = try b.declaredType(o);
+    const prepared = try b.session.prepareTyped(sql, declared, &sink) orelse return;
     errdefer prepared.close();
     const count = @max(n, prepared.parameterCount());
     const st = try b.gpa.create(Statement);
@@ -640,9 +671,10 @@ fn parse(b: *Backend, body: *Body) !void {
     errdefer b.gpa.free(st.oids);
     st.client_oids = try b.gpa.alloc(Oid, count);
     errdefer b.gpa.free(st.client_oids);
+    b.user_types.stale = true;
     for (st.oids, st.client_oids, 0..) |*o, *co, i| {
         co.* = if (i < n) client_oids[i] else 0;
-        o.* = if (co.* != 0) co.* else if (prepared.parameterType(i + 1)) |t| pg_types.ofType(t) else pg_types.oid.text;
+        o.* = if (co.* != 0) co.* else try b.typeOid(prepared.parameterType(i + 1) orelse .{ .logical = .unknown }, prepared.parameterTypeName(i + 1));
     }
     const key = try b.gpa.dupe(u8, name);
     errdefer b.gpa.free(key);
@@ -678,20 +710,24 @@ fn bind(b: *Backend, body: *Body) !void {
     };
 
     const count = prepared.parameterCount();
+    b.user_types.stale = true;
+    try b.loadUserTypes(st.oids);
     for (0..n_params) |i| {
         const len = try body.int(i32);
         const raw: ?[]const u8 = if (len < 0) null else try body.bytes(@intCast(len));
         const format = if (n_formats == 0) 0 else if (n_formats == 1) formats[0] else formats[i];
+        const at: BoundParameter = .{ .portal = portal_name, .number = i + 1, .text = format != 1 };
         const v: xqlite.Value = if (raw) |z| (if (format == 1)
-            values.decodeBinary(a, st.oids[i], z)
+            b.user_types.decodeBinary(a, st.oids[i], z)
         else
             values.decodeText(a, if (st.client_oids[i] != 0) pg_types.typeOf(st.client_oids[i]) else prepared.parameterType(i + 1), z)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidText => return b.extendedError("22P02", "invalid input syntax for type {s}: \"{s}\"", .{ typeName(st.oids[i]), z }),
-            error.OutOfRange => return b.extendedError("22003", "value \"{s}\" is out of range for type {s}", .{ z, typeName(st.oids[i]) }),
+            error.InvalidText => return b.parameterError(at, "22P02", "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(st.oids[i]), z }),
+            error.OutOfRange => return b.parameterError(at, "22003", "value \"{s}\" is out of range for type {s}", .{ z, b.typeName(st.oids[i]) }),
             error.InvalidBinary => return b.extendedError("22P03", "incorrect binary data format in bind parameter {d}", .{i + 1}),
-            error.UnsupportedBinary => return b.extendedError("0A000", "the binary format is not supported for parameter {d} of type {s}", .{ i + 1, typeName(st.oids[i]) }),
+            error.UnsupportedBinary => return b.extendedError("0A000", "the binary format is not supported for parameter {d} of type {s}", .{ i + 1, b.typeName(st.oids[i]) }),
         } else .null;
+        if (try b.user_types.badLabel(a, st.oids[i], v)) |bad| return b.parameterError(at, "22P02", "invalid input value for enum {s}: \"{s}\"", .{ bad.type, bad.label });
         if (i < count) prepared.bind(i + 1, v) catch return b.extendedError("08P01", "could not bind parameter {d}", .{i + 1});
     }
 
@@ -714,15 +750,15 @@ fn bind(b: *Backend, body: *Body) !void {
     }
     for (cols, portal.types, portal.oids, portal.binary, 0..) |col, *t, *o, *bin, i| {
         t.* = col.type;
-        o.* = pg_types.ofType(col.type);
+        o.* = try b.columnOid(col);
         const f = if (n_results == 0) 0 else if (n_results == 1) result_formats[0] else result_formats[i];
         bin.* = f == 1;
-        if (bin.* and !values.binaryOut(o.*)) {
+        if (bin.* and !b.user_types.binaryOut(o.*)) {
             b.gpa.free(portal.binary);
             b.gpa.free(portal.oids);
             b.gpa.free(portal.types);
             b.gpa.destroy(portal);
-            return b.extendedError("0A000", "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, typeName(o.*) });
+            return b.extendedError("0A000", "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, b.typeName(o.*) });
         }
     }
     const key = try b.gpa.dupe(u8, portal_name);
@@ -734,6 +770,7 @@ fn bind(b: *Backend, body: *Body) !void {
 }
 
 fn describe(b: *Backend, body: *Body) !void {
+    b.user_types.stale = true;
     const kind = try body.byte();
     const name = try body.string();
     switch (kind) {
@@ -905,11 +942,12 @@ fn copyOut(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.Al
             break;
         } else return b.copyError("42703", .{ .message = try std.fmt.allocPrint(a, "column \"{s}\" does not exist", .{name}) });
     }
+    b.user_types.stale = true;
     const oids = try a.alloc(Oid, cols.len);
     for (oids, cols) |*o, col| {
-        o.* = pg_types.ofType(col.type);
-        if (c.format == .binary and !values.binaryOut(o.*)) return b.copyError("0A000", .{
-            .message = try std.fmt.allocPrint(a, "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, typeName(o.*) }),
+        o.* = try b.columnOid(col);
+        if (c.format == .binary and !b.user_types.binaryOut(o.*)) return b.copyError("0A000", .{
+            .message = try std.fmt.allocPrint(a, "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, b.typeName(o.*) }),
         });
     }
     try b.copyResponse('H', c, cols.len);
@@ -937,7 +975,7 @@ fn copyOut(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.Al
         for (cols, oids, force, 0..) |col, o, f, i| {
             const v = stmt.column(xqlite.Value, i) catch return error.OutOfMemory;
             if (c.format == .binary) {
-                if (v == .null) try b.out.int(i32, -1) else values.writeBinary(&b.out, o, col.type, v) catch |err| switch (err) {
+                if (v == .null) try b.out.int(i32, -1) else b.user_types.writeBinary(&b.out, o, col.type, v) catch |err| switch (err) {
                     error.Unencodable => {
                         b.out.abandon();
                         return b.copyError("22P03", .{ .message = "a value of the result cannot be sent in the binary format of its column's type" });
@@ -976,10 +1014,11 @@ fn copyHeader(b: *Backend) !void {
 fn copyIn(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.Allocator) !?u64 {
     const n = c.columns.len;
     const types = try a.alloc(?xqlite.types.Type, n);
+    b.user_types.stale = true;
     const oids = try a.alloc(Oid, n);
     for (types, oids, 1..) |*t, *o, i| {
         t.* = stmt.parameterType(i);
-        o.* = if (t.*) |x| pg_types.ofType(x) else pg_types.oid.text;
+        o.* = try b.typeOid(t.* orelse .{ .logical = .unknown }, stmt.parameterTypeName(i));
     }
     try b.copyResponse('G', c, n);
     try b.flush();
@@ -1051,18 +1090,23 @@ fn copyIn(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.All
         };
         const row = read orelse break;
         for (row, types, oids, c.columns, 1..) |z, t, o, col, i| {
-            const v: xqlite.Value = if (z) |x| (if (c.format == .binary) values.decodeBinary(ra, o, x) else values.decodeText(ra, t, x)) catch |err| {
+            const v: xqlite.Value = if (z) |x| (if (c.format == .binary) b.user_types.decodeBinary(ra, o, x) else values.decodeText(ra, t, x)) catch |err| {
                 at.column = col.name;
                 at.value = x;
                 const what: struct { *const [5]u8, []const u8 } = switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
-                    error.InvalidText => .{ "22P02", try std.fmt.allocPrint(ra, "invalid input syntax for type {s}: \"{s}\"", .{ typeName(o), x }) },
-                    error.OutOfRange => .{ "22003", try std.fmt.allocPrint(ra, "value \"{s}\" is out of range for type {s}", .{ x, typeName(o) }) },
+                    error.InvalidText => .{ "22P02", try std.fmt.allocPrint(ra, "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(o), x }) },
+                    error.OutOfRange => .{ "22003", try std.fmt.allocPrint(ra, "value \"{s}\" is out of range for type {s}", .{ x, b.typeName(o) }) },
                     error.InvalidBinary => .{ "22P03", "incorrect binary data format" },
-                    error.UnsupportedBinary => .{ "0A000", try std.fmt.allocPrint(ra, "the binary format is not supported for type {s}", .{typeName(o)}) },
+                    error.UnsupportedBinary => .{ "0A000", try std.fmt.allocPrint(ra, "the binary format is not supported for type {s}", .{b.typeName(o)}) },
                 };
                 return b.copyError(what[0], .{ .message = what[1], .context = try at.context(ra) });
             } else .null;
+            if (try b.user_types.badLabel(ra, o, v)) |bad| {
+                at.column = col.name;
+                at.value = z.?;
+                return b.copyError("22P02", .{ .message = try std.fmt.allocPrint(ra, "invalid input value for enum {s}: \"{s}\"", .{ bad.type, bad.label }), .context = try at.context(ra) });
+            }
             stmt.bindAt(i, v) catch return error.OutOfMemory;
         }
         _ = stmt.step() catch return b.copyRowFailed(ra, stmt, row, types, oids, &at);
@@ -1174,12 +1218,12 @@ fn rejects(b: *Backend, a: std.mem.Allocator, t: ?xqlite.types.Type, o: Oid, z: 
         const n = (t orelse return false).length orelse return false;
         return (std.unicode.utf8CountCodepoints(z) catch z.len) > n;
     }
-    const v = (if (binary) values.decodeBinary(a, o, z) else values.decodeText(a, t, z)) catch return false;
+    const v = (if (binary) b.user_types.decodeBinary(a, o, z) else values.decodeText(a, t, z)) catch return false;
     const digits = if (t) |x| if (x.logical == .numeric) x.precision else null else null;
     const sql = if (digits) |p|
         try std.fmt.allocPrint(a, "SELECT CAST($1 AS numeric({d}, {d}))", .{ p, t.?.scale orelse 0 })
     else
-        try std.fmt.allocPrint(a, "SELECT CAST($1 AS {s})", .{typeName(o)});
+        try std.fmt.allocPrint(a, "SELECT CAST($1 AS {s})", .{b.typeName(o)});
     var st = b.session.db.prepare(sql) catch return false;
     defer st.finalize();
     st.bindAt(1, v) catch return false;
@@ -1203,17 +1247,33 @@ fn copyError(b: *Backend, state: *const [5]u8, f: xqlite.ErrorInfo.Fields) !?u64
 
 // ================================================================ messages
 
+/// The OID of a type `t` declared as `name`: PostgreSQL's, or that of a
+/// type of the database (usertypes.zig).
+fn typeOid(b: *Backend, t: xqlite.types.Type, name: ?[]const u8) !Oid {
+    if (name != null and b.user_types.stale and UserTypes.mayBe(t)) try b.user_types.load(&b.session.db);
+    return b.user_types.oidOf(t, name);
+}
+
+fn columnOid(b: *Backend, c: Column) !Oid {
+    return b.typeOid(c.type, c.type_name);
+}
+
+/// The types of the database, if one of `oids` is of it.
+fn loadUserTypes(b: *Backend, oids: []const Oid) !void {
+    for (oids) |o| if (o >= pg_types.first_user_oid) return b.user_types.load(&b.session.db);
+}
+
 fn rowDescription(b: *Backend, cols: []const Column, binary: ?[]const bool) !void {
     try b.out.begin('T');
     try b.out.int(i16, @intCast(cols.len));
     for (cols, 0..) |c, i| {
-        const o = pg_types.ofType(c.type);
+        const o = try b.columnOid(c);
         try b.out.string(c.name);
         // The table's OID and the column's number: not known.
         try b.out.int(u32, 0);
         try b.out.int(i16, 0);
         try b.out.int(u32, o);
-        try b.out.int(i16, pg_types.typeLen(o));
+        try b.out.int(i16, b.user_types.typeLen(o));
         try b.out.int(i32, pg_types.typeMod(c.type));
         try b.out.int(i16, if (binary) |bin| @intFromBool(bin[i]) else 0);
     }
@@ -1233,7 +1293,7 @@ fn dataRow(b: *Backend, r: *Session.Row, types: []const xqlite.types.Type, oids:
         if (v == .null) {
             try b.out.int(i32, -1);
         } else if (binary != null and binary.?[i]) {
-            try values.writeBinary(&b.out, oids.?[i], t, v);
+            try b.user_types.writeBinary(&b.out, oids.?[i], t, v);
         } else try values.writeText(&b.out, t, v);
     }
     try b.out.end();
@@ -1322,7 +1382,25 @@ fn fatal(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytyp
 }
 
 /// The name of a type OID, for messages (format_type()'s).
-fn typeName(o: Oid) []const u8 {
+/// The type a client declared of a parameter, as a column is declared of
+/// it, for the statement to be compiled with; null if the statement tells
+/// it: of the string types too, which clients declare of values of other
+/// types.
+fn declaredType(b: *Backend, o: Oid) !?[]const u8 {
+    if (o >= pg_types.first_user_oid) {
+        if (b.user_types.stale) try b.user_types.load(&b.session.db);
+        const f = b.user_types.find(o) orelse return null;
+        return if (f.array) try std.mem.concat(b.scratch.allocator(), u8, &.{ f.t.name, "[]" }) else f.t.name;
+    }
+    const t = pg_types.typeOf(pg_types.elementOf(o) orelse o) orelse return null;
+    return switch (t.logical) {
+        .unknown, .text, .varchar, .char, .json, .jsonb => null,
+        else => b.typeName(o),
+    };
+}
+
+fn typeName(b: *const Backend, o: Oid) []const u8 {
+    if (b.user_types.find(o)) |f| return if (f.array) "text[]" else f.t.shown;
     if (pg_types.elementOf(o)) |e| {
         inline for (type_names) |t| if (t[0] == e) return t[1] ++ "[]";
         return "text[]";
@@ -1353,4 +1431,8 @@ const type_names = .{
     .{ pg_types.oid.jsonb, "jsonb" },
     .{ pg_types.oid.varchar, "character varying" },
     .{ pg_types.oid.bpchar, "character" },
+    .{ pg_types.oid.inet, "inet" },
+    .{ pg_types.oid.cidr, "cidr" },
+    .{ pg_types.oid.macaddr, "macaddr" },
+    .{ pg_types.oid.macaddr8, "macaddr8" },
 };

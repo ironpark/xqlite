@@ -53,17 +53,19 @@ pub fn add(d: *Ddl, t: Target, tc: tree.TableConstraint, index: []const u8) Erro
     const i_cols = try a.alloc(i16, cols.len);
     for (cols, i_cols, 0..) |c, *ic, k| {
         const i = build.columnIndex(tab, c.text);
+        if (i < 0 and !primary) return d.l.failState(tc.pos, .of("42703"), "column \"{s}\" named in key does not exist", .{c.text});
         if (i < 0) return d.l.failState(alter.nowhere, .of("42703"), "column \"{s}\" of relation \"{s}\" does not exist", .{ c.text, Violation.bare(tab.name) });
         for (i_cols[0..k]) |x| if (x == i) return d.l.failState(tc.pos, .of("42701"), "column \"{s}\" appears twice in {s} constraint", .{ c.text, if (primary) "primary key" else "unique" });
         ic.* = @intCast(i);
     }
+    var nullable: std.ArrayList([]const u8) = .empty;
     if (primary) for (cols, i_cols) |c, i| {
         const cdef = try alter.columnDef(d, t, @intCast(i));
         if (cols.len == 1 and std.ascii.eqlIgnoreCase(t.sql[cdef.type_start..cdef.type_end], "INTEGER")) {
             try edits.append(a, .{ .start = cdef.type_start, .end = cdef.type_end, .text = not_rowid });
         }
         if (tab.cols[@intCast(i)].not_null != .None) continue;
-        try alter.failIfNull(d, t, c.text);
+        try nullable.append(a, c.text);
         try edits.append(a, .{ .start = cdef.end, .end = cdef.end, .text = " NOT NULL" });
     };
     var n: usize = 1;
@@ -79,7 +81,7 @@ pub fn add(d: *Ddl, t: Target, tc: tree.TableConstraint, index: []const u8) Erro
     if (same and !primary) {
         // One more on the same columns: an index alone.
         try alter.createUnique(d, t, cols, index);
-        return alter.record(d, t, .unique, cols, tc.name.?);
+        return alter.record(d, t, .unique_index, cols, tc.name.?);
     }
     if (!same) {
         try alter.createUnique(d, t, cols, index);
@@ -88,6 +90,8 @@ pub fn add(d: *Ddl, t: Target, tc: tree.TableConstraint, index: []const u8) Erro
         });
         try d.l.check();
     }
+    // (PostgreSQL finds the duplicates first.)
+    for (nullable.items) |c| try alter.failIfNull(d, t, c);
     try alter.append(d, t, tc, &edits);
     try alter.record(d, t, if (primary) .primary_key else .unique, cols, tc.name.?);
 }
@@ -114,7 +118,7 @@ pub fn drop(d: *Ddl, t: Target, k: pgcatalog.KeyConstraint, name: tree.Name, cas
     const i_cols = try a.alloc(usize, cols.len);
     for (i_cols, cols) |*i, c| i.* = @intCast(build.columnIndex(tab, c));
     const root: depend.Object = .{ .key = .{ .tab = tab, .cols = i_cols, .primary = primary, .name = name.text } };
-    const list = try depend.find(d, t.i_db, &.{root}, cascade, try std.fmt.allocPrint(a, "constraint {s} on table {s}", .{ name.text, tab.name }));
+    const list = try depend.find(d, t.i_db, &.{root}, cascade);
     if (list.len > 0) {
         var out: std.ArrayList([:0]const u8) = .empty;
         try depend.drops(d, &out, list);

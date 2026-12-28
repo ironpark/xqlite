@@ -354,6 +354,12 @@ fn statementNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void 
     for (stmt.notices()) |n| try s.notice(sink, n);
 }
 
+/// The notices of what a statement that then failed did (the actions of
+/// an ALTER TABLE before the one in error), before its error.
+fn failedNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void {
+    for (stmt.stepNotices()) |n| try s.notice(sink, n);
+}
+
 /// Run a COPY: its data is the protocol's to carry, by sink.copy(), which
 /// returns the rows copied, or null for a failure it reported.
 fn runCopy(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, alone: bool, sink: anytype) !enum { complete, failed, reported } {
@@ -377,7 +383,10 @@ fn runCopy(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, alone: bool, s
 /// Run one statement: false if it failed (its error in the connection).
 fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) !bool {
     var rows: u64 = 0;
-    const has_row = stmt.step() catch return false;
+    const has_row = stmt.step() catch {
+        try s.failedNotices(stmt, sink);
+        return false;
+    };
     try s.statementNotices(stmt, sink);
     if (hasResult(stmt, cmd)) {
         defer _ = s.scratch.reset(.retain_capacity);
@@ -499,6 +508,12 @@ pub const Prepared = struct {
         return if (p.stmt) |*st| st.parameterType(i) else null;
     }
 
+    /// The name of the type of parameter `i` (1-based) that is one of the
+    /// database (Stmt.parameterTypeName()).
+    pub fn parameterTypeName(p: *const Prepared, i: usize) ?[]const u8 {
+        return if (p.stmt) |*st| st.parameterTypeName(i) else null;
+    }
+
     /// Bind parameter `i` (1-based); the value is copied. Ends an
     /// execution in progress. The bindings stay for the next executions.
     pub fn bind(p: *Prepared, i: usize, v: xqlite.Value) xqlite.Error!void {
@@ -553,7 +568,10 @@ pub const Prepared = struct {
                 },
             };
             p.running = true;
-            has_row = st.step() catch return p.failed(sink);
+            has_row = st.step() catch {
+                try s.failedNotices(st, sink);
+                return p.failed(sink);
+            };
             try s.statementNotices(st, sink);
             if (hasResult(st, p.command)) {
                 // The schema changed since prepare() (Stmt.step()
@@ -634,6 +652,12 @@ pub const Prepared = struct {
 /// would. The errors are the sink's and OutOfMemory. Close the result
 /// with Prepared.close() before the session.
 pub fn prepare(s: *Session, sql: []const u8, sink: anytype) !?*Prepared {
+    return s.prepareTyped(sql, &.{}, sink);
+}
+
+/// prepare() with the types a client declared of the parameters
+/// (Db.prepareTyped()).
+pub fn prepareTyped(s: *Session, sql: []const u8, declared: []const ?[]const u8, sink: anytype) !?*Prepared {
     if (s.aborted) {
         // classify() reads NUL-terminated text.
         const z = try s.gpa.dupeSentinel(u8, sql, 0);
@@ -648,7 +672,7 @@ pub fn prepare(s: *Session, sql: []const u8, sink: anytype) !?*Prepared {
     p.* = .{ .session = s, .stmt = null, .command = .{ .verb = .other }, .arena = .init(s.gpa), .sql = "", .columns = &.{} };
     errdefer p.arena.deinit();
     p.sql = try p.arena.allocator().dupe(u8, sql);
-    p.stmt = s.db.prepare(sql) catch |err| switch (err) {
+    p.stmt = s.db.prepareTyped(sql, declared) catch |err| switch (err) {
         error.EmptyStatement => null,
         error.OutOfMemory => return error.OutOfMemory,
         error.MultipleStatements => {

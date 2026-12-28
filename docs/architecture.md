@@ -303,6 +303,7 @@ dialect.Frontend.run(p: *Parse, sql: [:0]const u8) (Oom || ParseError)!void
 ### collation
 
 - `collations`: 방언이 더하는 collation입니다. 스키마에 쓰면 평범한 sqlite3에서 그 열을 쓸 수 없으므로(확장을 올리면 씀), 가능하면 내장 collation(`BINARY`, `NOCASE`, `RTRIM`)으로 매핑합니다.
+- `shared_collations`: 식과 스키마의 텍스트에 붙어, 엔진이 스스로 돌리는 SQL도 만나는 collation입니다(PostgreSQL 주소의 순서 `xq_pg_inet`). 방언과 상관없이 찾습니다.
 - `collation_families`: 이름이 순서를 말하는 collation의 접두사와 비교 함수입니다(PostgreSQL 열거형의 `xq_pg_enum:`). 처음 찾을 때 연결에 만들고(`coll.findCollSeq()`), 엔진이 스스로 돌리는 SQL도 스키마에서 만나므로 방언과 상관없이 찾습니다.
 - `default_collation`: MariaDB 방언은 `NOCASE`입니다.
   - COLLATE 없는 열의 인덱스는 파일 호환을 위해 BINARY로 남습니다.
@@ -401,7 +402,7 @@ dialect.Frontend.run(p: *Parse, sql: [:0]const u8) (Oom || ParseError)!void
   - PostgreSQL: `smallint`/`integer`(`integer + integer`, `smallint + smallint`; `integer + bigint`는 `bigint`라 검사 없음). 32비트 정수 리터럴은 `integer`이므로 `SELECT 2147483647 + 1`도 오류입니다(코어는 상수를 접지 않고, 상수 식은 프로그램 앞에서 한 번 계산될 뿐 같은 연산 코드). `sum()`은 `bigint`/`numeric`이라 검사 없음.
   - SQL Server: `tinyint`(0..255), `smallint`, `int`. `SUM()` of `int`도 `int`이므로, 집계 결과를 읽을 때 `0 + sum`을 그 폭으로 계산해 검사합니다(`TK_AGG_FUNCTION`, 이름이 `sum`인 것만).
   - MariaDB(`INT` 연산은 `BIGINT`)와 Oracle(`NUMBER`)에는 폭이 없습니다.
-  - 매개변수의 타입은 추론한 것입니다(`$1 + a`에서 `a`의 `integer`). 클라이언트가 매개변수에 더 넓은 타입을 지정해도(PostgreSQL 확장 질의의 `int8`) 아직 반영하지 않습니다.
+  - 매개변수의 타입은 추론한 것입니다(`$1 + a`에서 `a`의 `integer`). 클라이언트가 지정한 타입(PostgreSQL 확장 질의의 `int8`)은 `ConnState.declared`로 들어와 `Parse.xq_declared`가 되고 추론보다 앞섭니다. 문장에 남아(`Vdbe.xq_declared`) 다시 컴파일할 때도 씁니다.
   - 뷰와 트리거 본문은 그것을 쓰는 문장 안에서 다시 해석되므로 그 문장 방언의 타입과 폭을 씁니다(PostgreSQL 문장이 읽는 뷰의 `a + 1`도 `integer out of range`). CHECK, 생성 열, 인덱스 식은 스키마를 읽을 때 해석되어(`init.busy`) 타입이 없으므로 64비트로 계산하고, 오류는 `Hooks.arith`의 0으로 나누기·64비트 넘침만입니다.
 - 저장 함수: `Rules.store(type, storage)`(먼저 묻는 `Rules.store_column(type, decl, storage)`)가 그 타입(카탈로그의 열 타입, `catalog.metaOf()`)과 STRICT 저장 타입(같은 타입이 데이터베이스의 나이에 따라 다르게 저장됨: PostgreSQL interval은 예전 `TEXT`, 새 `BLOB`)의 열에 저장하는 값이 지날 함수(인자 하나의 `FuncDef`)를 줍니다. `INSERT`(VALUES, 복합 VALUES, `INSERT ... SELECT`, 기본값이 아닌 값)와 `UPDATE SET`(`ON CONFLICT DO UPDATE` 포함)이 값을 레지스터에 넣은 직후, 트리거·생성 열·제약 검사 전에 `OP_Function` + `OP_Move`로 바꿉니다(`insert.codeStore()`, `typing.storeFunctions()`). 타입을 아는 값(숫자, 불리언 식, 같은 타입의 열)은 지나지 않고(`typing.storeNeeded()`), 매개변수와 타입을 모르거나 문자열인 값, 값의 형태가 여럿일 수 있는 타입(`Rules.store_forms`: PostgreSQL의 `numeric`, `interval`, `uuid`, `jsonb`)의 값만 지납니다. 그래서 텍스트로 바인딩한 매개변수(와이어 프로토콜이 보내는 값)도 읽힙니다.
   - 열 하나의 저장(`typing.Store`)은 값의 타입으로 변환(`typing.Conv`: 함수와 그 뒤의 상수)을 고릅니다. `Store.typed`의 타입들의 값은 무엇이든 그 변환을, 나머지 값은 `storeNeeded()`가 고른 것만 `Store.needed`를 지납니다(`Store.forType()`; 값 하나는 `pick()`, `INSERT ... SELECT`의 열은 `pickColumn()`이 `columnOf()`와 같은 한 번의 훑기로 공통 타입과 필요 여부를 함께 구함, `UPDATE ... FROM`은 타입을 보지 않는 `untyped()`: `needed`가 있으면 그것을, 없으면 `typed`의 변환을 모든 값에 씀. 그래서 특정 타입의 값만을 위한 저장도 모든 값을 지남). 모든 값이 지나는 저장은 모든 타입의 `typed`(`Store.all()`), 그 타입의 값만 지나는 저장은 `needed`가 없는 `typed`입니다. 다른 타입들의 값에 다른 변환이 필요하면 두 번째 경우 `Store.also`를 씁니다(PostgreSQL `text` 열: numeric은 `typed`, 불리언은 `also`의 `xq_pg_bool_text`). `Conv.value_scale`인 변환은 상수 하나가 값의 타입의 스케일입니다(모르면 -1; numeric을 텍스트로 `xq_dec_text(x, scale)`). 상수가 있는 변환은 컴파일 때 리터럴을 읽을 인자 하나의 형태를 `Conv.bare`로 직접 줍니다(없으면 읽지 않음, `readStoredLiteral()`).
@@ -443,6 +444,8 @@ SQLite의 STRICT 테이블 기계를 그대로 씁니다.
 | `identity_kind` | identity 종류 |
 | `collation` | collation |
 | `default` | 기본값 |
+| `matview` | 구체화된 뷰(PostgreSQL)의 테이블: 질의를 가진 뷰의 이름(`src/catalog/matview.zig`). 그 뷰는 어느 방언의 목록에도 나오지 않음 |
+| `unpopulated` | 구체화된 뷰가 아직 채워지지 않음(`WITH NO DATA`), 값은 `1` |
 | `constraint:<종류>:<열>,...` | 사용자가 이름을 준 UNIQUE·PRIMARY KEY·FOREIGN KEY 제약의 이름(테이블 항목, `col`은 `''`). 방언의 제약 위반 오류에 씀([제약 위반](#제약-위반)) |
 
 방언 고유 키는 `pg.`, `mariadb.`, `oracle.` 접두사를 씁니다.

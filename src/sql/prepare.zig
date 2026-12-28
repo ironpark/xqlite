@@ -414,6 +414,14 @@ fn prepareInternal(db: *Sqlite3, sql: [:0]const u8, prep_flags: int.PrepFlags, o
         p.reprepare = r;
         p.explain = r.explain;
     }
+    // xqlite: the parameters' types that the client declared.
+    if (p.outer_parse == null or old != null) {
+        p.xq_declared = if (old) |r| r.xq_declared else db.xq.declared;
+        p.xq_param_types.appendSlice(p.arena, p.xq_declared) catch {
+            db.oomFault();
+            return error.OutOfMemory;
+        };
+    }
     if (db.malloc_failed) {
         db.err_code = RC.NOMEM;
         return error.OutOfMemory;

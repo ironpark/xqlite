@@ -583,14 +583,14 @@ zig-out/bin/xqt wire-diff pg [--out DIR] [cases-file...]     # 기록과: psql�
 zig-out/bin/xqt wire-diff pg --regress [--out DIR] [TEST...] # PostgreSQL의 기대 출력과: psql만 필요
 podman run -d --name xq-pg -e POSTGRES_HOST_AUTH_METHOD=trust postgres:18-alpine
 zig-out/bin/xqt wire-diff pg --live                          # PostgreSQL 18과 지금
-zig-out/bin/xqt wire-diff pg --record                        # tools/dialect/pg-expected/pg-wire-cases.out, pg-client-cases.out, pg-copy-cases.out, pg-dump-cases.out을 다시 씀
+zig-out/bin/xqt wire-diff pg --record                        # tools/dialect/pg-expected/pg-wire-cases.out, pg-client-cases.out, pg-enum-client-cases.out, pg-copy-cases.out, pg-dump-cases.out을 다시 씀
 ```
 
 - PostgreSQL 쪽은 `dialect-diff`처럼 기본으로 기록(`tools/dialect/pg-expected/NAME.out`, [방언 차등 테스트](#방언-차등-테스트)의 형식, `# client: psql (PostgreSQL) 18.6`도 적음)에서 옵니다. 케이스의 해시에는 그 파일의 셋업과 `mask-oids`도 들어가므로 셋업을 고치면 그 파일의 케이스가 모두 `STALE RECORDING`이 됩니다. 기록할 때 실행마다 달라지는 것(`psql:<stdin>:N:`의 줄 번호, `mask-oids` 케이스의 OID)은 지우고 적으므로, 다시 기록해도 서버의 답이 같으면 파일이 바뀌지 않습니다.
 - 기본 모드에는 서버가 필요 없고 psql만 있으면 됩니다. `PATH`에 psql 18이 있으면 그것을(xqlite는 `127.0.0.1`에서 받음), 없으면 케이스마다 잠깐 띄우는 컨테이너 `podman run --rm -i postgres:18-alpine`의 psql을 씁니다(macOS podman에서 컨테이너가 호스트를 `host.containers.internal`로 찾음, xqlite는 `0.0.0.0`에서 받음). 기록한 psql과 버전이 다르면 그렇다고 알려 줍니다. psql이 podman에 기대므로 `zig build check`에는 들어 있지 않습니다.
 - `--live`·`--record`의 서버 쪽은 작업자마다 데이터베이스 `xqt_wire_PID_N`(프로세스 ID를 7자리로 넣음, 실행 전에 만들고 뒤에 지움)을 씁니다. 출력에서는 그 이름을 같은 길이의 `xqt_wire_recording`으로 바꾸므로(표의 너비가 그대로), 기록을 재생할 때 xqlite는 그 이름으로 붙습니다. `\l`은 서버의 모든 데이터베이스를 보이므로 케이스는 `\l :DBNAME`(자기 데이터베이스만)입니다.
 
-- 기본 케이스는 `tools/dialect/pg-wire-cases.txt`(세션 설정, psql 메타 명령 `\d` 계열·`\l`·`\du`·`\dx`·`\dp`, `\gdesc`·`\bind`·`\gset`·`\gx`·`\pset`, 값의 출력 형식, 명령 태그, 트랜잭션, 오류와 NOTICE, `information_schema`·`regclass`·`format_type`), `tools/dialect/pg-client-cases.txt`, `tools/dialect/pg-copy-cases.txt`(`COPY`의 형식·옵션·오류와 `\copy`)입니다.
+- 기본 케이스는 `tools/dialect/pg-wire-cases.txt`(세션 설정, psql 메타 명령 `\d` 계열·`\l`·`\du`·`\dx`·`\dp`, `\gdesc`·`\bind`·`\gset`·`\gx`·`\pset`, 값의 출력 형식, 명령 태그, 트랜잭션, 오류와 NOTICE, `information_schema`·`regclass`·`format_type`), `tools/dialect/pg-client-cases.txt`, `tools/dialect/pg-enum-client-cases.txt`(열거형의 `\dT`·`\d`, 매개변수와 열의 타입, `COPY`), `tools/dialect/pg-copy-cases.txt`(`COPY`의 형식·옵션·오류와 `\copy`)입니다.
 - `pg-client-cases.txt`는 실제 클라이언트가 보내는 질의입니다. PostgreSQL 16을 `log_statement=all`로 띄우고 node-postgres·knex·Sequelize, SQLAlchemy(psycopg2, psycopg 3)·Django, pgjdbc `DatabaseMetaData`, asyncpg, `prisma db pull`이 파일 머리의 스키마를 들여다보게 한 뒤 서버 로그에서 모았습니다. 확장 질의로 온 문장은 psql의 `\bind ... \g`로, 한 연결의 `BEGIN`…`COMMIT`/`ROLLBACK`은 케이스 하나로 옮겼고, 질의 안의 개체 OID는 `\gset`으로 먼저 구한 psql 변수로 바꿨습니다.
 - 케이스 파일: `-- case: NAME`이 케이스를 시작하고, 첫 케이스 앞의 줄은 그 파일의 모든 케이스 앞에 조용히(`QUIET`) 도는 셋업입니다. psql은 케이스의 입력을 되풀이해 찍습니다(`ECHO all`). 케이스 안의 `-- xqt: mask-oids`는 출력에서 다섯 자리 이상의 수를 `<oid>`로 바꿉니다(양쪽이 만든 개체의 OID가 다름).
 - 양쪽 모두 `-U postgres -d DB`로 붙으므로 psql이 찍는 소유자·데이터베이스 이름은 같습니다. 줄 앞의 `psql:<stdin>:N:`은 지우고 비교합니다. psql의 표준 출력과 오류는 컨테이너 안에서 `2>&1`로 합쳐 psql이 쓴 순서를 지킵니다.

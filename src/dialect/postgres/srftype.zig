@@ -117,8 +117,8 @@ fn rowsOf(c: *Ctx, e: *const Expr) ?*Expr {
 fn elementOf(c: *Ctx, items: []int.ExprListItem) Oom!typing.TypeId {
     if (items.len == 0) return typing.unknown;
     const t = operand.typeOfExpr(c, items[0].expr.?);
-    if (t.logical != .array or t.element == .unknown) return typing.unknown;
-    return c.make(t.elementType());
+    if (t.logical != .array) return typing.unknown;
+    return @import("typing.zig").elementId(c, items[0].expr.?.xq_type);
 }
 
 fn stringOf(e: *const Expr) ?[]const u8 {

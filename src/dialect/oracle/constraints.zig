@@ -43,6 +43,11 @@ fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
             .msg = try std.fmt.allocPrint(a, "ORA-02291: integrity constraint ({s}.{s}) violated - parent key not found", .{ schema, try name(a, v) }),
             .state = .numbered("23503", 2291),
         },
+        // Not of a view this dialect writes: PostgreSQL's words.
+        .view_check => .{
+            .msg = try std.fmt.allocPrint(a, "new row violates check option for view \"{s}\"", .{Violation.bare(v.name.?)}),
+            .state = .of("44000"),
+        },
         .referenced => .{
             .msg = try std.fmt.allocPrint(a, "ORA-02292: integrity constraint ({s}.{s}) violated - child record found", .{ schema, try name(a, v) }),
             .state = .numbered("23503", 2292),

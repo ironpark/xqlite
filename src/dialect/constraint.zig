@@ -211,6 +211,9 @@ pub fn render(gpa: std.mem.Allocator, dia: dialect.Dialect, d: Decoded, regs: an
     return .{ text, st };
 }
 
+/// What failed the constraint.
+pub const Op = @FieldType(Violation, "op");
+
 /// The Constraint hooks of the dialect `p` compiles in, if it words its
 /// constraint errors.
 fn hooksOf(p: *Parse) ?*const dialect.Constraint {
@@ -227,6 +230,7 @@ fn violation(p: *Parse, v: Violation, vals: Values) ?[:0]const u8 {
     var with = v;
     with.has_value = vals.values.len > 0 and !vals.row;
     with.has_row = vals.values.len > 0 and vals.row;
+    with.rebuild = p.xq_rebuild;
     const f = c.message.?(p.arena, with) catch {
         p.db.oomFault();
         return null;
@@ -303,14 +307,35 @@ pub fn notNull(p: *Parse, t: *Table, c: *const int.Column, is_update: bool, reg_
 pub fn check(p: *Parse, t: *Table, name: ?[]const u8, is_update: bool, reg_new: Reg) ?[:0]const u8 {
     if (hooksOf(p) == null) return null;
     if (name) |n| if (dialect.checkState(n)) |st| return encode(p, .{ .msg = n, .state = st }, .{});
-    const named: ?[]const u8 = if (name) |n| (if (Violation.unnamedCheck(n)) null else n) else null;
+    var named: ?[]const u8 = if (name) |n| (if (Violation.unnamedCheck(n)) null else n) else null;
+    if (hooksOf(p).?.check_names) |names_of| {
+        const names = names_of(p.arena, t) catch return oom(p);
+        for (t.check.?.slice(), names) |*x, z| {
+            if (x.e_name != null and name != null and std.mem.sliceTo(x.e_name.?, 0).ptr == name.?.ptr) named = z;
+        }
+    }
     return violation(p, .{ .kind = .check, .op = if (is_update) .update else .insert, .database = database(p, t), .table = t.name, .name = named }, rowValues(p, t, reg_new));
 }
 
-/// A duplicate key of the UNIQUE or PRIMARY KEY index `idx`, its values
-/// in the registers from `reg_key` (none: CREATE UNIQUE INDEX found it).
-pub fn unique(p: *Parse, idx: *Index, reg_key: Reg) ?[:0]const u8 {
+/// A row written through view `view`, WITH CHECK OPTION, that the view
+/// does not show (sql/view_dml.zig), in the registers from `reg_new`, as
+/// notNull()'s.
+pub fn viewCheck(p: *Parse, t: *Table, view: []const u8, is_update: bool, reg_new: Reg) ?[:0]const u8 {
     if (hooksOf(p) == null) return null;
+    return violation(p, .{ .kind = .view_check, .op = if (is_update) .update else .insert, .database = database(p, t), .table = t.name, .name = view }, rowValues(p, t, reg_new));
+}
+
+/// Whether the error of a duplicate key that CREATE UNIQUE INDEX finds
+/// shows its values, to be in registers (unique()).
+pub fn showsIndexKey(p: *Parse) bool {
+    return (hooksOf(p) orelse return false).key_columns != null;
+}
+
+/// A duplicate key of the UNIQUE or PRIMARY KEY index `idx`, its values
+/// in the registers from `reg_key` (none: not in registers), of a row
+/// written or found by CREATE UNIQUE INDEX (`op`).
+pub fn unique(p: *Parse, idx: *Index, reg_key: Reg, op: Op) ?[:0]const u8 {
+    const hk = hooksOf(p) orelse return null;
     const t = idx.table;
     const i_cols = idx.ai_column[0..idx.n_key_col];
     const cols = p.arena.alloc([]const u8, i_cols.len) catch return oom(p);
@@ -324,7 +349,18 @@ pub fn unique(p: *Parse, idx: *Index, reg_key: Reg) ?[:0]const u8 {
         .unique_index => idx.name,
         else => recordedName(p, t, kind, cols),
     };
-    return violation(p, .{ .kind = kind, .op = if (!reg_key.isNone()) .insert else .create_index, .database = database(p, t), .table = t.name, .columns = cols, .name = name }, keyValues(p, t, i_cols, reg_key));
+    var v: Violation = .{ .kind = kind, .op = op, .database = database(p, t), .table = t.name, .columns = cols, .name = name };
+    const f = hk.key_columns orelse return violation(p, v, keyValues(p, t, i_cols, reg_key));
+    if (reg_key.isNone()) return violation(p, v, .{});
+    const shown = (f(p, idx) catch return oom(p)) orelse return violation(p, v, .{});
+    const texts = p.arena.alloc([]const u8, shown.len) catch return oom(p);
+    const vals = p.arena.alloc(Value, shown.len) catch return oom(p);
+    for (shown, texts, vals, 0..) |c, *z, *x, i| {
+        z.* = c.text;
+        x.* = .{ .reg = reg_key.at(i).int(), .type = c.type };
+    }
+    v.shown_columns = texts;
+    return violation(p, v, .{ .values = vals });
 }
 
 /// A duplicate rowid of `t`: its INTEGER PRIMARY KEY, in register
@@ -341,7 +377,7 @@ pub fn rowid(p: *Parse, t: *Table, reg_rowid: Reg) ?[:0]const u8 {
 /// `reg_data` (its rowid, then its columns; none: not known); `ai_col` maps
 /// the parent key's columns to the child's (fkey.zig's aiCol; null: the
 /// one column of the foreign key).
-pub fn foreignKey(p: *Parse, kind: Violation.Kind, op: @FieldType(Violation, "op"), fk: *FKey, parent: *Table, idx: ?*Index, reg_data: Reg, ai_col: ?[]const i32) ?[:0]const u8 {
+pub fn foreignKey(p: *Parse, kind: Violation.Kind, op: Op, fk: *FKey, parent: *Table, idx: ?*Index, reg_data: Reg, ai_col: ?[]const i32) ?[:0]const u8 {
     const hk = hooksOf(p) orelse return null;
     const child = fk.from;
     const cols = p.arena.alloc([]const u8, fk.cols.len) catch return oom(p);
@@ -373,7 +409,7 @@ pub fn foreignKey(p: *Parse, kind: Violation.Kind, op: @FieldType(Violation, "op
         .database = database(p, child),
         .table = child.name,
         .columns = cols,
-        .name = recordedName(p, child, .foreign_key, cols),
+        .name = if (foreignKeyName(p.db, fk, cols)) |z| p.arena.dupe(u8, z) catch return oom(p) else null,
         .parent = parent.name,
         .parent_columns = pcols,
         .ordinal = ordinal,
@@ -420,6 +456,26 @@ fn recordedName(p: *Parse, t: *Table, kind: Violation.Kind, cols: []const []cons
         if (e.col.len == 0 and ctype.eqlNoCase(e.key, k)) return p.arena.dupe(u8, e.value) catch null;
     }
     return null;
+}
+
+/// The name the user gave the foreign key `fk`, whose columns are `cols`:
+/// that of the CREATE TABLE text, or else the one recorded, unless it is
+/// that of another one on the same columns. Of the schema or the catalog
+/// in memory.
+pub fn foreignKeyName(db: *int.Sqlite3, fk: *const FKey, cols: []const []const u8) ?[]const u8 {
+    if (fk.name) |z| return z;
+    const m = (catalog.metaOf(db, fk.from) catch return null) orelse return null;
+    var buf: [1024]u8 = undefined;
+    var fba: std.heap.FixedBufferAllocator = .init(&buf);
+    const k = key(fba.allocator(), .foreign_key, cols) catch return null;
+    const name = for (m.entries) |e| {
+        if (e.col.len == 0 and ctype.eqlNoCase(e.key, k)) break e.value;
+    } else return null;
+    var it = fk.from.u.tab.fkey;
+    while (it) |x| : (it = x.next_from) {
+        if (x.name) |z| if (std.mem.eql(u8, z, name)) return null;
+    }
+    return name;
 }
 
 test decode {

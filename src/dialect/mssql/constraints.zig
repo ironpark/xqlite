@@ -57,6 +57,11 @@ fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
             }),
             .state = .numbered("23503", 547),
         },
+        // Not of a view this dialect writes: PostgreSQL's words.
+        .view_check => .{
+            .msg = try std.fmt.allocPrint(a, "new row violates check option for view \"{s}\"", .{Violation.bare(v.name.?)}),
+            .state = .of("44000"),
+        },
         .referenced => .{
             .msg = try std.fmt.allocPrint(a, "The {s} statement conflicted with the REFERENCE constraint \"{s}\". The conflict occurred in database \"{s}\", table \"{s}.{s}\"{s}.", .{
                 stmt, try name(a, v), v.database, schema, t, try column(a, v.columns),

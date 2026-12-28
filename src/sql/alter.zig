@@ -1879,6 +1879,14 @@ fn failConstraintFunc(ctx: *Context, argv: []*Mem) void {
     api.resultErrorCode(ctx, err);
 }
 
+/// sqlite_fail(MSG, ERR, DETAIL): sqlite_fail() of a violated foreign key
+/// with PostgreSQL's DETAIL (postgres/alter.zig's failIfAbsent()).
+fn failDetailFunc(ctx: *Context, argv: []*Mem) void {
+    const err = api.valueInt(argv[1]);
+    api.resultErrorFields(ctx, .of("23503"), .{ .message = api.valueText(argv[0]) orelse "", .detail = api.valueText(argv[2]) });
+    api.resultErrorCode(ctx, err);
+}
+
 /// Port of alterRtrimConstraint(): the length of the constraint text
 /// `cons` without trailing white space and "--" comments (whose end might
 /// be the end of the string, and so would not end when the text is put
@@ -2060,6 +2068,7 @@ pub const funcs = [_]FuncDef{
     internalFunction("sqlite_rename_quotefix", 2, renameQuotefixFunc),
     internalFunction("sqlite_drop_constraint", 2, dropConstraintFunc),
     internalFunction("sqlite_fail", 2, failConstraintFunc),
+    internalFunction("sqlite_fail", 3, failDetailFunc),
     internalFunction("sqlite_add_constraint", 3, addConstraintFunc),
     internalFunction("sqlite_find_constraint", 2, findConstraintFunc),
 };

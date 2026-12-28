@@ -115,8 +115,17 @@ pub fn exec(h: *Handle, sql: []const u8) Error!void {
 
 /// sqlite3_prepare_v2(): the statement, or null if `sql` holds none;
 /// `tail` receives the text after it.
-pub fn prepare(h: *Handle, sql: []const u8, tail: *[]const u8) Error!?*Vm {
+///
+/// `declared` names the types of its parameters that are known before it is
+/// compiled, as a column is declared of them in the connection's dialect
+/// (null: as the statement uses the parameter).
+pub fn prepare(h: *Handle, sql: []const u8, declared: []const ?[]const u8, tail: *[]const u8) Error!?*Vm {
     var vm: ?*Vm = null;
+    const ids = h.gpa.alloc(u16, declared.len) catch return error.OutOfMemory;
+    defer h.gpa.free(ids);
+    for (ids, declared) |*id, t| id.* = if (t) |z| @import("../sql/typing.zig").intern(h, h.xq.lang.dialect, z) catch return error.OutOfMemory else 0;
+    h.xq.declared = ids;
+    defer h.xq.declared = &.{};
     try int.check(prepare_mod.prepareV2(h, sql, &vm, tail));
     return vm;
 }
@@ -450,6 +459,11 @@ pub fn notices(v: *const Vm) []const Notice {
     return v.xq_notices;
 }
 
+/// Those of notices() that are of the statements `v` ran.
+pub fn stepNotices(v: *const Vm) []const Notice {
+    return v.xq_notices[v.xq_own_notices..];
+}
+
 /// The lowest level of notice the connection's client is sent, by its
 /// dialect's settings (PostgreSQL's client_min_messages).
 pub fn noticeLevel(h: *const Handle) Notice.Level {
@@ -481,6 +495,23 @@ pub fn paramType(v: *const Vm, i: usize) ?types.Type {
     if (i == 0 or i > v.xq_param_types.len) return null;
     const t = v.xq_param_types[i - 1];
     return if (t.logical == .unknown) null else t;
+}
+
+/// The name of the type the statement gives parameter `i` (1-based), where
+/// it is one paramType() does not tell: an enum's of PostgreSQL's dialect
+/// ("mood", "mood[]"; userTypes()).
+pub fn paramTypeName(v: *const Vm, i: usize) ?[]const u8 {
+    if (i == 0 or i > v.xq_param_names.len) return null;
+    return v.xq_param_names[i - 1];
+}
+
+/// A type of a database (dialect.UserType).
+pub const UserType = @import("../dialect/dialect.zig").UserType;
+
+/// The types the databases of the connection's dialect define themselves
+/// (PostgreSQL's CREATE TYPE ... AS ENUM), allocated in `a`.
+pub fn userTypes(h: *Handle, a: std.mem.Allocator) Error![]const UserType {
+    return @import("../dialect/dialect.zig").userTypes(h, a);
 }
 
 /// Whether the statement counts the rows it changes (an INSERT, UPDATE or

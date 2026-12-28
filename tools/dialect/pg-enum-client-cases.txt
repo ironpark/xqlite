@@ -1,0 +1,44 @@
+-- xqt wire-diff pg: PostgreSQL's enum types as a client sees them (the
+-- types of columns and parameters, psql's descriptions), against
+-- PostgreSQL 18 and `xqlite serve --pg` (tools/xqt/wire_diff.zig). Lines
+-- before the first case are the setup of every case.
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TYPE "Odd" AS ENUM ('b', 'a b');
+CREATE TABLE p (n int, m mood DEFAULT 'ok', ms mood[] DEFAULT '{}', o "Odd", CONSTRAINT c1 CHECK (m <> 'sad'), CONSTRAINT c2 CHECK (m > 'sad' OR o IN ('b', 'a b')));
+CREATE INDEX pm ON p (m) WHERE m = 'ok';
+CREATE VIEW v AS SELECT n, m, ms FROM p WHERE m = 'ok' AND o = 'b';
+-- case: psql describes enums
+\dT
+\dT+
+\dT mood
+\d p
+\d v
+\d+ v
+\dT public.*
+\d+ p
+-- case: parameters of enums
+CREATE TABLE q (n int, m mood, ms mood[]);
+INSERT INTO q VALUES ($1, $2, $3) \bind 1 ok '{ok,sad}' \g
+INSERT INTO q VALUES ($1, $2, $3) \bind 2 bad '{ok,sad}' \g
+INSERT INTO q VALUES ($1, $2, $3) \bind 3 happy '{bad}' \g
+SELECT * FROM q WHERE m = $1 \bind ok \g
+SELECT * FROM q WHERE m > $1 \bind sad \g
+SELECT * FROM q WHERE m = ANY ($1) \bind '{sad,ok}' \g
+SELECT * FROM q WHERE $1 = ANY (ms) \bind sad \g
+SELECT $1::mood, $2::mood[] \bind ok '{sad, ok}' \g
+SELECT $1::mood \bind bad \g
+PREPARE s (mood, mood[]) AS SELECT n FROM q WHERE m = $1 OR ms = $2;
+EXECUTE s ('ok', NULL);
+SELECT m, ms, max(m) AS x, 1 AS n FROM q GROUP BY m, ms \gdesc
+SELECT enum_range(m), enum_first(m), ms[1], ARRAY[m], greatest(m, 'ok'), $1::mood FROM q \gdesc
+-- case: COPY of enums
+CREATE TABLE q (n int, m mood, ms mood[]);
+COPY q FROM STDIN;
+1	ok	{ok,sad}
+2	\N	\N
+\.
+COPY q FROM STDIN;
+3	bad	{}
+\.
+COPY q TO STDOUT;
+SELECT * FROM q WHERE m = 'ok';

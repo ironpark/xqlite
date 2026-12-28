@@ -1,0 +1,409 @@
+-- Differential cases of PostgreSQL's network addresses: inet and cidr
+-- (src/dialect/postgres/inet.zig, netops.zig), macaddr and macaddr8
+-- (macaddr.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-inet-cases.txt
+
+-- case: inet input and output
+SELECT '10.1.2.3'::inet, '10.1.2.3/32'::inet, '10.1.2.3/8'::inet, '192.168/16'::inet, '1.2.3.4.'::inet, '010.001.2.3'::inet;
+SELECT '1.2.3.4/08'::inet, '10/8'::inet, '0.0.0.0/0'::inet, '255.255.255.255'::inet;
+SELECT '::1'::inet, '2001:DB8:0:0:0:0:0:1'::inet, '::ffff:1.2.3.4'::inet, '::FFFF:102:304'::inet, '::1.2.3.4/96'::inet, '::'::inet;
+SELECT '1:0:0:2:0:0:0:3'::inet, '1::'::inet, 'fe80::1:2/64'::inet, '1:2:3:4:5:6:7:8'::inet, '1:2:3:4:5:6:1.2.3.4'::inet;
+SELECT ' 1.2.3.4'::inet;
+SELECT '1.2.3.4 '::inet;
+SELECT ''::inet;
+SELECT 'abc'::inet;
+SELECT '1.2.3'::inet;
+SELECT '1.2.3.256'::inet;
+SELECT '1.2.3.4.5'::inet;
+SELECT '1.2.3.4/33'::inet;
+SELECT '1.2.3.4/'::inet;
+SELECT '1.2.3.4/-1'::inet;
+SELECT '::1/129'::inet;
+SELECT '::1/08'::inet;
+SELECT '1::2::3'::inet;
+SELECT '12345::'::inet;
+SELECT '1:2:3'::inet;
+SELECT '1:2:3:4:5:6:7:8:9'::inet;
+SELECT '::1.2.3.256'::inet;
+SELECT inet '1.2.3.4', inet('1.2.3.4/24'), CAST('1.2.3.4' AS inet), '1.2.3.4'::text::inet;
+SELECT 'x'::text::inet;
+
+-- case: cidr input and output
+SELECT '10'::cidr, '10.1'::cidr, '192.168.1'::cidr, '172.16'::cidr, '10.1.2.3'::cidr, '224'::cidr, '225'::cidr, '240'::cidr;
+SELECT '0x0a01'::cidr, '0xC0A80100'::cidr, '192.168.1.0/25'::cidr, '10.0.0.0/8'::cidr, '0/0'::cidr, '0.0.0.0/0'::cidr;
+SELECT '::1'::cidr, '2001:db8::/32'::cidr, '::ffff:1.2.3.0/120'::cidr, '::/0'::cidr;
+SELECT '10.0.0.1/8'::cidr;
+SELECT '2001:db8::1/32'::cidr;
+SELECT '10.'::cidr;
+SELECT 'x'::cidr;
+SELECT '10.0.0.0/33'::cidr;
+SELECT cidr '10.0.0.0/8', cidr('10.1.2.3');
+SELECT '192.168.1.226/24'::text::cidr;
+
+-- case: casts of inet and cidr
+SELECT '10.0.0.1/8'::inet::cidr, '10.0.0.1'::inet::cidr, '2001:db8::1/32'::inet::cidr, cidr('10.1.2.3/8'::inet);
+SELECT '10.0.0.0/8'::cidr::inet, '10.0.0.1/32'::cidr::inet, '::1'::cidr::inet, inet('10.0.0.1/32'::cidr);
+SELECT '10.0.0.1'::inet::text, '10.0.0.1/8'::inet::text, '::1'::inet::text, '10.0.0.1/32'::cidr::text, text('10.0.0.1'::inet), text('10.0.0.0/8'::cidr);
+SELECT '10.0.0.1'::inet::varchar, '10.0.0.1'::inet::varchar(4), length('10.0.0.1'::inet::text);
+SELECT '10.0.0.1'::inet || 'x', 'x' || '10.0.0.1'::inet, '10.0.0.1/32'::cidr || '';
+SELECT concat('10.0.0.1'::inet, '/', '10.0.0.0/8'::cidr), format('%s %s', '10.0.0.1'::inet, '::1'::cidr);
+SELECT to_json('10.0.0.1'::inet), to_jsonb('10.0.0.1/32'::cidr), json_build_object('a', '10.0.0.1'::inet);
+SELECT pg_typeof('10.0.0.1'::inet), pg_typeof('10.0.0.0/8'::cidr), pg_typeof('10.0.0.1'::inet::cidr);
+SELECT NULL::inet, NULL::cidr, NULL::inet::cidr, NULL::inet::text;
+
+-- case: inet stored into columns
+CREATE TABLE a (i inet, c cidr, t text, v varchar(20));
+INSERT INTO a VALUES ('10.1.2.3/8', '10.0.0.0/8', 'x', 'y'), ('2001:DB8::1', '2001:DB8::/32', '', ''), ('192.168/16', '192.168', '', NULL);
+SELECT * FROM a ORDER BY i;
+INSERT INTO a (i) VALUES ('nope');
+INSERT INTO a (c) VALUES ('10.1.2.3/8');
+INSERT INTO a (i) VALUES ('1.2.3.4'), ('1.2.3');
+INSERT INTO a (c) SELECT i FROM a WHERE i = '10.1.2.3/8';
+INSERT INTO a (i) SELECT c FROM a WHERE c = '10.0.0.0/8';
+INSERT INTO a (i) VALUES ('10.0.0.1/32'::cidr);
+INSERT INTO a (t, v) SELECT i, i FROM a WHERE i = '2001:db8::1';
+INSERT INTO a (t, v) VALUES ('1.2.3.4'::inet, '1.2.3.4/32'::cidr);
+SELECT i, c, t, v FROM a ORDER BY i NULLS FIRST, c NULLS LAST, t;
+UPDATE a SET c = '10.9.8.7/16'::inet, i = '10.9.8.7'::inet::cidr WHERE i = '192.168.0.0/16';
+UPDATE a SET i = 'x';
+SELECT i, c FROM a WHERE c = '10.9.0.0/16';
+
+-- case: inet order of a query
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '192.168.1.226/24', '192.168.1.0/24'), (2, '192.168.1.226', '192.168.1.226'), (3, '192.168.1.0/24', '192.168.1.0/24'),
+  (4, '192.168.1.0/25', '192.168.1.0/25'), (5, '192.168.1.255/24', '192.168.1.0/24'), (6, '192.168.1.255/25', '192.168.1.128/25'),
+  (7, '10.1.2.3/8', '10.0.0.0/8'), (8, '10.1.2.3/8', '10.0.0.0/32'), (9, '10.1.2.3', '10.1.2.3'), (10, '10.1.2.3/24', '10.1.2.0/24'),
+  (11, '10.1.2.3/16', '10.1.0.0/16'), (12, '11.1.2.3/8', '10.0.0.0/8'), (13, '9.1.2.3/8', '10.0.0.0/8'), (14, '10:23::f1/64', '10:23::f1/128'),
+  (15, '10:23::ffff', '10:23::8000/113'), (16, '::4.3.2.1/24', '::ffff:1.2.3.4'), (17, NULL, NULL), (18, '0.0.0.0/0', '::/0');
+SELECT n, i FROM a ORDER BY i, n;
+SELECT n, c FROM a ORDER BY c, n;
+SELECT n, i FROM a ORDER BY i DESC, n;
+SELECT i AS k FROM a WHERE n > 6 ORDER BY k;
+SELECT n, i FROM a ORDER BY 2 DESC NULLS LAST, 1;
+SELECT DISTINCT c FROM a ORDER BY c;
+SELECT DISTINCT i FROM a ORDER BY i DESC;
+SELECT c, count(*), min(i), max(i) FROM a GROUP BY c ORDER BY c;
+SELECT min(i), max(i), min(c), max(c) FROM a;
+SELECT max(i) FILTER (WHERE family(i) = 4), min(DISTINCT i) FROM a WHERE n > 1;
+SELECT n FROM a ORDER BY host(i), n;
+SELECT i::text FROM a ORDER BY i::text COLLATE "C" LIMIT 5;
+SELECT i FROM a UNION SELECT c FROM a ORDER BY 1;
+SELECT c FROM a UNION ALL SELECT '1.0.0.0/8' ORDER BY 1 LIMIT 3;
+SELECT i FROM a EXCEPT SELECT c FROM a ORDER BY i;
+SELECT c FROM a INTERSECT SELECT i FROM a ORDER BY c;
+WITH q AS (SELECT i FROM a) SELECT i FROM q ORDER BY i LIMIT 4 OFFSET 2;
+SELECT DISTINCT ON (c) c, n FROM a ORDER BY c, n DESC;
+SELECT n FROM a ORDER BY coalesce(i, '10.1.2.3/20'), n;
+SELECT n FROM a ORDER BY CASE WHEN n < 5 THEN i ELSE c END, n;
+SELECT n FROM a ORDER BY i, c, n LIMIT 5;
+SELECT string_agg(host(i), ',' ORDER BY i) FROM a;
+SELECT array_agg(i ORDER BY i DESC) FROM a WHERE n < 7;
+VALUES ('10.0.0.2'::inet), ('9.0.0.1'), ('10.0.0.0/8'::cidr) ORDER BY 1;
+
+-- case: inet windows
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '10.0.0.9', '10.0.0.0/8'), (2, '9.0.0.10', '9.0.0.0/8'), (3, '10.0.0.10', '10.0.0.0/8'), (4, '9.0.0.9', '9.0.0.0/8'), (5, '::1', '::/0'), (6, '10.0.0.9', '10.0.0.0/9');
+SELECT n, rank() OVER (ORDER BY i), dense_rank() OVER (ORDER BY i DESC) FROM a ORDER BY n;
+SELECT n, sum(n) OVER (ORDER BY i) FROM a ORDER BY i, n;
+SELECT n, min(i) OVER (PARTITION BY c), max(c) OVER () FROM a ORDER BY n;
+SELECT n, row_number() OVER (PARTITION BY c ORDER BY i, n) FROM a ORDER BY c, i, n;
+SELECT n, lag(i) OVER (ORDER BY i, n), first_value(c) OVER (ORDER BY c, n) FROM a ORDER BY n;
+SELECT n, count(*) OVER w FROM a WINDOW w AS (PARTITION BY family(i) ORDER BY i) ORDER BY n;
+
+-- case: inet comparisons
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '10.1.2.3/8', '10.0.0.0/8'), (2, '9.255.0.1', '9.255.0.1'), (3, '100.1.1.1', '100.0.0.0/8'), (4, '::1', '::1'), (5, NULL, NULL), (6, '10.0.0.0/8', '10.0.0.0/8');
+SELECT n FROM a WHERE i > '10.0.0.0' ORDER BY n;
+SELECT n FROM a WHERE i < '10.0.0.0' ORDER BY n;
+SELECT n FROM a WHERE i >= '10.1.2.3/8' ORDER BY n;
+SELECT n FROM a WHERE '10.1.2.3/8' >= i ORDER BY n;
+SELECT n FROM a WHERE i = '10.1.2.3/8' ORDER BY n;
+SELECT n FROM a WHERE i = '9.255.0.1/32' ORDER BY n;
+SELECT n FROM a WHERE i = '0:0::1' ORDER BY n;
+SELECT n FROM a WHERE i <> '10.1.2.3/08' ORDER BY n;
+SELECT n FROM a WHERE i = c ORDER BY n;
+SELECT n FROM a WHERE c = i ORDER BY n;
+SELECT n FROM a WHERE i > c ORDER BY n;
+SELECT n FROM a WHERE c < i ORDER BY n;
+SELECT n FROM a WHERE c = '9.255.0.1' ORDER BY n;
+SELECT n FROM a WHERE c = '10.0.0.0/8' ORDER BY n;
+SELECT n FROM a WHERE c = '10.0.0.1/8' ORDER BY n;
+SELECT n FROM a WHERE c >= '10.0.0.0' ORDER BY n;
+SELECT n FROM a WHERE i BETWEEN '10.0.0.0/8' AND '100.1.1.1' ORDER BY n;
+SELECT n FROM a WHERE i NOT BETWEEN '10.0.0.0/8' AND '100.1.1.1' ORDER BY n;
+SELECT n FROM a WHERE c BETWEEN '10.0.0.0/8' AND i ORDER BY n;
+SELECT n FROM a WHERE '10.0.0.5/8' BETWEEN c AND i ORDER BY n;
+SELECT n FROM a WHERE i IN ('9.255.0.1', '0:0:0::1') ORDER BY n;
+SELECT n FROM a WHERE i IN ('9.255.0.1/32') ORDER BY n;
+SELECT n FROM a WHERE i IN (c, '100.1.1.1') ORDER BY n;
+SELECT n FROM a WHERE c IN ('9.255.0.1', '::1') ORDER BY n;
+SELECT n FROM a WHERE c IN (i, '100/8') ORDER BY n;
+SELECT n FROM a WHERE i NOT IN ('9.255.0.1', '::1') ORDER BY n;
+SELECT n FROM a WHERE i IN (SELECT c FROM a) ORDER BY n;
+SELECT n FROM a WHERE c IN (SELECT i FROM a) ORDER BY n;
+SELECT n FROM a WHERE i IN (SELECT c FROM a UNION SELECT i FROM a WHERE n = 3) ORDER BY n;
+SELECT n FROM a WHERE c NOT IN (SELECT i FROM a WHERE n < 5) ORDER BY n;
+SELECT n FROM a WHERE (i, n) > ('10.0.0.0/8', 6) ORDER BY n;
+SELECT n FROM a WHERE (i, c) = ('10.1.2.3/8', '10/8') ORDER BY n;
+SELECT n FROM a WHERE (n, c) <= (3, '10.0.0.0/8') ORDER BY n;
+SELECT n FROM a WHERE (i, n) IN (('10.1.2.3/8', 1), ('0::1', 4)) ORDER BY n;
+SELECT n, i IS DISTINCT FROM '10.1.2.3/8', i IS NOT DISTINCT FROM c, i IS NOT DISTINCT FROM NULL FROM a ORDER BY n;
+SELECT x.n, y.n FROM a x JOIN a y ON x.i = y.c ORDER BY 1, 2;
+SELECT x.n, y.n FROM a x JOIN a y ON x.i < y.i ORDER BY 1, 2;
+SELECT x.n, y.n FROM a x JOIN (SELECT n, i FROM a) y USING (i) ORDER BY 1, 2;
+SELECT n FROM a WHERE i > (SELECT min(i) FROM a) ORDER BY n;
+SELECT n FROM a WHERE i = (SELECT max(c) FROM a) ORDER BY n;
+SELECT '10.0.0.1'::inet < '9.0.0.1', '10.0.0.1/32'::cidr = '10.0.0.1'::inet, '::'::inet > '255.255.255.255', '10/8'::cidr < '10.0.0.0/9';
+
+-- case: inet literals that are no address
+CREATE TABLE a (n int, i inet, c cidr, t text);
+SELECT * FROM a WHERE i = 'x';
+SELECT * FROM a WHERE i > '1.2.3';
+SELECT * FROM a WHERE 'x' <> i;
+SELECT * FROM a WHERE c = '10';
+SELECT * FROM a WHERE c < 'x';
+SELECT * FROM a WHERE i IN ('1.2.3.4', 'x');
+SELECT * FROM a WHERE i IN ('x');
+SELECT * FROM a WHERE i BETWEEN '1.2.3.4' AND 'x';
+SELECT * FROM a WHERE (i, 1) = ('x', 1);
+SELECT greatest(i, 'x') FROM a;
+SELECT coalesce(i, 'x') FROM a;
+SELECT coalesce(c, '10.0.0.1/8') FROM a;
+SELECT nullif(i, 'x') FROM a;
+SELECT CASE WHEN n = 1 THEN i ELSE 'x' END FROM a;
+SELECT CASE i WHEN 'x' THEN 1 END FROM a;
+SELECT i FROM a UNION SELECT 'x';
+SELECT i << 'x' FROM a;
+SELECT host('x');
+SELECT i + 'x' FROM a;
+
+-- case: inet operators of other types
+CREATE TABLE a (n int, i inet, c cidr, t text, b boolean);
+SELECT * FROM a WHERE i = t;
+SELECT * FROM a WHERE t = c;
+SELECT * FROM a WHERE i < n;
+SELECT * FROM a WHERE i BETWEEN '1.2.3.4' AND t;
+SELECT * FROM a WHERE i IN (n);
+SELECT i << 3 FROM a;
+SELECT n << i FROM a;
+SELECT i && t FROM a;
+SELECT 1 <<= 2;
+SELECT i >>= n FROM a;
+SELECT i + 1.5 FROM a;
+SELECT i % 3 FROM a;
+SELECT i * 2 FROM a;
+SELECT i + i FROM a;
+SELECT n - i FROM a;
+SELECT -i FROM a;
+SELECT ~t FROM a;
+SELECT host(t) FROM a;
+SELECT masklen(n) FROM a;
+SELECT set_masklen(t, 3) FROM a;
+SELECT inet_merge(i, t) FROM a;
+SELECT i::macaddr FROM a;
+
+-- case: containment of networks
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '192.168.1.5', '192.168.1.0/24'), (2, '192.168.1.0/24', '192.168.0.0/16'), (3, '192.168.0.0/16', '192.168.1.0/24'), (4, '10.0.0.1/24', '10.0.0.0/24'), (5, '2001:db8::1', '2001:db8::/32'), (6, '10.0.0.1', '::/0'), (7, NULL, '10/8'), (8, '0.0.0.0/0', '10/8');
+SELECT n, i << c, i <<= c, i >> c, i >>= c, i && c, c && i FROM a ORDER BY n;
+SELECT n FROM a WHERE i << '192.168.1/24' ORDER BY n;
+SELECT n FROM a WHERE i <<= '192.168.1/24' ORDER BY n;
+SELECT n FROM a WHERE i >> '192.168.1.7' ORDER BY n;
+SELECT n FROM a WHERE i >>= '192.168.1.0/24' ORDER BY n;
+SELECT n FROM a WHERE i && '192.168.1.0/24' ORDER BY n;
+SELECT n FROM a WHERE '192.168.1.5' << c ORDER BY n;
+SELECT n FROM a WHERE '192.168.1.5' <<= c AND c && '192.168.1.128/25' ORDER BY n;
+SELECT x.n, y.n FROM a x JOIN a y ON x.i << y.c ORDER BY 1, 2;
+SELECT '192.168.1.5' <<= '192.168.1.0/24', '1.2.3.4' >>= '1.2.3.4', '1.2.3.4' <<= 'x'::text::inet;
+SELECT NULL::inet << '10/8', i << NULL, i && NULL::cidr FROM a WHERE n = 1;
+SELECT 1 << 3, 16 >> 2, 6 & 3, 6 | 1, ~5, '1' << 2, ARRAY[1,2] && ARRAY[2,3];
+
+-- case: inet arithmetic
+CREATE TABLE a (n int8, i inet, c cidr);
+INSERT INTO a VALUES (5, '192.168.1.5/24', '192.168.1.0/24'), (300, '::ffff:1.2.3.4/96', '2001:db8::/32'), (-3, '0.0.0.3', '10/8'), (NULL, '10.0.0.0/8', NULL);
+SELECT ~i, ~c FROM a ORDER BY i;
+SELECT i + n, n + i, i - n, c + n FROM a WHERE n <> 5 AND n <> -3 ORDER BY i;
+SELECT i + n, n + i, c + 1, i + 1, i - 2 FROM a WHERE n = 5;
+SELECT i + 256, i - 256, i + '7', '7' + i, i - 5::int2 FROM a WHERE n = 5;
+SELECT i + n FROM a WHERE n = -3;
+SELECT i - 4 FROM a WHERE n = -3;
+SELECT i - i, i - '192.168.0.255', i - c FROM a WHERE n = 5;
+SELECT i - '::1' FROM a WHERE n = 5;
+SELECT i & '255.255.0.0', i | '0.0.255.255', i & c, i | c, '0.0.0.255' & i, c & '255.0.0.0/4' FROM a WHERE n = 5;
+SELECT i & '::' FROM a WHERE n = 5;
+SELECT i | '::' FROM a WHERE n = 5;
+SELECT '255.255.255.255'::inet + 1;
+SELECT '::'::inet - 1;
+SELECT 'ffff::'::inet - '::'::inet;
+SELECT '::7fff:ffff:ffff:ffff'::inet - '::'::inet, '::'::inet - '::8000:0:0:0'::inet;
+SELECT '::8000:0:0:0'::inet - '::'::inet;
+SELECT '::ffff'::inet + 9223372036854775807, '::9000:0:0:0'::inet - 9223372036854775807;
+SELECT '::9000:0:0:0'::inet + (-9223372036854775807 - 1), '1::'::inet - (-9223372036854775807 - 1);
+SELECT NULL::inet + 1, i + NULL, i - NULL::int8, ~NULL::inet FROM a WHERE n = 5;
+SELECT pg_typeof(i + 1), pg_typeof(i - i), pg_typeof(~c), pg_typeof(i & c), pg_typeof(i << c) FROM a WHERE n = 5;
+SELECT i + 1 > i, (i + 1) - i, host(i + 1) FROM a ORDER BY i;
+
+-- case: inet functions
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '192.168.1.226/24', '192.168.1.0/24'), (2, '192.168.1.226', '192.168.1.226/32'), (3, '10.1.2.3/8', '10.0.0.0/8'), (4, '10.1.2.3/20', '10.1.0.0/20'), (5, '10:23::f1/64', '10:23::/64'), (6, '::1', '::1'), (7, '::ffff:1.2.3.4/100', '::ffff:0:0/96'), (8, '0.0.0.0/0', '0/0'), (9, '2001:db8:0:1::5/50', '::/0'), (10, NULL, NULL);
+SELECT n, host(i), text(i), family(i), masklen(i) FROM a ORDER BY n;
+SELECT n, host(c), text(c), family(c), masklen(c) FROM a ORDER BY n;
+SELECT n, broadcast(i), network(i), netmask(i), hostmask(i) FROM a ORDER BY n;
+SELECT n, broadcast(c), network(c), netmask(c), hostmask(c) FROM a ORDER BY n;
+SELECT n, abbrev(i), abbrev(c) FROM a ORDER BY n;
+SELECT n, set_masklen(i, 24), set_masklen(c, 24), set_masklen(i, -1), set_masklen(c, 0) FROM a ORDER BY n;
+SELECT set_masklen(i, 33) FROM a WHERE n = 1;
+SELECT set_masklen(c, -2) FROM a WHERE n = 1;
+SELECT set_masklen(i, 129) FROM a WHERE n = 6;
+SELECT n, inet_same_family(i, '1.2.3.4'), inet_same_family(c, i) FROM a ORDER BY n;
+SELECT n, inet_merge(i, c), inet_merge('192.168.2.1', i) FROM a WHERE family(i) = 4 ORDER BY n;
+SELECT inet_merge(i, '1.2.3.4') FROM a WHERE n = 6;
+SELECT inet_merge('192.168.1.5/24', '192.168.2.5/24'), inet_merge('10.0.0.1', '192.0.0.1'), inet_merge('::1', '::2');
+SELECT host('10.1.2.3/8'), abbrev('10.1.0.0/16'), network('10.1.2.3/8'), family('::1'), masklen('1.2.3.4');
+SELECT pg_typeof(host(i)), pg_typeof(network(i)), pg_typeof(broadcast(c)), pg_typeof(masklen(i)), pg_typeof(abbrev(c)), pg_typeof(set_masklen(c, 3)), pg_typeof(set_masklen(i, 3)), pg_typeof(inet_merge(i, i)), pg_typeof(inet_same_family(i, i)) FROM a WHERE n = 1;
+SELECT abbrev('10.0.0.0/7'::cidr), abbrev('10.128.0.0/9'::cidr), abbrev('::1.2.3.4/128'::cidr), abbrev('2001:db8:0:0:1::/80'::cidr), abbrev('1:0:0:2::/64'::cidr), abbrev('8000::/1'::cidr), abbrev('::/20'::cidr), abbrev('::ffff:1.2.0.0/112'::cidr);
+
+-- case: inet values of one type
+CREATE TABLE a (n int, i inet, c cidr);
+INSERT INTO a VALUES (1, '10.1.2.3/8', '10.0.0.0/8'), (2, NULL, '9.0.0.1'), (3, '9.0.0.1', '9.0.0.1');
+SELECT coalesce(i, '1.2.3.4'), coalesce(i, c), coalesce(c, i), coalesce(c, '10/8') FROM a ORDER BY n;
+SELECT greatest(i, c), least(i, c), greatest(i, '9.10.0.0', '9.9.0.0'), least(c, '9.10.0.0') FROM a ORDER BY n;
+SELECT pg_typeof(greatest(c, c)), pg_typeof(least(c, i)), pg_typeof(coalesce(c, i)), pg_typeof(coalesce(c, '10/8')) FROM a WHERE n = 1;
+SELECT greatest(c, '9.10.0.0/16', NULL), least(NULL, i), greatest(NULL::inet, NULL) FROM a ORDER BY n;
+SELECT nullif(i, '10.1.2.3/8'), nullif(i, c), nullif(c, '9.0.0.1') FROM a ORDER BY n;
+SELECT CASE WHEN n = 1 THEN i ELSE c END, CASE WHEN n = 1 THEN i ELSE '0:0::1' END, CASE WHEN n = 1 THEN c END FROM a ORDER BY n;
+SELECT CASE i WHEN '10.1.2.3/08' THEN 'a' WHEN '9.0.0.1' THEN 'b' ELSE 'c' END, CASE c WHEN i THEN 1 WHEN '10.0.0.0/8' THEN 2 END FROM a ORDER BY n;
+SELECT ARRAY[i, '0::1', c], ARRAY[c, '1/8'] FROM a ORDER BY n;
+SELECT '{2001:DB8::1, 10/8, NULL}'::inet[], '{10,"192.168.1"}'::cidr[];
+SELECT '{1.2.3.4,x}'::inet[];
+SELECT '{10.0.0.1/8}'::cidr[];
+SELECT n FROM a WHERE i = ANY ('{9.0.0.1/32,10/8}') ORDER BY n;
+SELECT n FROM a WHERE i = ANY (ARRAY['9.0.0.1'::inet, '10/8']) ORDER BY n;
+SELECT n FROM a WHERE i < ANY (ARRAY['10.0.0.0'::inet]) ORDER BY n;
+SELECT n FROM a WHERE i >= ALL (ARRAY['9.0.0.1'::inet, '1.1.1.1']) ORDER BY n;
+SELECT n FROM a WHERE c = ANY (ARRAY['9.0.0.1'::inet]) ORDER BY n;
+SELECT n FROM a WHERE i = ANY (ARRAY['10/8'::cidr, '9.0.0.1']) ORDER BY n;
+SELECT i FROM unnest('{10.0.0.9,9.0.0.1,10.0.0.10}'::inet[]) AS u(i) ORDER BY i;
+SELECT ARRAY['10.0.0.9'::inet] < ARRAY['10.0.0.10'::inet], ARRAY['10/8'::cidr, '9/8'] > ARRAY['10/8'::cidr, '10/8'];
+SELECT l FROM (VALUES ('{10.0.0.9}'::inet[]), ('{10.0.0.10}'), ('{9.0.0.9,1.1.1.1}')) AS v(l) ORDER BY l;
+SELECT array_agg(i), array_length(array_agg(c), 1) FROM a;
+SELECT (array_agg(i ORDER BY i))[1], pg_typeof(array_agg(c)) FROM a;
+
+-- case: inet in views and checks
+CREATE TABLE a (n int, i inet CHECK (i > '1.0.0.0'), c cidr DEFAULT '10.0.0.0/8' CHECK (c <<= '10/8' OR c = '9.0.0.1'));
+INSERT INTO a (n, i) VALUES (1, '10.0.0.9'), (2, '9.0.0.10'), (3, '10.0.0.10'), (4, NULL);
+INSERT INTO a (n, i) VALUES (5, '0.9.9.9');
+INSERT INTO a VALUES (5, '1.2.3.4', '11/8');
+INSERT INTO a VALUES (5, '1.2.3.4', '9.0.0.1');
+CREATE VIEW v AS SELECT n, i, i > '9.0.0.10' AS gt, i <<= c AS inside, i && '10/8' AS o, c = '9.0.0.1' AS e, greatest(i, c) AS g, i + 1 AS next, ~i AS inv, i::cidr AS net, i::text AS t, i || '!' AS x FROM a;
+SELECT * FROM v ORDER BY i, n;
+CREATE VIEW w AS SELECT i, c, rank() OVER (ORDER BY i) AS r FROM a WHERE i BETWEEN '9.0.0.0' AND '10.0.0.255' OR (i, n) < ('2.0.0.0', 1) ORDER BY i DESC;
+SELECT * FROM w;
+CREATE VIEW x AS SELECT min(i) AS lo, max(i) AS hi, max(c) AS mc, count(DISTINCT c) AS k FROM a;
+SELECT * FROM x;
+CREATE VIEW y AS SELECT i FROM a UNION SELECT c FROM a ORDER BY 1;
+SELECT * FROM y;
+CREATE VIEW z AS SELECT coalesce(i, c) AS co, CASE i WHEN '9.0.0.10' THEN c ELSE i END AS ca, nullif(i, c) AS nu, i IN ('9.0.0.10', c) AS inl, i IN (SELECT c FROM a) AS ins, abbrev(c) AS ab, set_masklen(c, 4) AS sm, host(i) AS h FROM a;
+SELECT * FROM z ORDER BY co, ca;
+SELECT n FROM a WHERE i > '10.0.0.9' ORDER BY n;
+
+-- case: inet view definitions
+CREATE TABLE a (n int8, i inet, c cidr, t text);
+CREATE VIEW v1 AS SELECT i < '10.0.0.5' AS a, i << '10/8' AS b, i = c AS d, i <<= c AS e, c && i AS f, ~i AS g, i + n AS h, n + i AS j, i - i AS k, i >> c AS l, i >>= '1.2.3.4' AS m, i & '255.0.0.0' AS o, i | c AS p FROM a;
+SELECT pg_get_viewdef('v1'::regclass);
+CREATE VIEW v2 AS SELECT i::text AS l, i::cidr AS o, t::inet AS m, broadcast(c) AS n, masklen('10/8') AS z, i IN ('10/8', '1.1.1.1') AS z1, c IN ('10/8', i, '1.1.1.1') AS z2, i BETWEEN c AND '1.1.1.1' AS z3, i || 'x' AS p, greatest(i, c, '::1') AS q, host(i) AS s, network(i) AS t, abbrev(c) AS u, abbrev(i) AS v, set_masklen(c, 3) AS w, set_masklen(i, 3) AS x, c = '10/8' AS y FROM a ORDER BY i;
+SELECT pg_get_viewdef('v2'::regclass);
+CREATE VIEW v3 AS SELECT coalesce(i, c) AS a, i IS DISTINCT FROM '1.1.1.1' AS b, CASE WHEN i > c THEN i ELSE c END AS c FROM a WHERE i IS NOT NULL AND i > c;
+CREATE VIEW v4 AS SELECT c, min(i) AS a, max(c) AS b, count(*) AS n FROM a GROUP BY c HAVING max(i) > '::1' ORDER BY c DESC;
+SELECT pg_get_viewdef('v4'::regclass);
+SELECT pg_get_viewdef('v3'::regclass);
+
+-- case: inet indexes
+CREATE TABLE a (n int, i inet, c cidr UNIQUE);
+CREATE INDEX ai ON a (i);
+CREATE INDEX ap ON a (n) WHERE i > '9.0.0.10';
+CREATE INDEX ah ON a (host(i), (i << '10/8'));
+CREATE UNIQUE INDEX au ON a (network(i), n);
+INSERT INTO a VALUES (1, '10.0.0.9', '10/8'), (2, '9.0.0.10', '9.0.0.1'), (3, '10.0.0.10', '10/9'), (4, '9.0.0.9', NULL);
+INSERT INTO a VALUES (5, '1.2.3.4', '10.0.0.0/8');
+SELECT n FROM a WHERE i > '9.0.0.10' ORDER BY n;
+SELECT n FROM a WHERE i = '10.0.0.9/32';
+SELECT n FROM a WHERE c = '9.0.0.1';
+SELECT n FROM a WHERE c = '10/8'::inet;
+SELECT n FROM a WHERE host(i) = '10.0.0.9' AND i << '10/8';
+SELECT n FROM a WHERE network(i) = '9.0.0.9' AND n = 4;
+SELECT i FROM a ORDER BY i;
+SELECT min(i), max(i), min(c), max(c) FROM a;
+INSERT INTO a VALUES (6, '1.2.3.4', '9.0.0.1') ON CONFLICT (c) DO UPDATE SET i = excluded.i, c = excluded.i + 1;
+SELECT * FROM a WHERE n = 2;
+SELECT indexdef FROM pg_indexes WHERE tablename = 'a' ORDER BY indexname;
+
+-- case: inet catalog
+CREATE TABLE a (i inet, c cidr, m macaddr, e macaddr8, l inet[]);
+SELECT attname, atttypid, format_type(atttypid, atttypmod), attlen FROM pg_attribute WHERE attrelid = 'a'::regclass AND attnum > 0 ORDER BY attnum;
+SELECT oid, typname, typlen, typcategory, typarray FROM pg_type WHERE typname IN ('inet', 'cidr', 'macaddr', 'macaddr8') ORDER BY oid;
+SELECT column_name, data_type, udt_name FROM information_schema.columns WHERE table_name = 'a' ORDER BY ordinal_position;
+
+-- case: macaddr
+SELECT '08:00:2b:01:02:03'::macaddr, '08-00-2B-01-02-03'::macaddr, '08002b:010203'::macaddr, '08002b-010203'::macaddr, '0800.2b01.0203'::macaddr, '0800-2b01-0203'::macaddr, '08002B010203'::macaddr, ' 8:0:2b:1:2:3 '::macaddr;
+SELECT '08:00:2b:01:02:300'::macaddr;
+SELECT '08:00:2b:01:02'::macaddr;
+SELECT 'not even close'::macaddr;
+CREATE TABLE a (n int, m macaddr);
+INSERT INTO a VALUES (1, '08:00:2b:01:02:03'), (2, '08:00:2B:01:02:02'), (3, '00:00:00:00:00:01'), (4, 'ffffffffffff'), (5, NULL);
+INSERT INTO a VALUES (6, 'x');
+SELECT * FROM a ORDER BY m, n;
+SELECT n FROM a WHERE m = '08-00-2b-01-02-03';
+SELECT n FROM a WHERE m > '08002b010202' ORDER BY n;
+SELECT n FROM a WHERE m BETWEEN '000000000000' AND '08002b010202' ORDER BY n;
+SELECT n FROM a WHERE m IN ('FFFF.FFFF.FFFF', '08002b010203') ORDER BY n;
+SELECT n FROM a WHERE m < 'x';
+SELECT ~m, m & 'ffffff000000', m | '0000000000ff', trunc(m) FROM a ORDER BY n;
+SELECT m::text, m || '', m::macaddr8, macaddr8_set7bit(m), greatest(m, '08002b010202'), coalesce(m, '08002b010202') FROM a ORDER BY n;
+SELECT max(m) FROM a;
+SELECT n FROM a WHERE m = n;
+SELECT n FROM a WHERE m = m::macaddr8;
+SELECT m, count(*) FROM a GROUP BY m ORDER BY m DESC;
+SELECT pg_typeof(m), pg_typeof(~m), pg_typeof(trunc(m)), pg_typeof(m::macaddr8) FROM a WHERE n = 1;
+
+-- case: macaddr8
+SELECT '08:00:2b:01:02:03'::macaddr8, '08:00:2b:01:02:03:04:05'::macaddr8, '08-00-2B-01-02-03-04-05'::macaddr8, '08002b:0102030405'::macaddr8, '0800.2b01.0203.0405'::macaddr8, '08002b0102030405'::macaddr8, ' 0800:2b01:0203:0405 '::macaddr8;
+SELECT '08:00-2b:01:02:03:04:05'::macaddr8;
+SELECT '08:00:2b:01:02:03:04'::macaddr8;
+SELECT '123    08:00:2b:01:02:03'::macaddr8;
+SELECT 'zz'::macaddr8;
+CREATE TABLE a (n int, e macaddr8, m macaddr);
+INSERT INTO a VALUES (1, '08:00:2b:01:02:03:04:05', '08002b010203'), (2, '08002b010203', NULL), (3, '08002b010203'::macaddr, '08:00:2b:ff:fe:01:02:03'::macaddr8);
+INSERT INTO a VALUES (4, NULL, '08:00:2b:01:02:03:04:05'::macaddr8);
+SELECT * FROM a ORDER BY e, n;
+SELECT n FROM a WHERE e = '08002bfffe010203' ORDER BY n;
+SELECT n FROM a WHERE e < '08:00:2b:ff:00:00:00:00' ORDER BY n;
+SELECT ~e, e & 'ffffff0000000000', e | '00000000000000ff', trunc(e), macaddr8_set7bit(e) FROM a ORDER BY n;
+SELECT e::macaddr FROM a WHERE n = 2;
+SELECT e::macaddr FROM a WHERE n = 1;
+SELECT e::text, macaddr(e) FROM a WHERE n = 3;
+CREATE VIEW v AS SELECT ~e AS a, e & '08002b010203' AS b, trunc(e) AS c, e > '08002b010203' AS d, m::macaddr8 AS e, ~m AS f, e::macaddr AS g FROM a WHERE n > 1;
+SELECT * FROM v ORDER BY 1;
+SELECT pg_get_viewdef('v'::regclass);
+
+-- case: addresses in materialized views and through views
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE h (id int PRIMARY KEY, a inet, m mood, n cidr);
+INSERT INTO h VALUES (1, '10.0.0.10', 'happy', '10/8'), (2, '10.0.0.9', 'ok', '192.168.0.0/16'), (3, '9.0.0.1', 'sad', NULL);
+CREATE MATERIALIZED VIEW mv AS SELECT a, m, n, a + 1 AS nx, network(a) AS w FROM h WHERE a > '9.0.0.5';
+SELECT * FROM mv ORDER BY a;
+SELECT * FROM mv ORDER BY m;
+SELECT max(a), min(m) FROM mv;
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'mv'::regclass AND attnum > 0 AND attname <> 'm' ORDER BY attnum;
+CREATE VIEW v AS SELECT id, a, m, a + 1 AS nx FROM h WHERE a << '10/8' AND m >= 'ok' WITH CHECK OPTION;
+INSERT INTO v (id, a, m) VALUES (4, '10.0.0.11', 'ok') RETURNING *;
+INSERT INTO v (id, a, m) VALUES (5, '11.0.0.11', 'ok');
+INSERT INTO v (id, a, m) VALUES (5, '10.0.0.11', 'sad');
+UPDATE v SET a = a + 1, m = 'happy' WHERE a > '10.0.0.9' RETURNING id, a, m, nx, old.a;
+UPDATE v SET a = 'nope';
+DELETE FROM v WHERE a < '10.0.0.11' RETURNING *;
+SELECT * FROM v ORDER BY a DESC;
+REFRESH MATERIALIZED VIEW mv;
+SELECT * FROM mv ORDER BY a DESC;
+MERGE INTO v USING (VALUES (1, '10.9.9.9'::inet), (7, '10.2.2.2')) AS s(i, x) ON v.id = s.i WHEN MATCHED THEN UPDATE SET a = s.x WHEN NOT MATCHED THEN INSERT (id, a, m) VALUES (s.i, s.x, 'ok');
+SELECT * FROM h ORDER BY a;

@@ -1891,7 +1891,7 @@ const Checker = struct {
 
         const n_conflict_end = aux.here(v);
         switch (action) {
-            .rollback, .abort, .fail => build.uniqueConstraint(p, action.toOE(), idx, key_reg),
+            .rollback, .abort, .fail => build.uniqueConstraint(p, action.toOE(), idx, key_reg, .insert),
             .update => {
                 try upsert_mod.doUpdate(p, on.upsert.?, t, idx, this_cur);
                 _ = aux.emit(v, .Goto, .{ 0, c.ignore });
@@ -1932,7 +1932,7 @@ const Checker = struct {
                     aux.getOp(v, copy).p5 = x.p5;
                 }
             }
-            build.uniqueConstraint(p, OE.Abort, idx, key_reg);
+            build.uniqueConstraint(p, OE.Abort, idx, key_reg, .insert);
             aux.landHere(v, addr_bypass);
         }
         aux.place(v, unique_ok);

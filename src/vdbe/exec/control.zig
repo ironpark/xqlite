@@ -304,9 +304,23 @@ pub fn opFkCounter(e: *Exec, op: *OpFor(.FkCounter)) Error!Flow {
         &e.v.n_fk_constraint;
     // xqlite: P4 is the dialect's error of the violation counted, with
     // the values of its key now (Vdbe.xq_fk_owned).
-    if (op.p4type == .z) try fkCounted(e, op.raw(), counter.*);
+    if (op.p4type == .z) {
+        try fkCounted(e, op.raw(), counter.*);
+        // A deferred one's is also kept for the COMMIT.
+        if (op.p1 != 0 and op.p2 > 0 and dialect.keepsFkError(e.v.xq_lang.dialect, e.db, counter.*)) try fkDeferred(e, op.raw(), counter.*);
+    }
     counter.* += op.p2;
     return .next;
+}
+
+/// The error of P4 of OP_FkCounter `op`, with its values, for
+/// dialect.fkCommitError().
+fn fkDeferred(e: *Exec, op: *const Op, count: i64) error{OutOfMemory}!void {
+    const gpa = e.db.gpa;
+    const msg, const state = try constraint.render(gpa, e.v.xq_lang.dialect, constraint.decode(std.mem.span(op.p4As(.z))), e);
+    defer gpa.free(msg);
+    const z = try constraint.encodeError(gpa, state, msg);
+    if (!dialect.fkDeferredError(e.v.xq_lang.dialect, e.db, count, z)) gpa.free(z);
 }
 
 /// Make P4 of OP_FkCounter `op` the error of the foreign key, written

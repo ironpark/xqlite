@@ -75,6 +75,8 @@ const operand = @import("operand.zig");
 const integer = @import("integer.zig");
 const formatting = @import("formatting.zig");
 const enums = @import("enums.zig");
+const netops = @import("netops.zig");
+const enumcat = @import("enumcat.zig");
 
 const TK = int.TK;
 const Expr = int.Expr;
@@ -100,18 +102,19 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
     return switch (e.op) {
         TK.CONCAT => concat(c, e),
         TK.MINUS => minus(c, e),
-        TK.PLUS, TK.STAR, TK.SLASH, TK.REM, TK.UMINUS, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => arith(c, e),
+        TK.PLUS, TK.STAR, TK.SLASH, TK.REM, TK.UMINUS, TK.BITNOT, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => arith(c, e),
         TK.EQ, TK.NE, TK.LT, TK.LE, TK.GT, TK.GE, TK.IS, TK.ISNOT => compare(c, e),
         TK.FUNCTION, TK.AGG_FUNCTION => call(c, e),
-        TK.IN => try boolList(c, e) or try enums.listOf(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
+        TK.IN => try boolList(c, e) or try enums.listOf(c, e) or try netops.list(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
         TK.BETWEEN => {
             const b = try boolBetween(c, e);
-            return try enums.listOf(c, e) or try dtcompare.list(c, e) or try repr.list(c, e) or b;
+            return try enums.listOf(c, e) or try netops.list(c, e) or try dtcompare.list(c, e) or try repr.list(c, e) or b;
         },
         TK.CAST => try textCast(c, e) or try repr.cast(c, e),
         TK.CASE => {
+            try enumCase(c, e);
             const b = try boolCase(c, e);
-            return try numeric.numericCase(c, e) or b;
+            return try netops.case(c, e, caseResult) or try numeric.numericCase(c, e) or b;
         },
         TK.COLUMN => numeric.numericColumn(c, e),
         TK.INTEGER, TK.FLOAT => numeric.exactLiteral(c, e),
@@ -123,12 +126,28 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
 /// descriptors' (repr.orderCollation()).
 pub fn orderCollation(c: *Ctx, id: typing.TypeId, e: *const Expr) ?[:0]const u8 {
     const t = typing.typeOf(c.p.db, id);
-    if (t.logical == .array) return arrayCollation(t);
-    if (enums.ofType(c.p.db, id)) |en| return en.collation(c.p.arena) catch {
+    if (enums.ofType(c.p.db, id) orelse enums.ofArray(c.p.db, id)) |en| return en.collation(c.p.arena) catch {
         c.p.db.oomFault();
         return null;
     };
+    if (netops.orderCollation(t)) |coll| return coll;
+    if (t.logical == .array) return arrayCollation(t);
     return repr.orderCollation(c, id, e);
+}
+
+/// The literals of a CASE of an enum: its results', and those its base
+/// is compared with.
+fn enumCase(c: *Ctx, e: *Expr) Error!void {
+    if (!e.useXList()) return;
+    const items = (e.x.list orelse return).slice();
+    const n = items.len;
+    var of: [2]std.ArrayList(*Expr) = @splat(.empty);
+    if (e.left) |b| try of[0].append(c.p.arena, b);
+    for (items, 0..) |i, k| {
+        const result = caseResult(n, k);
+        if (result or e.left != null) try of[@intFromBool(result)].append(c.p.arena, i.expr.?);
+    }
+    for (of) |l| try enums.commonItems(c, l.items);
 }
 
 fn concat(c: *Ctx, e: *Expr) Error!bool {
@@ -137,6 +156,8 @@ fn concat(c: *Ctx, e: *Expr) Error!bool {
     if (isArray(c, l) or isArray(c, r)) return arrayConcat(c, e, l, r);
     if (try uuid.uuidConcat(c, e)) return true;
     if (try numeric.numericText(c, l) or try numeric.numericText(c, r)) return true;
+    const ln = try netops.asText(c, l);
+    if (try netops.asText(c, r) or ln) return true;
     const lb = try boolText(c, l, "xq_pg_bool_text");
     if (try boolText(c, r, "xq_pg_bool_text") or lb) return true;
     const lf = try floatText(c, l);
@@ -170,7 +191,9 @@ fn minus(c: *Ctx, e: *Expr) Error!bool {
 fn argOf(c: *const Ctx, x: *const Expr) ?operators.Arg {
     switch (x.op) {
         TK.STRING => return .literal,
-        TK.NULL, TK.VARIABLE => return .loose,
+        TK.NULL => return .loose,
+        // (One the client declared is of that type.)
+        TK.VARIABLE => if (!typing.isDeclared(c.p, x)) return .loose,
         else => {},
     }
     const t = operators.T.of(typing.typeOf(c.p.db, x.xq_type), typing.spelling(c.p.db, x.xq_type)) orelse return null;
@@ -188,6 +211,7 @@ fn arith(c: *Ctx, e: *Expr) Error!bool {
         TK.SLASH => .div,
         TK.REM => .mod,
         TK.UMINUS => .neg,
+        TK.BITNOT => .bit_not,
         TK.BITAND => .bit_and,
         TK.BITOR => .bit_or,
         TK.LSHIFT => .shl,
@@ -211,7 +235,7 @@ fn arith(c: *Ctx, e: *Expr) Error!bool {
         },
         else => {},
     };
-    const n: usize = if (op == .neg) 1 else 2;
+    const n: usize = if (op == .neg or op == .bit_not) 1 else 2;
     if (n == 2) operands[1] = e.right orelse return false;
     const row = try operatorRow(c, e, op, operands[0..n]) orelse return false;
     if (try numeric.numericOperands(c, row, operands[0..n]) and row.func == null) return true;
@@ -237,7 +261,18 @@ fn arith(c: *Ctx, e: *Expr) Error!bool {
         for (consts, in_args[1..][0..consts.len]) |v, *arg| arg.* = try int32(c, @intCast(v));
         x.* = try c.call(ivinput.in_def.name, in_args[0 .. 1 + consts.len]);
     };
+    try netops.literals(c, row, operands[0..n]);
     try c.toCall(e, f, operands[0..n]);
+    return true;
+}
+
+/// Call `e`, the parser's of an operator with no opcode, made the call of
+/// the row of `op` for `xs` (netops.zig's `<<=`, `&&`); whether it was.
+fn operatorCall(c: *Ctx, e: *Expr, op: operators.Op, xs: []const *Expr) Error!bool {
+    const row = try operatorRow(c, e, op, xs) orelse return false;
+    try netops.literals(c, row, xs);
+    e.xq_type = typing.unknown;
+    try c.toCall(e, row.func.?, xs);
     return true;
 }
 
@@ -269,7 +304,7 @@ fn operatorRow(c: *Ctx, e: *Expr, op: operators.Op, operands: []const *Expr) Err
             if (loose) return null;
             var buf: [160]u8 = undefined;
             const msg = operators.message(r, op, given, &buf);
-            return c.failFields(e, if (r == .not_unique) .of("42725") else .of("42883"), .{ .message = msg, .hint = operators.hint(r) });
+            return c.failFields(e, if (r == .not_unique) .of("42725") else .of("42883"), .{ .message = msg, .hint = if (operands.len == 1 and r == .not_exist) operators.unary_hint else operators.hint(r) });
         },
     };
     for (operands, given, row.args) |x, a, t| if (a == .loose and x.op == TK.VARIABLE and logical(c, x) != t.logical()) {
@@ -330,8 +365,26 @@ fn intCast(l: Logical) ?[:0]const u8 {
 fn compare(c: *Ctx, e: *Expr) Error!bool {
     const l = e.left orelse return false;
     const r = e.right orelse return false;
-    if (isArray(c, l) or isArray(c, r)) return arrayCompare(c, e, l, r);
+    // Rows: each pair of their values as a comparison of its own.
+    if (l.op == TK.VECTOR and r.op == TK.VECTOR) {
+        const xs = operand.args(l);
+        const ys = operand.args(r);
+        if (xs.len != ys.len) return false;
+        var changed = false;
+        for (xs, ys) |*x, *y| {
+            var one: Expr = .{ .op = e.op, .left = x.expr, .right = y.expr, .w = e.w };
+            if (!try compare(c, &one)) continue;
+            // (Not one an operator's function was put for.)
+            if (one.op != e.op) continue;
+            x.expr = one.left;
+            y.expr = one.right;
+            changed = true;
+        }
+        return changed;
+    }
     if (try enums.compare(c, e, l, r)) return true;
+    if (isArray(c, l) or isArray(c, r)) return arrayCompare(c, e, l, r);
+    if (try netops.compare(c, e, opText(e.op))) |changed| return changed;
     // A boolean against a string literal: the literal read as a boolean
     // (relispartition = 'f'), not compared as text. As PostgreSQL's
     // unknown, it is read when the statement is compiled: 'xyz' fails it
@@ -454,6 +507,7 @@ fn boolBetween(c: *Ctx, e: *Expr) Error!bool {
 /// booleans, `'a' UNION SELECT 'b' UNION SELECT true` text before it
 /// meets the boolean.
 pub fn unify(c: *Ctx, xs: []const *Expr, values: bool) Error!bool {
+    if (try netops.unify(c, xs)) return true;
     if (values) return boolCommon(c, xs);
     if (xs.len < 2) return false;
     // The leftmost pair a boolean, or a literal of no type of its own
@@ -543,9 +597,10 @@ fn callOf(c: *Ctx, e: *Expr) Error!bool {
         if (items.len > 0 and logical(c, items[0].expr.?) == .jsonb) try c.rename(e, v[1]);
         return false;
     };
+    if (try netops.call(c, e, n, items, operatorCall)) |changed| return changed or try arrayCall(c, e, n, items);
     if (try interval.intervalCall(c, e, n, items)) |changed| return changed;
-    if (try arrayCall(c, e, n, items)) return true;
     if (try enums.call(c, e, n, items)) return true;
+    if (try arrayCall(c, e, n, items)) return true;
     var changed = try jsonb.textArgs(c, n, items);
     if (uuid.uuid_text_args.has(n)) for (items) |*item| {
         if (try uuid.uuidText(c, item)) changed = true;
@@ -604,7 +659,7 @@ fn boolText(c: *Ctx, x: *Expr, f: []const u8) Error!bool {
 fn textCast(c: *Ctx, e: *Expr) Error!bool {
     const x = e.left orelse return false;
     if (!e.useUToken() or !std.ascii.eqlIgnoreCase(e.token(), "TEXT")) return false;
-    return try boolText(c, x, "xq_pg_bool_text") or try floatText(c, x);
+    return try boolText(c, x, "xq_pg_bool_text") or try floatText(c, x) or try netops.asText(c, x);
 }
 
 /// A double precision or real `x` made text (`||`, concat(), ::text):
@@ -632,7 +687,11 @@ fn typeofCall(c: *Ctx, e: *Expr, x: *Expr) Error!bool {
     const spelled = typing.spelling(c.p.db, x.xq_type) orelse return false;
     if (spelled.len == 0) return false;
     var buf: [96]u8 = undefined;
-    const name = if (typing.typeOf(c.p.db, x.xq_type).logical == .unknown)
+    const name = if (enums.ofType(c.p.db, x.xq_type)) |t|
+        try enumcat.shown(c.p.db, c.p.arena, t.name, false)
+    else if (enums.ofArray(c.p.db, x.xq_type)) |t|
+        try enumcat.shown(c.p.db, c.p.arena, t.name, true)
+    else if (typing.typeOf(c.p.db, x.xq_type).logical == .unknown)
         spelled
     else
         @import("funcs.zig").typeName(&buf, @import("pgcatalog.zig").columnType(.postgres, spelled)[0], -1) orelse spelled;
@@ -746,7 +805,7 @@ fn isArray(c: *const Ctx, e: *const Expr) bool {
 /// element, numbers by value.
 fn arrayCollation(t: ctypes.Type) [:0]const u8 {
     const el = array.Elem.of(t.element);
-    return if (el.isNumber()) array.collation_number else array.collation_text;
+    return if (el.isNumber()) array.collation_number else if (el == .inet or el == .cidr) array.collation_inet else array.collation_text;
 }
 
 /// An integer literal of `code`.
@@ -829,7 +888,8 @@ fn arrayConcat(c: *Ctx, e: *Expr, l: *Expr, r: *Expr) Error!bool {
 /// A comparison of arrays: a string literal read as the other's type,
 /// the arrays in PostgreSQL's order (collation xq_pg_array[_num]).
 fn arrayCompare(c: *Ctx, e: *Expr, l: *Expr, r: *Expr) Error!bool {
-    if (l.op == TK.COLLATE and (std.ascii.eqlIgnoreCase(l.token(), array.collation_text) or std.ascii.eqlIgnoreCase(l.token(), array.collation_number))) return false;
+    if (enums.isCollated(l)) return false;
+    if (l.op == TK.COLLATE and array.isCollation(l.token())) return false;
     const t = if (isArray(c, l)) typeOfExpr(c, l) else typeOfExpr(c, r);
     var left = l;
     if (l.op == TK.STRING) left = try c.call(array.inputName(t.element), &.{l});
@@ -897,7 +957,7 @@ fn arrayCall(c: *Ctx, e: *Expr, n: []const u8, items: []int.ExprListItem) Error!
         }
         // A parameter of no type is of the other's.
         if (a.op == TK.VARIABLE and a.xq_type == typing.unknown and tx.logical != .array and x.xq_type != typing.unknown) {
-            // (Of a type of no Logical, name: a text[].)
+            // (Of a type of no Logical, name: a text[]; an enum's: enums.zig.)
             try typing.retypeParam(c.p, a, if (tx.logical == .unknown) try c.named("text[]") else try c.make(tx.arrayOf()));
         } else if (x.op == TK.VARIABLE and x.xq_type == typing.unknown and ta.logical == .array and ta.element != .unknown) {
             try typing.retypeParam(c.p, x, try c.make(ta.elementType()));

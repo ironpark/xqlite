@@ -110,7 +110,9 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     // MERGE and data-modifying WITH: steps run first, and a query of
     // what they kept (dml.zig).
     var plan: dml.Plan = .{};
+    const matview = @import("matview.zig");
     const stmt: tree.Stmt = if (ps.merge) |m| {
+        try matview.guardMerge(ps, m.target);
         const q = try dml.merge(ps, m, &plan);
         if (parsed == .explain) {
             // EXPLAIN MERGE: the plans of the steps, then the query's.
@@ -139,6 +141,8 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     try ps.regOutputs(stmt);
     try jtype.statement(ps, stmt);
     try ddltype.statement(ps, stmt);
+    try matview.reads(ps, stmt);
+    if (stmt == .alter_table and try matview.sweep(ps)) return;
     switch (stmt) {
         .create_table, .create_index, .create_view, .create_sequence, .alter_table, .drop => {
             var d: ddl.Ddl = .init(p, sql);
@@ -164,6 +168,7 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     }
     var l: lower.Lowerer = .init(p, sql);
     try l.statement(stmt);
+    try matview.guard(ps, stmt);
     // AND CHAIN: P3 of OP_AutoCommit begins the next transaction.
     if (ps.chain) if (p.vdbe) |v| for (v.ops.items) |*op| {
         if (op.opcode == .AutoCommit) op.p3 = 1;
@@ -227,6 +232,19 @@ fn translateError(p: *int.Parse) int.Oom!void {
             .hint = r[2],
         });
     };
+    // A value for a generated column.
+    const generated = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ "cannot INSERT into generated column \"", "cannot insert a non-DEFAULT value into column \"", "\"" },
+        .{ "cannot UPDATE generated column \"", "column \"", "\" can only be updated to DEFAULT" },
+    };
+    for (generated) |r| if (std.mem.startsWith(u8, m, r[0])) {
+        const col = m[r[0].len .. m.len - 1];
+        p.err_state = .of("428C9");
+        return util.rewordError(p, .{
+            .message = try std.mem.concat(p.arena, u8, &.{ r[1], col, r[2] }),
+            .detail = try std.fmt.allocPrint(p.arena, "Column \"{s}\" is a generated column.", .{col}),
+        });
+    };
     // "table t already exists", "index i already exists"
     inline for (.{ "table ", "index ", "view " }) |kind| {
         if (std.mem.startsWith(u8, m, kind) and std.mem.endsWith(u8, m, " already exists")) {
@@ -243,6 +261,8 @@ fn translateError(p: *int.Parse) int.Oom!void {
 
 pub const hooks: dialect.Hooks = .{
     .foreign_keys = true,
+    .foreign_keys_in_order = true,
+    .commit_ends = true,
     .count_create_as = true,
     .notice_level = session.noticeLevel,
     .constraint = @import("constraints.zig").constraint,
@@ -265,8 +285,14 @@ pub const hooks: dialect.Hooks = .{
         .{ .name = "xq_pg_interval", .cmp = datetime.collateInterval },
         .{ .name = array.collation_text, .cmp = array.collateText },
         .{ .name = array.collation_number, .cmp = array.collateNumber },
+        .{ .name = array.collation_inet, .cmp = array.collateInet },
     },
-    .collation_families = &.{.{ .prefix = @import("enums.zig").collation_prefix, .cmp = @import("enums.zig").collate }},
+    .shared_collations = &.{.{ .name = inet.collation, .cmp = inet.collate }},
+    .user_types = @import("enumcat.zig").userTypes,
+    .collation_families = &.{
+        .{ .prefix = @import("enums.zig").collation_prefix, .cmp = @import("enums.zig").collate },
+        .{ .prefix = @import("enums.zig").array_prefix, .cmp = @import("enums.zig").collateArray },
+    },
     // The names of the type checks (parser.zig's typeCheck()).
     .check_errors = &.{
         .{ .prefix = "smallint out of range", .state = .of("22003") },
@@ -281,11 +307,11 @@ pub const hooks: dialect.Hooks = .{
 const functions = [_]int.FuncDef{
     dfunc.scalar("version", 0, .{}, versionFunc),
 } ++ sequence.functions ++ funcs.functions ++ session.functions ++ jfuncs.functions ++ catalog_funcs.functions ++ array.functions ++ uuid.functions ++ datetime.functions ++ ivinput.functions ++
-    formatting.functions ++ builtins.functions ++ inputinfo.functions ++ dtfuncs.functions ++ regexp.functions ++ inet.functions ++
+    formatting.functions ++ builtins.functions ++ inputinfo.functions ++ dtfuncs.functions ++ regexp.functions ++ inet.functions ++ macaddr.functions ++
     @import("mathfuncs.zig").functions ++ @import("cursor.zig").functions ++ @import("commands.zig").functions;
 
 const engine_functions = funcs.engine_functions ++ integer.engine_functions ++ jfuncs.engine_functions ++ catalog_funcs.engine_functions ++ datetime.engine_functions ++ array.engine_functions ++ uuid.engine_functions ++ ivinput.engine_functions ++
-    formatting.engine_functions ++ builtins.engine_functions ++ inputinfo.engine_functions ++ dtfuncs.engine_functions ++ regexp.engine_functions ++ inet.engine_functions ++ @import("enums.zig").engine_functions ++
+    formatting.engine_functions ++ builtins.engine_functions ++ inputinfo.engine_functions ++ dtfuncs.engine_functions ++ regexp.engine_functions ++ inet.engine_functions ++ macaddr.engine_functions ++ @import("enums.zig").engine_functions ++
     @import("ordered.zig").engine_functions;
 
 // to_char(), gcd(), pg_input_is_valid(), date_trunc() ...
@@ -295,6 +321,7 @@ const inputinfo = @import("inputinfo.zig");
 const dtfuncs = @import("dtfuncs.zig");
 const regexp = @import("regexp.zig");
 const inet = @import("inet.zig");
+const macaddr = @import("macaddr.zig");
 
 comptime {
     dfunc.checkTable(&functions);
@@ -330,10 +357,13 @@ test {
     _ = @import("builtins.zig");
     _ = @import("dtfuncs.zig");
     _ = @import("inet.zig");
+    _ = @import("macaddr.zig");
+    _ = @import("netops.zig");
     _ = @import("alter.zig");
     _ = @import("enums.zig");
     _ = @import("mathfuncs.zig");
     _ = @import("cursor.zig");
     _ = @import("commands.zig");
     _ = @import("rows.zig");
+    _ = @import("matview.zig");
 }

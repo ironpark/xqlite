@@ -1938,7 +1938,7 @@ fn substExpr(x: *SubstContext, e_arg: ?*Expr) Oom!?*Expr {
         } else {
             var if_null_row: Expr = undefined;
             if (x.is_outer_join and (copy.op != TK.COLUMN or copy.i_table != x.i_new_table)) {
-                if_null_row = .{ .op = TK.IF_NULL_ROW, .left = copy, .i_table = x.i_new_table, .i_column = -99, .flags = .{ .IfNullRow = true } };
+                if_null_row = .{ .op = TK.IF_NULL_ROW, .left = copy, .i_table = x.i_new_table, .i_column = -99, .flags = .{ .IfNullRow = true }, .xq_type = copy.xq_type };
                 copy = &if_null_row;
             }
             var new = (try expr_mod.exprDup(x.parse.arena, copy)).?;
@@ -1954,7 +1954,10 @@ fn substExpr(x: *SubstContext, e_arg: ?*Expr) Oom!?*Expr {
             const nat = expr_mod.collSeq(x.parse, new);
             const coll = expr_mod.collSeq(x.parse, x.c_list.at(i_column).expr);
             if (nat != coll or (new.op != TK.COLUMN and new.op != TK.COLLATE)) {
+                // xqlite: of the type of what it stands for.
+                const xq_type = new.xq_type;
                 new = try expr_mod.addCollateString(x.parse, new, if (coll) |c| c.name else "BINARY");
+                new.xq_type = xq_type;
             }
             new.flags.Collate = false;
             if (e.flags.intersects(.{ .OuterON = true, .InnerON = true })) setJoinExpr(new, e.w.join, e.flags.only(.{ .OuterON = true, .InnerON = true }));

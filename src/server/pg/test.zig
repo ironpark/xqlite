@@ -574,7 +574,7 @@ test "pg: extended queries" {
         \\2
         \\C DELETE 4
         \\1
-        \\E 22P02 invalid input syntax for type integer: "x"
+        \\E 22P02 invalid input syntax for type integer: "x" W:unnamed portal parameter $1 = '...'
         \\Z I
         \\
     , try c.sync());
@@ -660,7 +660,7 @@ test "pg: a long value that cannot be read is in the message" {
     try c.parse("", "SELECT $1", &.{16});
     const long: [300]u8 = @splat('z');
     try c.bind("", "", &.{.{ .text = &long }}, &.{});
-    try testing.expectEqualStrings("1\nE 22P02 invalid input syntax for type boolean: \"" ++ long ++ "\"\nZ I\n", try c.sync());
+    try testing.expectEqualStrings("1\nE 22P02 invalid input syntax for type boolean: \"" ++ long ++ "\" W:unnamed portal parameter $1 = '...'\nZ I\n", try c.sync());
 }
 
 test "pg: a session is confined to the database" {
@@ -725,6 +725,84 @@ test "pg: arrays on the wire" {
         \\Z I
         \\
     , try c.sync());
+    try c.terminate();
+}
+
+test "pg: network addresses on the wire" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "bob", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE t (i inet, c cidr, m macaddr)");
+    // Binary parameters and results; a cidr with host bits is none.
+    const i = "\x02\x08\x00\x04\x0a\x01\x02\x03";
+    const n = "\x02\x08\x01\x04\x0a\x00\x00\x00";
+    try c.parse("", "INSERT INTO t VALUES ($1, $2, $3) RETURNING *", &.{ 869, 650, 829 });
+    try c.bind("", "", &.{ .{ .binary = i }, .{ .binary = n }, .{ .binary = "\x08\x00\x2b\x01\x02\x03" } }, &.{1});
+    try c.execute("", 0);
+    try c.parse("", "SELECT i, c, m FROM t WHERE i <<= $1 AND i > $2", &.{});
+    try c.bind("", "", &.{ .{ .binary = n }, .{ .text = "9/8" } }, &.{0});
+    try c.execute("", 0);
+    try testing.expectEqualStrings(
+        \\1
+        \\2
+        \\D 0x020800040a010203 0x020801040a000000 0x08002b010203
+        \\C INSERT 0 1
+        \\1
+        \\2
+        \\D 10.1.2.3/8 10.0.0.0/8 08:00:2b:01:02:03
+        \\C SELECT 1
+        \\Z I
+        \\
+    , try c.sync());
+    try testing.expectEqualStrings(
+        \\C BEGIN
+        \\C DECLARE CURSOR
+        \\T i:869b c:650b
+        \\D 0x020800040a010203 0x020801040a000000
+        \\C FETCH 1
+        \\C COMMIT
+        \\Z I
+        \\
+    , try c.query("BEGIN; DECLARE b BINARY CURSOR FOR SELECT i, c FROM t; FETCH b; COMMIT"));
+    try c.terminate();
+}
+
+test "pg: the types a client declares choose the operators" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "dee", ""));
+    defer c.close();
+    _ = try c.query("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); CREATE TABLE t (n int)");
+    // Networks, not integers shifted; the same after a change of the
+    // schema, which compiles the statement again.
+    try c.parse("s", "SELECT $1 >> $2, $1", &.{ 869, 869 });
+    try c.describe('S', "s");
+    try c.bind("", "s", &.{ .{ .text = "10.0.0.0/8" }, .{ .text = "10.1.2.3" } }, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\nt 869 869\nT ?column?:16 ?column?:869\n2\nD t 10.0.0.0/8\nC SELECT 1\nZ I\n", try c.sync());
+    _ = try c.query("CREATE TABLE u (n int)");
+    try c.bind("", "s", &.{ .{ .text = "10.0.0.0/8" }, .{ .text = "11.1.2.3" } }, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("2\nD f 10.0.0.0/8\nC SELECT 1\nZ I\n", try c.sync());
+    // Dates and numbers of no column.
+    try c.parse("", "SELECT $1 - $2, $3 / $4", &.{ 1082, 1082, 23, 23 });
+    try c.bind("", "", &.{ .{ .text = "2024-03-01" }, .{ .text = "2024-02-01" }, .{ .text = "7" }, .{ .text = "2" } }, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nD 29 3\nC SELECT 1\nZ I\n", try c.sync());
+    // A string type says nothing: the statement tells (JDBC's setString()).
+    try c.parse("", "SELECT count(*) FROM t WHERE n = $1", &.{1043});
+    try c.bind("", "", &.{.{ .text = "1" }}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nD 0\nC SELECT 1\nZ I\n", try c.sync());
     try c.terminate();
 }
 
@@ -915,6 +993,62 @@ test "pg: a parameter that is cast is of the type of the cast" {
         \\Z I
         \\
     , try c.sync());
+    try c.terminate();
+}
+
+test "pg: enum types on the wire" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "ina", ""));
+    defer c.close();
+    _ = try c.query("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')");
+    _ = try c.query("CREATE TABLE p (n int, m mood, ms mood[])");
+    // The OIDs a client reads of pg_type are those of columns and
+    // parameters: the array's follows from it.
+    const oids = try c.query("SELECT oid, typarray FROM pg_type WHERE typname = 'mood'");
+    const row = oids[std.mem.indexOf(u8, oids, "\nD ").? + 3 ..];
+    var it = std.mem.tokenizeAny(u8, row, " \n");
+    const mood = try std.fmt.parseInt(u32, it.next().?, 10);
+    const moods = try std.fmt.parseInt(u32, it.next().?, 10);
+    try testing.expect(mood >= pg_types.first_user_oid and moods >= pg_types.first_user_oid and mood != moods);
+    var buf: [2048]u8 = undefined;
+
+    // Parameters typed by the statement, in text; the types described.
+    try c.parse("i", "INSERT INTO p VALUES ($1, $2, $3) RETURNING *", &.{});
+    try c.describe('S', "i");
+    try c.bind("", "i", &.{ .{ .text = "1" }, .{ .text = "ok" }, .{ .text = "{ok, sad}" } }, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "1\nt 23 {d} {d}\nT n:23 m:{d} ms:{d}\n2\nD 1 ok {{ok,sad}}\nC INSERT 0 1\nZ I\n", .{ mood, moods, mood, moods }), try c.sync());
+
+    // Declared by the client and in binary: a label is its text, an
+    // array's elements are of the enum's OID.
+    var array: [128]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&array);
+    for ([_]u32{ 1, 0, mood, 2, 1 }) |x| try w.writeInt(u32, x, .big);
+    for ([_][]const u8{ "happy", "ok" }) |l| {
+        try w.writeInt(u32, @intCast(l.len), .big);
+        try w.writeAll(l);
+    }
+    try c.parse("b", "SELECT m, ms FROM p WHERE m = $1 AND m = ANY ($2)", &.{ mood, moods });
+    try c.bind("", "b", &.{ .{ .binary = "ok" }, .{ .binary = w.buffered() } }, &.{1});
+    try c.execute("", 0);
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "1\n2\nD ok 0x0000000100000000{x:0>8}0000000200000001000000026f6b00000003736164\nC SELECT 1\nZ I\n", .{mood}), try c.sync());
+
+    // No label: at Bind, as PostgreSQL's enum_in() and enum_recv().
+    try c.bind("", "b", &.{ .{ .text = "bad" }, .{ .text = "{}" } }, &.{});
+    try testing.expectEqualStrings("E 22P02 invalid input value for enum mood: \"bad\" W:unnamed portal parameter $1 = '...'\nZ I\n", try c.sync());
+    try c.bind("", "b", &.{ .{ .text = "ok" }, .{ .text = "{ok,bad}" } }, &.{});
+    try testing.expectEqualStrings("E 22P02 invalid input value for enum mood: \"bad\" W:unnamed portal parameter $2 = '...'\nZ I\n", try c.sync());
+
+    // A label another statement adds is one at once.
+    _ = try c.query("ALTER TYPE mood ADD VALUE 'bad'");
+    try c.bind("", "b", &.{ .{ .text = "bad" }, .{ .text = "{}" } }, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("2\nC SELECT 0\nZ I\n", try c.sync());
     try c.terminate();
 }
 
@@ -1127,5 +1261,46 @@ test "pg: FETCH from a binary cursor sends its rows in binary" {
         \\
     , try c.query("LOCK t IN SHARE MODE NOWAIT; SELECT id FROM t WHERE id = 1"));
     try testing.expectEqualStrings("E 25P01 LOCK TABLE can only be used in transaction blocks\nZ I\n", try c.query("LOCK t"));
+    try c.terminate();
+}
+
+test "pg wire: a COMMIT that a deferred foreign key fails ends the transaction" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "erin", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE p (a int PRIMARY KEY); CREATE TABLE c (a int REFERENCES p DEFERRABLE INITIALLY DEFERRED)");
+    try testing.expectEqualStrings("C BEGIN\nZ T\n", try c.query("BEGIN"));
+    try testing.expectEqualStrings("C INSERT 0 1\nZ T\n", try c.query("INSERT INTO c VALUES (7)"));
+    const failed = "E 23503 insert or update on table \"c\" violates foreign key constraint \"c_a_fkey\" D:Key (a)=(7) is not present in table \"p\".\n";
+    try testing.expectEqualStrings(failed ++ "Z I\n", try c.query("COMMIT"));
+    try testing.expectEqualStrings("T count:20\nD 0\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM c"));
+    // The extended protocol.
+    _ = try c.query("BEGIN; INSERT INTO c VALUES (7)");
+    try c.parse("", "COMMIT", &.{});
+    try c.bind("", "", &.{}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\n" ++ failed ++ "Z I\n", try c.sync());
+    // In a transaction already failed COMMIT is a ROLLBACK.
+    _ = try c.query("BEGIN; INSERT INTO c VALUES (7); SELECT 1/0");
+    try testing.expectEqualStrings("C ROLLBACK\nZ I\n", try c.query("COMMIT"));
+    // The notices of the actions before the one that fails.
+    _ = try c.query("CREATE TABLE t (a int, b int); CREATE VIEW v AS SELECT a FROM t; CREATE VIEW w AS SELECT b FROM t");
+    try testing.expectEqualStrings(
+        \\N NOTICE 00000 drop cascades to view v
+        \\E 2BP01 cannot drop column b of table t because other objects depend on it D:view w depends on column b of table t H:Use DROP ... CASCADE to drop the dependent objects too.
+        \\Z I
+        \\
+    , try c.query("ALTER TABLE t DROP COLUMN a CASCADE, DROP COLUMN b"));
+    // The SQLSTATE of what the rows fail, in a step of its own.
+    _ = try c.query("INSERT INTO t VALUES (1, 1), (1, 2)");
+    try testing.expectEqualStrings("E 23502 column \"c\" of relation \"t\" contains null values\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int NOT NULL"));
+    try testing.expectEqualStrings("E 23514 check constraint \"t_c_check\" of relation \"t\" is violated by some row\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 CHECK (c > 1)"));
+    try testing.expectEqualStrings("E 23505 could not create unique index \"t_c_key\" D:Key (c)=(1) is duplicated.\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 UNIQUE"));
+    try testing.expectEqualStrings("E 23503 insert or update on table \"t\" violates foreign key constraint \"t_c_fkey\" D:Key (c)=(1) is not present in table \"p\".\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 REFERENCES p"));
     try c.terminate();
 }

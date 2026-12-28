@@ -62,7 +62,7 @@ pub const TypeRepr = struct {
     json_arg: ?*const fn (c: *Ctx, item: *int.ExprListItem) Error!bool = null,
     /// The text pg_get_expr() shows of a stored DEFAULT `z` that is no
     /// BLOB literal (an interval's xq_pg_iv('2 hours')), null if it is
-    /// not of the type's form (pgcatalog.defaultText()).
+    /// not of the type's form (pgcatalog.defaultTexts()).
     default_text: ?*const fn (a: std.mem.Allocator, z: []const u8) Oom!?[]const u8 = null,
     /// A constant DEFAULT stored as the BLOB shows as the constant's
     /// digits, as written (a numeric: 0, not 0.00 of the column's scale);

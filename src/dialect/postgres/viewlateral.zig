@@ -96,7 +96,7 @@ fn hasLaterItem(items: []const tree.FromItem) bool {
 /// Walk query `s` and the queries in it (of its CTEs, its FROM items,
 /// its expressions): v.query() of each query, v.enter() and v.leave() of
 /// each core before and after the queries in it.
-fn walk(v: anytype, s: *tree.Select) Error!void {
+pub fn walk(v: anytype, s: *tree.Select) Error!void {
     try v.query(s);
     if (s.with) |w| for (w.ctes) |c| try walk(v, c.select);
     try walkBody(v, s.body);

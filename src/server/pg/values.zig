@@ -56,12 +56,14 @@ pub fn binaryOut(o: Oid) bool {
     if (elementOf(o)) |e| return binaryOut(e);
     return switch (o) {
         oid.bool, oid.int2, oid.int4, oid.int8, oid.oid, oid.float4, oid.float8, oid.bytea, oid.uuid, oid.jsonb, oid.interval, oid.numeric, oid.date, oid.time, oid.timetz, oid.timestamp, oid.timestamptz => true,
+        oid.inet, oid.cidr, oid.macaddr, oid.macaddr8 => true,
         else => textual(o),
     };
 }
 
-/// The types whose binary form is their text.
+/// The types whose binary form is their text (an enum's: usertypes.zig).
 fn textual(o: Oid) bool {
+    if (o >= pg_types.first_user_oid) return true;
     return switch (o) {
         oid.text, oid.varchar, oid.bpchar, oid.name, oid.json, oid.unknown => true,
         else => false,
@@ -147,6 +149,10 @@ const forms = [_]Form{
     .{ .oid = oid.timetz, .send = Moment(.time_tz).send, .recv = Moment(.time_tz).recv },
     .{ .oid = oid.timestamp, .send = Moment(.timestamp).send, .recv = Moment(.timestamp).recv },
     .{ .oid = oid.timestamptz, .send = Moment(.timestamp_tz).send, .recv = Moment(.timestamp_tz).recv },
+    .{ .oid = oid.inet, .send = Address(.inet).send, .recv = Address(.inet).recv },
+    .{ .oid = oid.cidr, .send = Address(.cidr).send, .recv = Address(.cidr).recv },
+    .{ .oid = oid.macaddr, .send = Mac(6).send, .recv = Mac(6).recv },
+    .{ .oid = oid.macaddr8, .send = Mac(8).send, .recv = Mac(8).recv },
 };
 
 fn formOf(o: Oid) ?*const Form {
@@ -283,6 +289,44 @@ fn Moment(comptime kind: types.Logical) type {
     };
 }
 
+/// inet and cidr, stored as text: PostgreSQL's inet_send(): the family,
+/// the netmask length, whether a cidr, the number of bytes, the bytes.
+fn Address(comptime kind: net.Kind) type {
+    return struct {
+        fn send(o: *Out, _: Type, v: Value) error{ OutOfMemory, Unencodable }!void {
+            const a = net.parse(if (v == .text) v.text else return error.Unencodable, .inet) orelse return error.Unencodable;
+            var buf: [20]u8 = undefined;
+            try o.field(net.toBinary(&buf, a, kind));
+        }
+
+        /// The text, which the statement reads as its input.
+        fn recv(a: std.mem.Allocator, b: []const u8) DecodeError!Value {
+            const x = net.fromBinary(b, kind) orelse return error.InvalidBinary;
+            var buf: [net.max_len]u8 = undefined;
+            return .{ .text = try a.dupe(u8, net.format(&buf, x, kind)) };
+        }
+    };
+}
+
+/// macaddr and macaddr8, stored as text: their `n` bytes. A macaddr8 is
+/// read of 6 bytes too, as macaddr8_recv() does.
+fn Mac(comptime n: usize) type {
+    return struct {
+        fn send(o: *Out, _: Type, v: Value) error{ OutOfMemory, Unencodable }!void {
+            const b = net.parseMac(if (v == .text) v.text else return error.Unencodable, n) catch return error.Unencodable;
+            try o.field(&b);
+        }
+
+        fn recv(a: std.mem.Allocator, b: []const u8) DecodeError!Value {
+            if (b.len != n and b.len != 6) return error.InvalidBinary;
+            var buf: [net.max_len]u8 = undefined;
+            return .{ .text = try a.dupe(u8, net.formatMac(&buf, b)) };
+        }
+    };
+}
+
+const net = xqlite.pgtext.net;
+
 const jsonb_form = struct {
     /// Version 1 and the text; of JSONB, its JSON text.
     fn send(o: *Out, t: Type, v: Value) error{ OutOfMemory, Unencodable }!void {
@@ -393,7 +437,7 @@ pub fn decodeBinary(a: std.mem.Allocator, o: Oid, b: []const u8) DecodeError!Val
         0 => return .{ .text = b },
         else => {
             if (formOf(o)) |f| return f.recv(a, b);
-            return if (textual(o)) .{ .text = b } else error.UnsupportedBinary;
+            return if (textual(o) and o < pg_types.first_user_oid) .{ .text = b } else error.UnsupportedBinary;
         },
     }
 }
@@ -404,7 +448,7 @@ const pgarray = xqlite.pgtext.array;
 
 /// The binary form of array `z` (its text), of elements of OID `elem`
 /// and type `t`: the dimensions, then each element's binary form.
-fn writeArray(o: *Out, elem: Oid, t: Type, z: []const u8) error{ OutOfMemory, Unencodable }!void {
+pub fn writeArray(o: *Out, elem: Oid, t: Type, z: []const u8) error{ OutOfMemory, Unencodable }!void {
     var arena: std.heap.ArenaAllocator = .init(o.gpa);
     defer arena.deinit();
     // Also an int2vector's or oidvector's `1 2` (from 0).
@@ -431,7 +475,7 @@ fn writeArray(o: *Out, elem: Oid, t: Type, z: []const u8) error{ OutOfMemory, Un
 
 /// The text of an array sent in the binary format, of elements of OID
 /// `elem`.
-fn decodeArray(a: std.mem.Allocator, elem: Oid, b: []const u8) DecodeError![]const u8 {
+pub fn decodeArray(a: std.mem.Allocator, elem: Oid, b: []const u8) DecodeError![]const u8 {
     var r: usize = 0;
     const Rd = struct {
         fn int(bytes: []const u8, at: *usize) DecodeError!i32 {
@@ -456,7 +500,8 @@ fn decodeArray(a: std.mem.Allocator, elem: Oid, b: []const u8) DecodeError![]con
     }
     // Each element has its length (4 bytes) at least.
     if (count > (b.len - r) / 4) return error.InvalidBinary;
-    const eo = if (elem_oid != 0) elem_oid else elem;
+    // (An enum's elements are texts.)
+    const eo = if (elem_oid == 0 or elem_oid >= pg_types.first_user_oid) elem else elem_oid;
     var x: pgarray.Array = .{ .ndim = @intCast(n), .elems = try a.alloc(?[]const u8, count) };
     for (0..n) |d| {
         x.dims[d] = @intCast(dims[d]);
@@ -593,6 +638,34 @@ test "decode parameters" {
     try t.expectEqualStrings("-12.50", (try decodeBinary(a, oid.numeric, "\x00\x02\x00\x00\x40\x00\x00\x02\x00\x0c\x13\x88")).text);
     try t.expectEqual(@as(?bool, null), parseBool("o"));
     try t.expectEqual(@as(?bool, true), parseBool("on"));
+}
+
+test "network addresses in the binary format" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const t = std.testing;
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var o: Out = .{ .gpa = std.testing.allocator, .w = &sink.writer };
+    defer o.deinit();
+    const cases = [_]struct { Oid, []const u8, []const u8 }{
+        .{ oid.inet, "10.1.2.3/8", "\x02\x08\x00\x04\x0a\x01\x02\x03" },
+        .{ oid.inet, "::1", "\x03\x80\x00\x10\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01" },
+        .{ oid.cidr, "10.0.0.0/8", "\x02\x08\x01\x04\x0a\x00\x00\x00" },
+        .{ oid.macaddr, "08:00:2b:01:02:03", "\x08\x00\x2b\x01\x02\x03" },
+        .{ oid.macaddr8, "08:00:2b:01:02:03:04:05", "\x08\x00\x2b\x01\x02\x03\x04\x05" },
+    };
+    for (cases) |c| {
+        o.buf.clearRetainingCapacity();
+        try writeBinary(&o, c[0], pg_types.typeOf(c[0]).?, .{ .text = c[1] });
+        try t.expectEqualSlices(u8, c[2], o.buf.items[4..]);
+        try t.expectEqualStrings(c[1], (try decodeBinary(arena.allocator(), c[0], c[2])).text);
+    }
+    o.buf.clearRetainingCapacity();
+    try writeBinary(&o, 1041, pg_types.typeOf(1041).?, .{ .text = "{10.1.2.3/8,NULL,::1}" });
+    try t.expectEqualStrings("{10.1.2.3/8,NULL,::1}", try decodeArray(arena.allocator(), oid.inet, o.buf.items[4..]));
+    try t.expectError(error.InvalidBinary, decodeBinary(arena.allocator(), oid.cidr, "\x02\x08\x01\x04\x0a\x00\x00\x01"));
+    try t.expectError(error.InvalidBinary, decodeBinary(arena.allocator(), oid.inet, "\x02\x21\x00\x04\x0a\x00\x00\x01"));
+    try t.expectError(error.Unencodable, writeBinary(&o, oid.inet, .{ .logical = .inet }, .{ .text = "x" }));
 }
 
 test "type modifiers" {

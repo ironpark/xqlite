@@ -22,6 +22,8 @@ pub const Verb = enum {
     create,
     drop,
     alter,
+    /// REFRESH MATERIALIZED VIEW (PostgreSQL's).
+    refresh,
     truncate,
     begin,
     commit,

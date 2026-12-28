@@ -78,6 +78,10 @@ const plain_names = blk: {
         .uuid => "uuid",
         .json => "json",
         .jsonb => "jsonb",
+        .inet => "inet",
+        .cidr => "cidr",
+        .macaddr => "macaddr",
+        .macaddr8 => "macaddr8",
         // An array of elements of no known type.
         .array => "anyarray",
     };
@@ -296,6 +300,9 @@ pub const Rules = struct {
     /// column (MariaDB's xq_coerce(v, ...)): the value is their first
     /// argument (assign()).
     store_wrappers: []const []const u8 = &.{},
+    /// Checks a value `e` stored into a column of type `id` when the
+    /// statement is compiled (assign()): an enum's label of PostgreSQL.
+    assigned: ?*const fn (c: *Ctx, e: *Expr, id: TypeId) Error!void = null,
     /// The function (of one argument) a value stored into a column of
     /// type `t` (the catalog's) goes through, null for none: PostgreSQL
     /// reads a string stored into a boolean or numeric column as the
@@ -631,11 +638,27 @@ pub fn compoundColumns(p: *int.Parse, s: *int.Select) int.ParseError!void {
     const xs = p.arena.alloc(*Expr, terms.items.len) catch return p.db.oomFault();
     for (0..n) |i| {
         for (terms.items, xs) |t, *x| x.* = t.e_list.?.at(i).expr.?;
+        // A rule may make the first term's column a call of it (in
+        // place): the result keeps the column's name.
+        const first = terms.items[0].e_list.?.at(i);
+        const name = columnName(xs[0]);
         _ = f(&c, xs, values) catch |err| switch (err) {
             error.OutOfMemory => return p.db.oomFault(),
             error.Failed => return error.ParseFailed,
         };
+        if (name) |z| if (columnName(xs[0]) == null and (first.e_name == null or first.fg.e_ename != .name)) {
+            first.e_name = p.arena.dupeSentinel(u8, z, 0) catch return p.db.oomFault();
+            first.fg.e_ename = .name;
+        };
     }
+}
+
+/// The name of the column `x` reads, null for another expression.
+fn columnName(x: *const Expr) ?[]const u8 {
+    if (x.op != TK.COLUMN) return null;
+    const t = x.y.tab orelse return null;
+    const i = if (x.i_column < 0) t.i_pkey else x.i_column;
+    return if (i < 0) "rowid" else t.cols[@intCast(i)].name();
 }
 
 /// Whether the statement's dialect reports a call no function matches
@@ -907,6 +930,11 @@ fn exprType(c: *Ctx, e: *Expr) Oom!TypeId {
             return if (i < params.len) params[i] else unknown;
         },
         TK.SELECT => return if (e.useXSelect()) columnOfCtx(c, e.x.select.?, 0, null) else unknown,
+        TK.SELECT_COLUMN => {
+            // A column of `(a, b) = (SELECT ...)`.
+            const l = e.left orelse return unknown;
+            return if (l.op == TK.SELECT and l.useXSelect() and e.i_column >= 0) columnOfCtx(c, l.x.select.?, @intCast(e.i_column), null) else unknown;
+        },
         else => return unknown,
     }
 }
@@ -1095,6 +1123,9 @@ pub fn common(c: *Ctx, a: Operand, b: Operand) Oom!?TypeId {
         return try c.make(.{ .logical = .numeric, .precision = clampU8(@max(x.p -| x.s, d) + x.s), .scale = clampU8(x.s) });
     }
     if (isNumber(la) and isNumber(lb)) return try c.make(.{ .logical = .float8 });
+    // PostgreSQL's cidr and inet: an inet, which a cidr casts to.
+    if (la == .inet and lb == .cidr) return a.id;
+    if (la == .cidr and lb == .inet) return b.id;
     if (isString(la) and isString(lb)) {
         if (la == .text) return a.id;
         if (lb == .text) return b.id;
@@ -1182,9 +1213,10 @@ pub fn arithWidth(p: *const int.Parse, e: *const Expr) u16 {
 /// key made a number or text).
 pub const Store = struct {
     typed: ?Case = null,
-    /// A second case, of other types than `typed`'s (a boolean stored
-    /// into a text column of PostgreSQL's, whose numerics are `typed`).
-    also: ?Case = null,
+    /// More cases, of other types than `typed`'s (a boolean or an inet
+    /// stored into a text column of PostgreSQL's, whose numerics are
+    /// `typed`).
+    also: []const Case = &.{},
     needed: ?Conv = null,
 
     pub const Case = struct { types: std.EnumSet(Logical), conv: Conv };
@@ -1204,7 +1236,7 @@ pub const Store = struct {
     pub fn forType(s: Store, ty: Type, needed: bool) ?Conv {
         const l = ty.logical;
         if (s.typed) |t| if (t.types.contains(l)) return t.conv.of(ty);
-        if (s.also) |t| if (t.types.contains(l)) return t.conv.of(ty);
+        for (s.also) |t| if (t.types.contains(l)) return t.conv.of(ty);
         return if (needed) s.needed else null;
     }
 
@@ -1220,7 +1252,7 @@ pub const Store = struct {
     /// of the terms (the rows of a VALUES). A store of no case: every
     /// value.
     pub fn pickColumn(s: Store, p: *int.Parse, sel: *int.Select, i: usize) Oom!?Conv {
-        if (s.typed == null and s.also == null) return s.needed;
+        if (s.typed == null and s.also.len == 0) return s.needed;
         var needed = false;
         const t = typeOf(p.db, try columnOfNeeded(p, sel, i, &needed));
         return s.forType(t, needed or storeNeededType(p.db, t.logical));
@@ -1480,7 +1512,11 @@ pub fn retypeParam(p: *int.Parse, v: *Expr, id: TypeId) Oom!void {
 /// statement typed (active()).
 pub fn assign(p: *int.Parse, e_arg: *Expr, id: TypeId) void {
     if (id == unknown) return;
-    const c = ctxOf(p) orelse return;
+    var c = ctxOf(p) orelse return;
+    if (c.rules.assigned) |f| f(&c, e_arg, id) catch |err| switch (err) {
+        error.OutOfMemory => p.db.oomFault(),
+        error.Failed => {},
+    };
     var e = peel(e_arg);
     while (e.op == TK.FUNCTION and e.useUToken() and e.useXList()) {
         const z = e.u.token orelse return;
@@ -1502,6 +1538,12 @@ pub fn castParam(p: *int.Parse, x: *Expr, id: TypeId) Oom!void {
     if (c.rules.cast_params) try bindParam(p, x, id);
 }
 
+/// Whether the client declared the type of parameter `v` (Parse.xq_declared).
+pub fn isDeclared(p: *const int.Parse, v: *const Expr) bool {
+    if (v.op != TK.VARIABLE or v.i_column < 1 or v.i_column > p.xq_declared.len) return false;
+    return p.xq_declared[@intCast(v.i_column - 1)] != unknown;
+}
+
 /// The types of the parameters of `p` (Parse.xq_param_types) as Types,
 /// `n` of them (allocated from `a`), for the statement
 /// (Vdbe.xq_param_types); empty if none is known.
@@ -1512,6 +1554,24 @@ pub fn paramTypes(p: *const int.Parse, a: std.mem.Allocator, n: usize) Oom![]Typ
     } else return &.{};
     const out = try a.alloc(Type, n);
     for (out, 0..) |*t, i| t.* = if (i < ids.len) typeOf(p.db, ids[i]) else .{ .logical = .unknown };
+    return out;
+}
+
+/// The spellings of the types of the parameters of `p` that paramTypes()
+/// does not tell (a type of a name of its own, an enum's or its array's),
+/// `n` of them, null for the others; empty if there is none.
+pub fn paramNames(p: *const int.Parse, a: std.mem.Allocator, n: usize) Oom![]?[]const u8 {
+    var out: []?[]const u8 = &.{};
+    for (p.xq_param_types.items, 0..) |id, i| {
+        const t = typeOf(p.db, id);
+        if (i >= n or !(t.logical == .unknown or (t.logical == .array and t.element == .unknown))) continue;
+        const z = spelling(p.db, id) orelse continue;
+        if (out.len == 0) {
+            out = try a.alloc(?[]const u8, n);
+            @memset(out, null);
+        }
+        out[i] = try a.dupe(u8, z);
+    }
     return out;
 }
 

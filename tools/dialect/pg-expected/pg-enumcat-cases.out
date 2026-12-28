@@ -1,0 +1,770 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-enumcat-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case bb9f32c4642e4e1d pg_type and pg_enum of enums
+typname|typlen|typbyval|typtype|typcategory|typispreferred|typisdefined|typdelim|typrelid|typsubscript|typelem|typarray|typinput|typoutput|typreceive|typsend|typmodin|typmodout|typanalyze|typalign|typstorage|typnotnull|typbasetype|typtypmod|typndims|typcollation|typdefaultbin|typdefault|typacl|typnamespace
+Odd|4|t|e|E|f|t|,|0|-|-|"Odd"[]|enum_in|enum_out|enum_recv|enum_send|-|-|-|i|p|f|0|-1|0|0||||public
+_Odd|-1|f|b|A|f|t|,|0|array_subscript_handler|"Odd"|-|array_in|array_out|array_recv|array_send|-|-|array_typanalyze|i|x|f|0|-1|0|0||||public
+_mood|-1|f|b|A|f|t|,|0|array_subscript_handler|mood|-|array_in|array_out|array_recv|array_send|-|-|array_typanalyze|i|x|f|0|-1|0|0||||public
+mood|4|t|e|E|f|t|,|0|-|-|mood[]|enum_in|enum_out|enum_recv|enum_send|-|-|-|i|p|f|0|-1|0|0||||public
+(4 rows)
+enumtypid|enumsortorder|enumlabel
+"Odd"|1|b
+"Odd"|2|B
+mood|1|sad
+mood|2|ok
+mood|3|happy
+(5 rows)
+regtype|regtype|regtype|regtype|regtype|regtype|to_regtype|to_regtype
+mood|mood[]|mood[]|mood|"Odd"|"Odd"[]||
+(1 row)
+to_regtype|a|?column?|to_regtype
+mood|mood[]|t|integer
+(1 row)
+?column?|format_type|format_type|pg_type_is_visible
+t|mood|mood[]|t
+(1 row)
+ERROR:  type "odd" does not exist
+LINE 1: SELECT 'Odd'::regtype;
+               ^
+count
+2
+(1 row)
+enumlabel
+sad
+ok
+fine
+happy
+(4 rows)
+typname
+mood
+(1 row)
+to_regtype|to_regtype
+|
+(1 row)
+==== case d8f27057aebd3555 columns of enums in the catalog
+attrelid|attname|atttypid|format_type|attlen|attbyval|attalign|attstorage|attcollation
+p|n|integer|integer|4|t|i|p|0
+p|m|mood|mood|4|t|i|p|0
+p|ms|mood[]|mood[]|-1|f|i|x|0
+p|t|text|text|-1|f|i|x|100
+pm|m|mood|mood|4|t|i|p|0
+pms|ms|mood[]|mood[]|-1|f|i|x|0
+v|n|integer|integer|4|t|i|p|0
+v|m|mood|mood|4|t|i|p|0
+v|ms|mood[]|mood[]|-1|f|i|x|0
+v|other|mood|mood|4|t|i|p|0
+(10 rows)
+attname|typname|typtype|elem
+n|int4|b|
+m|mood|e|
+ms|_mood|b|mood
+t|text|b|
+(4 rows)
+indexrelid|indclass|indcollation
+p_pkey|1978|0
+pm|10069|0
+pms|10000|0
+(3 rows)
+table_name|column_name|data_type|udt_schema|udt_name|column_default|is_nullable|character_maximum_length|numeric_precision
+p|n|integer|pg_catalog|int4||NO||32
+p|m|USER-DEFINED|public|mood|'ok'::mood|NO||
+p|ms|ARRAY|public|_mood||YES||
+p|t|text|pg_catalog|text||YES||
+v|n|integer|pg_catalog|int4||YES||32
+v|m|USER-DEFINED|public|mood||YES||
+v|ms|ARRAY|public|_mood||YES||
+v|other|USER-DEFINED|public|mood||YES||
+(8 rows)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof|pg_typeof
+mood|mood[]|mood|mood[]|mood[]|mood|mood|mood
+(1 row)
+==== case d857dd132b60b685 definitions show the type of a label
+pg_get_viewdef
+ SELECT n,
+    m
+   FROM p
+  WHERE ((m = 'ok'::mood) AND ((m >= 'sad'::mood) AND (m <= 'happy'::mood)));
+(1 row)
+pg_get_viewdef
+ SELECT n,
+    m
+   FROM p
+  WHERE m = 'ok'::mood AND m >= 'sad'::mood AND m <= 'happy'::mood;
+(1 row)
+pg_get_viewdef
+ SELECT
+        CASE m
+            WHEN 'ok'::mood THEN 1
+            ELSE 0
+        END AS a,
+        CASE
+            WHEN (n = 1) THEN m
+            ELSE 'sad'::mood
+        END AS b,
+    COALESCE(m, 'ok'::mood) AS c,
+    'ok'::text AS d,
+    'ok'::mood AS e
+   FROM p;
+(1 row)
+pg_get_viewdef
+ SELECT n
+   FROM p
+  WHERE ((ms = '{ok}'::mood[]) OR (ms > '{sad,ok}'::mood[]) OR ('ok'::mood = ANY (ms)) OR (m = ANY ('{ok,sad}'::mood[])));
+(1 row)
+pg_get_viewdef
+ SELECT enum_first(m) AS f,
+    enum_last('ok'::mood) AS l,
+    enum_range(m) AS r,
+    enum_range('ok'::mood, m) AS s,
+    GREATEST(m, 'ok'::mood) AS g,
+    ms[1] AS e,
+    ARRAY[m, 'ok'::mood] AS a
+   FROM p;
+(1 row)
+conname|pg_get_constraintdef|pg_get_constraintdef
+c1|CHECK ((m <> 'sad'::mood))|CHECK (m <> 'sad'::mood)
+c2|CHECK (((m > 'sad'::mood) OR (m = ANY (ARRAY['ok'::mood, 'happy'::mood]))))|CHECK (m > 'sad'::mood OR (m = ANY (ARRAY['ok'::mood, 'happy'::mood])))
+c3|CHECK (((ms <> '{sad}'::mood[]) AND ('happy'::mood <> ALL (ms))))|CHECK (ms <> '{sad}'::mood[] AND ('happy'::mood <> ALL (ms)))
+(3 rows)
+pg_get_expr
+'ok'::mood
+'{ok,sad}'::mood[]
+(2 rows)
+pg_get_indexdef|pg_get_indexdef
+CREATE INDEX pm ON public.p USING btree (n) WHERE (m = 'ok'::mood)|CREATE INDEX pe ON public.p USING btree (((m = 'ok'::mood)), COALESCE(m, 'sad'::mood))
+(1 row)
+indexdef
+CREATE INDEX pe ON public.p USING btree (((m = 'ok'::mood)), COALESCE(m, 'sad'::mood))
+CREATE INDEX pm ON public.p USING btree (n) WHERE (m = 'ok'::mood)
+(2 rows)
+definition
+ SELECT n,
+    m
+   FROM p
+  WHERE ((m = 'ok'::mood) AND ((m >= 'sad'::mood) AND (m <= 'happy'::mood)));
+(1 row)
+==== case 02bc07e784c28f89 a search_path without public
+regtype|regtype|format_type|pg_type_is_visible|pg_typeof
+public.mood|public.mood[]|public.mood[]|f|public.mood
+(1 row)
+pg_get_viewdef
+ SELECT n,
+    m
+   FROM public.p
+  WHERE (m = 'ok'::public.mood);
+(1 row)
+pg_get_expr
+'ok'::public.mood
+(1 row)
+ERROR:  type "mood" does not exist
+LINE 1: SELECT 'mood'::regtype;
+               ^
+ERROR:  invalid input value for enum public.mood: "x"
+LINE 1: SELECT 'x'::public.mood;
+               ^
+ERROR:  type "mood" does not exist
+LINE 1: SELECT 'ok'::mood;
+                     ^
+ERROR:  type "mood[]" does not exist
+LINE 1: SELECT NULL::mood[];
+                     ^
+ERROR:  type "mood" does not exist
+LINE 1: CREATE TABLE public.q (m mood);
+                                 ^
+Odd|?column?
+{b}|t
+(1 row)
+ERROR:  invalid input value for enum "Odd": "x"
+LINE 1: SELECT 'x'::"Odd";
+               ^
+ERROR:  invalid input value for enum "Odd": "x"
+LINE 1: SELECT '{b,x}'::"Odd"[];
+               ^
+==== case f89e5041eff44f1f enum support functions
+enum_range|enum_range|enum_range|enum_first|enum_last|enum_range
+{sad,ok,happy}|{ok,happy}|{sad,ok}|sad|happy|{}
+(1 row)
+n|enum_range|enum_first|enum_range
+1|{sad,ok,happy}|sad|{ok,happy}
+2|{sad,ok,happy}|sad|{sad,ok,happy}
+3|{sad,ok,happy}|sad|{happy}
+(3 rows)
+x
+sad
+ok
+happy
+(3 rows)
+x
+happy
+ok
+(2 rows)
+pg_typeof|pg_typeof|pg_typeof
+mood[]|mood|mood
+mood[]|mood|mood
+mood[]|mood|mood
+(3 rows)
+array_length|?column?|array_to_string
+3|t|sad,ok,happy
+(1 row)
+n
+3
+(1 row)
+ERROR:  function enum_first(integer) does not exist
+LINE 1: SELECT enum_first(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function enum_first(unknown) does not exist
+LINE 1: SELECT enum_first('sad');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function enum_range(unknown, unknown) does not exist
+LINE 1: SELECT enum_range(NULL, NULL);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT enum_range('none'::mood);
+                          ^
+ERROR:  invalid input value for enum mood: "none"
+LINE 1: SELECT enum_range('none', NULL::mood);
+                          ^
+enum_range
+{}
+(1 row)
+ERROR:  enum empty contains no values
+==== case 945342fa1f4425fc arrays of enums
+n|ms
+5|{}
+6|{sad,happy}
+3|{sad,NULL}
+7|{ok}
+2|{ok,sad}
+1|{happy}
+4|
+(7 rows)
+n|ms
+1|{happy}
+2|{ok,sad}
+7|{ok}
+3|{sad,NULL}
+6|{sad,happy}
+5|{}
+4|
+(7 rows)
+n
+1
+2
+(2 rows)
+n
+2
+(1 row)
+n
+3
+6
+7
+(3 rows)
+n
+1
+7
+(2 rows)
+min|max
+{}|{happy}
+(1 row)
+greatest|least
+{happy}|{ok}
+(1 row)
+?column?|?column?|array
+t|t|{ok,sad}
+(1 row)
+n
+2
+7
+(2 rows)
+n
+1
+5
+6
+(3 rows)
+n
+2
+7
+(2 rows)
+n
+1
+2
+6
+7
+(4 rows)
+?column?|?column?
+t|t
+(1 row)
+ms|?column?|array_append|cardinality
+ok|{ok,sad,ok}|{ok,sad,sad}|2
+(1 row)
+array_agg
+{sad,ok,happy}
+(1 row)
+row_number|n
+1|5
+2|6
+3|3
+4|7
+5|2
+6|1
+7|4
+(7 rows)
+ms
+sad
+ok
+happy
+
+(4 rows)
+==== case 3e1d97dc40028ebd a label that is none
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: INSERT INTO a (ms) VALUES ('{ok,bad}');
+                                   ^
+ERROR:  malformed array literal: "{ok"
+LINE 1: INSERT INTO a (ms) VALUES ('{ok');
+                                   ^
+DETAIL:  Unexpected end of input.
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: UPDATE a SET ms = '{bad}';
+                          ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT '{ok,bad}'::mood[];
+               ^
+ERROR:  malformed array literal: "{ok"
+LINE 1: SELECT '{ok'::mood[];
+               ^
+DETAIL:  Unexpected end of input.
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT ARRAY['ok'::mood, 'bad'];
+                                 ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT 'bad' = ANY (ms) FROM a;
+               ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT m = ANY ('{ok,bad}') FROM a;
+                        ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT * FROM a WHERE ms = '{bad}';
+                                   ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT * FROM a WHERE ms IN ('{ok}', '{bad}');
+                                             ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT coalesce(m, 'bad') FROM a;
+                           ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT CASE m WHEN 'bad' THEN 1 END FROM a;
+                           ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT CASE WHEN true THEN m ELSE 'bad' END FROM a;
+                                          ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: SELECT nullif(m, 'bad') FROM a;
+                         ^
+?column?|?column?|?column?
+f|t|t
+(1 row)
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: INSERT INTO a (m) VALUES ('bad');
+                                  ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: INSERT INTO a VALUES ('ok', '{}'), ('bad', '{}');
+                                            ^
+ERROR:  invalid input value for enum mood: "bad"
+LINE 1: UPDATE a SET m = 'bad';
+                         ^
+count
+0
+(1 row)
+==== case 7393211f29130fda a value renamed where it is compared
+n|m|ms|t|b
+1|it's fine|{"it's fine"}|ok|t
+2|sad|{"it's fine",sad,NULL}|ok|f
+3|it's fine|{"it's fine"}|ok|t
+(3 rows)
+n|m
+1|it's fine
+3|it's fine
+(2 rows)
+n|m|lbl|t
+1|it's fine|ok|ok
+2|sad|ok|ok
+3|it's fine|ok|ok
+(3 rows)
+n|z|y|w
+1|1|it's fine|it's fine
+2|0|it's fine|sad
+3|1|it's fine|it's fine
+(3 rows)
+n
+1
+2
+3
+(3 rows)
+n
+1
+2
+3
+(3 rows)
+n
+1
+3
+(2 rows)
+ERROR:  invalid input value for enum mood: "ok"
+LINE 1: SELECT n FROM p WHERE m = 'ok';
+                                  ^
+ERROR:  new row for relation "p" violates check constraint "c"
+DETAIL:  Failing row contains (-1, it's fine, {"it's fine"}, ok, t).
+pg_get_viewdef
+ SELECT n,
+    m,
+    'ok'::text AS lbl,
+    'ok'::text AS t
+   FROM p
+  WHERE ((m = ANY (ARRAY['it''s fine'::mood, 'sad'::mood])) AND (t = 'ok'::text));
+(1 row)
+pg_get_viewdef
+ SELECT n,
+        CASE m
+            WHEN 'it''s fine'::mood THEN 1
+            ELSE 0
+        END AS z,
+        CASE
+            WHEN (n = 1) THEN m
+            ELSE 'it''s fine'::mood
+        END AS y,
+    COALESCE(m, 'it''s fine'::mood) AS w
+   FROM p;
+(1 row)
+pg_get_viewdef
+ SELECT n
+   FROM p
+  WHERE ((ms = '{"it''s fine"}'::mood[]) OR ('it''s fine'::mood = ANY (ms)) OR (m = ANY ('{"it''s fine",sad}'::mood[])) OR (ms > '{"it''s fine","it''s fine"}'::mood[]));
+(1 row)
+indexdef
+CREATE UNIQUE INDEX p_pkey ON public.p USING btree (n)
+CREATE INDEX pi ON public.p USING btree (n) WHERE (m = 'it''s fine'::mood)
+CREATE INDEX pi2 ON public.p USING btree (((m = 'it''s fine'::mood)), t) WHERE (t = 'ok'::text)
+(3 rows)
+conname|pg_get_constraintdef
+c|CHECK (((m <> 'it''s fine'::mood) OR (n > 0)))
+ct|CHECK (((t <> 'ok'::text) OR (n > '-5'::integer)))
+(2 rows)
+column_name|column_default
+n|
+m|'it''s fine'::mood
+ms|'{"it''s fine"}'::mood[]
+t|'ok'::text
+b|
+(5 rows)
+==== case c9bf18d231e3e2f7 what drivers ask of an enum
+name|oid|array_oid|labels
+mood|t|t|{sad,ok,happy}
+(1 row)
+name|array_oid|regtype|delimiter
+mood|mood[]|mood|,
+(1 row)
+?column?
+t
+(1 row)
+typtype|typbasetype
+e|0
+(1 row)
+typelem
+mood
+(1 row)
+enumlabel
+sad
+ok
+happy
+(3 rows)
+ns|name|kind|elemtype|elemdelim|depth
+public|mood|e||,|1
+public|_mood|b|mood|,|0
+(2 rows)
+is_array|typtype|typname|oid
+f|e|mood|mood
+(1 row)
+?column?|nspname|typname
+t|public|mood
+(1 row)
+typdelim|typname
+,|mood
+(1 row)
+name|visible|schema|labels
+mood|t|public|{sad,ok,happy}
+(1 row)
+name|schema|value
+mood|public|{sad,ok,happy}
+(1 row)
+typname|typelem|typdelim|typinput|rngsubtype|typtype|typbasetype
+_mood|mood|,|array_in||b|0
+mood|-|,|enum_in||e|0
+(2 rows)
+name|value|namespace
+mood|sad|public
+mood|ok|public
+mood|happy|public
+(3 rows)
+enum_schema|enum_name|enum_value|sort_order
+public|mood|sad|1
+public|mood|ok|2
+public|mood|happy|3
+(3 rows)
+attname|format_type|is_enum|elem_is_enum
+n|integer|f|
+m|mood|t|
+ms|mood[]|f|t
+(3 rows)
+==== case 8ec43356ed733e8c enums in materialized views and through views
+id
+1
+2
+4
+(3 rows)
+id
+1
+4
+(2 rows)
+id
+3
+4
+2
+1
+(4 rows)
+id|m|ms|f
+2|ok|{sad,happy}|sad
+4|happy|{}|sad
+1|happy|{ok}|sad
+(3 rows)
+attname|format_type
+id|integer
+m|mood
+ms|mood[]
+f|mood
+(4 rows)
+ERROR:  invalid input value for enum mood: "nope"
+LINE 1: INSERT INTO v (id, m) VALUES (5, 'nope');
+                                         ^
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (5, null, sad, null).
+id|m|a
+5|ok|
+(1 row)
+id|m|m
+2|happy|ok
+5|happy|ok
+(2 rows)
+pg_get_viewdef
+ SELECT id,
+    m,
+    a
+   FROM h
+  WHERE (m >= 'fine'::mood);
+(1 row)
+pg_get_viewdef
+ SELECT id,
+    m,
+    ms,
+    enum_first(m) AS f
+   FROM h
+  WHERE ((m > 'sad'::mood) AND (a > '9.0.0.1'::inet));
+(1 row)
+id|m|ms|f
+1|glad|{fine}|worst
+2|glad|{sad,glad}|worst
+4|glad|{}|worst
+(3 rows)
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (6, null, worst, null).
+id|m|a
+6|fine|
+(1 row)
+enum_range
+{worst,sad,fine,glad}
+(1 row)
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  column ms of table h depends on type mood[]
+column m of table h depends on type mood
+materialized view mv depends on type mood
+view v depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+==== case d57745e270f98275 rows of values of several types
+id
+1
+4
+(2 rows)
+id
+1
+4
+(2 rows)
+id
+1
+2
+(2 rows)
+id
+1
+4
+(2 rows)
+id
+1
+(1 row)
+id
+2
+4
+(2 rows)
+id
+4
+(1 row)
+ERROR:  invalid input value for enum mood: "nope"
+LINE 1: SELECT id FROM h WHERE (m, a) = ('nope', '10.0.0.9');
+                                         ^
+ERROR:  invalid input syntax for type inet: "nope"
+LINE 1: SELECT id FROM h WHERE (m, a) = ('ok', 'nope');
+                                               ^
+id
+1
+2
+4
+(3 rows)
+id
+1
+(1 row)
+id
+1
+(1 row)
+id
+1
+(1 row)
+id
+1
+(1 row)
+id
+1
+2
+(2 rows)
+id
+1
+2
+(2 rows)
+id
+2
+(1 row)
+id
+2
+(1 row)
+==== case f807e02941cd6f1a drop type of an array column only
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  column ms of table h depends on type mood[]
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+count
+1
+(1 row)
+==== case 59df4b1830da9a10 drop type cascade
+id
+1
+(1 row)
+ERROR:  relation "v" does not exist
+LINE 1: SELECT * FROM v;
+                      ^
+==== case b7999814bdf106d2 drop type of a view only
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  view v depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  relation "v" does not exist
+LINE 1: SELECT * FROM v;
+                      ^
+==== case bae7c69e942da160 drop type: what depends on it
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  column ms of table t depends on type mood[]
+column m of table t depends on type mood
+view v1 depends on column m of table t
+view v6 depends on column m of table t
+materialized view mv depends on column m of table t
+constraint t_c_check on table t depends on type mood
+view v2 depends on type mood
+view v4 depends on view v2
+view v3 depends on type mood
+column m of table u depends on type mood
+default value for column x of table u depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+relname|relkind
+t|r
+u|r
+v5|v
+(3 rows)
+attname
+id
+c
+g
+x
+x
+(5 rows)
+conname
+t_pkey
+(1 row)
+count
+0
+(1 row)
+x
+
+(1 row)
+==== case cf73a60f5ff0689d drop type: several types, one dependent
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  column b of table t depends on type b
+column a of table t depends on type a
+column a of table ab depends on type a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  column a of table t depends on type a
+column a of table ab depends on type a
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+id
+1
+(1 row)
+typname
+(0 rows)
+==== case 661538bfe7cd145e drop type: a key and a foreign key on it
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  column m of table p depends on type mood
+column m of table f depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+id
+1
+(1 row)
+id
+1
+(1 row)
+conname
+(0 rows)
+==== case 23f385e03952da57 drop type: through a view, a list, a temporary table
+ERROR:  cannot drop type "Odd" because other objects depend on it
+DETAIL:  column o of table t depends on type "Odd"
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  view v4 depends on type mood[]
+column m of table t depends on type mood
+view v1 depends on column m of table t
+view v2 depends on type mood
+view v3 depends on type mood
+column m of table tt depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+id|n
+(0 rows)
+id
+(0 rows)
+conname
+(0 rows)
+ERROR:  type "nope" does not exist
+==== case f79d413638886cb0 drop type: several columns of one table
+ERROR:  cannot drop type mood because other objects depend on it
+DETAIL:  column ns of table p depends on type mood[]
+column ms of table p depends on type mood[]
+column o of table p depends on type mood
+column n of table p depends on type mood
+column m of table p depends on type mood
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+id
+(0 rows)

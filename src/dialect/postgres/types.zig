@@ -121,9 +121,11 @@ pub fn info(ty: TypeName) Error!Info {
         // that keeps TEXT (jtype.zig reads the column's storage).
         .{ "jsonb", .{ .storage = "BLOB", .check = .jsonb } },
         .{ "oid", .{ .storage = "INTEGER" } },
-        // Their text (inet.zig).
+        // Their text (inet.zig, macaddr.zig).
         .{ "inet", .{ .storage = "TEXT" } },
         .{ "cidr", .{ .storage = "TEXT" } },
+        .{ "macaddr", .{ .storage = "TEXT" } },
+        .{ "macaddr8", .{ .storage = "TEXT" } },
         // The catalog's vectors (`1 2`).
         .{ "int2vector", .{ .storage = "TEXT" } },
         .{ "oidvector", .{ .storage = "TEXT" } },
@@ -335,8 +337,10 @@ pub fn castPlan(ty: TypeName) Error!CastPlan {
     if (eql(u8, n, "jsonb")) return .{ .func = "xq_pg_jsonb" };
     // uuid_in(): the 16 bytes (uuid.zig).
     if (eql(u8, n, "uuid")) return .{ .func = "xq_pg_uuid" };
-    if (eql(u8, n, "inet")) return .{ .func = "xq_pg_inet" };
-    if (eql(u8, n, "cidr")) return .{ .func = "xq_pg_cidr" };
+    if (eql(u8, n, "inet")) return .{ .func = "xq_pg_inet_in" };
+    if (eql(u8, n, "cidr")) return .{ .func = "xq_pg_cidr_in" };
+    if (eql(u8, n, "macaddr")) return .{ .func = "xq_pg_macaddr" };
+    if (eql(u8, n, "macaddr8")) return .{ .func = "xq_pg_macaddr8" };
     const i = try info(ty);
     if (i.serial) return error.UnknownType;
     return .{ .sqlite = i.storage };

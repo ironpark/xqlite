@@ -1,0 +1,771 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-matview-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 19ef1283a72be0aa create, read, refresh
+a|b|c
+1|x|10
+2|y|20
+(2 rows)
+a|b|c
+1|x|10
+2|y|20
+(2 rows)
+a|b|c
+2|y|20
+3|z|30
+(2 rows)
+count|sum
+2|50
+(1 row)
+a|c
+2|20
+3|30
+(2 rows)
+NOTICE:  relation "mv" already exists, skipping
+ERROR:  relation "mv" already exists
+ERROR:  relation "t" already exists
+ERROR:  relation "mv" already exists
+NOTICE:  relation "mv" already exists, skipping
+ERROR:  relation "mv" already exists
+ERROR:  relation "mv" does not exist
+LINE 1: SELECT * FROM mv;
+                      ^
+ERROR:  materialized view "mv" does not exist
+NOTICE:  materialized view "mv" does not exist, skipping
+==== case 6de1e21033319458 column names
+x|b
+1|x
+2|y
+(2 rows)
+x|y
+1|x
+2|y
+(2 rows)
+ERROR:  too many column names were specified
+ERROR:  column "x" specified more than once
+ERROR:  column "count" specified more than once
+ERROR:  column "?column?" specified more than once
+count|max|upper|?column?
+2|y|Y|5
+(1 row)
+column2|column1
+a|1
+b|2
+(2 rows)
+a|b
+1|x
+2|y
+(2 rows)
+A b|c"d
+1|x
+2|y
+(2 rows)
+a
+1
+(1 row)
+==== case 1799f86f0915e185 types of the columns
+attname|format_type
+a|integer
+b|character varying(10)
+n|numeric(10,2)
+c|character(3)
+ts|timestamp(3) without time zone
+x|integer[]
+u|uuid
+j|jsonb
+i|interval
+bo|boolean
+r|real
+d|date
+tz|timestamp with time zone
+js|json
+s|smallint
+bi|bigint
+dp|double precision
+tm|time without time zone
+by|bytea
+(19 rows)
+a|b|n|c|ts|x|u|j|i|bo|m|r|d|tz|js|s|bi|dp|tm|by
+1|x|1.50|ab |2020-01-01 10:00:00.123|{1,2}|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|{"a": 2, "b": 1}|1 day 02:00:00|t|ok|1.5|2020-01-01|2020-01-01 00:00:00+00|[1, 2]|3|4|0.1|12:30:00|
+(1 row)
+attname|format_type
+p1|integer
+p2|numeric
+p4|text
+p5|text
+p6|text
+p7|bigint
+p8|interval
+p9|integer[]
+p11|date
+u|uuid
+p13|jsonb
+p14|text
+p15|boolean
+p16|boolean
+p17|double precision
+p18|numeric
+p19|integer
+tm|time without time zone
+(18 rows)
+p1|p4|p5|p6|p7|p8|p9|p11|u|p13|p14|p15|p16|p17|p19|tm
+2|xx|lit||1|2 days 04:00:00|{1}|2020-01-01|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|2|2|t|t|0.2|5|12:30:00
+(1 row)
+?column?|?column?
+t|t
+(1 row)
+a
+1
+(1 row)
+m|i|n
+ok|1 day 02:00:00|1.50
+(1 row)
+attname|format_type
+a|timestamp with time zone
+b|timestamp with time zone
+(2 rows)
+count
+1
+(1 row)
+==== case 1c86797b7837f126 with no data
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+a
+7
+(1 row)
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+a
+(0 rows)
+a
+(0 rows)
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+ERROR:  relation "nosuch" does not exist
+LINE 1: SELECT * FROM nosuch, e;
+                      ^
+ERROR:  column "nosuch" does not exist
+LINE 1: SELECT nosuch FROM e;
+               ^
+a
+1
+2
+(2 rows)
+a
+2
+3
+(2 rows)
+a
+1
+2
+(2 rows)
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+a
+1
+2
+(2 rows)
+ERROR:  materialized view "e" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+a
+1
+2
+(2 rows)
+==== case e7d809e1eb5a6c28 refresh is all or nothing
+q
+3
+6
+(2 rows)
+ERROR:  division by zero
+q
+3
+6
+(2 rows)
+ERROR:  division by zero
+ERROR:  relation "m2" does not exist
+LINE 1: SELECT * FROM m2;
+                      ^
+ERROR:  division by zero
+ERROR:  materialized view "m2" has not been populated
+HINT:  Use the REFRESH MATERIALIZED VIEW command.
+q
+3
+6
+(2 rows)
+q
+1
+3
+6
+(3 rows)
+a
+2
+3
+7
+(3 rows)
+q
+3
+6
+(2 rows)
+q
+3
+6
+(2 rows)
+ERROR:  relation "r1" does not exist
+LINE 1: SELECT * FROM r1;
+                      ^
+q
+3
+6
+(2 rows)
+ERROR:  division by zero
+q
+3
+6
+(2 rows)
+count
+3
+(1 row)
+==== case 3dce4f3ed0a2a7ed no other statement writes one
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  column "nosuch" of relation "mv" does not exist
+LINE 1: UPDATE mv SET nosuch = 2;
+                      ^
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  "mv" is not a table
+ERROR:  "mv" is not a table
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot change materialized view "mv"
+ERROR:  cannot execute MERGE on relation "mv"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  cannot lock rows in materialized view "mv"
+ERROR:  cannot lock rows in materialized view "mv"
+a|b
+1|x
+(1 row)
+ERROR:  cannot lock relation "mv"
+DETAIL:  This operation is not supported for materialized views.
+a|b
+1|x
+(1 row)
+ERROR:  referenced relation "mv" is not a table
+ERROR:  referenced relation "mv" is not a table
+ERROR:  referenced relation "mv" is not a table
+ERROR:  cannot copy to materialized view "mv"
+==== case 03e637a50ba088ef what a query may not be
+ERROR:  materialized views must not use temporary tables or views
+ERROR:  materialized views must not use temporary tables or views
+ERROR:  materialized views must not use data-modifying statements in WITH
+ERROR:  SELECT ... INTO is not allowed here
+LINE 1: CREATE MATERIALIZED VIEW m AS SELECT a INTO q FROM t;
+                                                    ^
+ERROR:  column "nosuch" does not exist
+LINE 1: CREATE MATERIALIZED VIEW m AS SELECT nosuch FROM t;
+                                             ^
+ERROR:  relation "nosuch" does not exist
+LINE 1: CREATE MATERIALIZED VIEW m AS SELECT * FROM nosuch;
+                                                    ^
+ERROR:  syntax error at or near ";"
+LINE 1: CREATE MATERIALIZED VIEW m AS SELECT * FROM t WITH NO;
+                                                             ^
+ERROR:  materialized views cannot be unlogged
+ERROR:  syntax error at or near "MATERIALIZED"
+LINE 1: CREATE TEMP MATERIALIZED VIEW m AS SELECT 1 AS a;
+                    ^
+ERROR:  syntax error at or near "MATERIALIZED"
+LINE 1: CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS a;
+                          ^
+ERROR:  schema "nosch" does not exist
+ERROR:  "t" is not a materialized view
+ERROR:  relation "nosuch" does not exist
+ERROR:  relation "public.nosuch" does not exist
+ERROR:  schema "nosch" does not exist
+ERROR:  syntax error at or near "m"
+LINE 1: REFRESH m;
+                ^
+==== case 3124dc0c0b3f4a3f refresh concurrently
+ERROR:  CONCURRENTLY cannot be used when the materialized view is not populated
+ERROR:  cannot refresh materialized view "public.m" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+ERROR:  cannot refresh materialized view "public.m" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+ERROR:  CONCURRENTLY and WITH NO DATA options cannot be used together
+a|b
+1|x
+2|y
+3|z
+(3 rows)
+ERROR:  could not create unique index "mu"
+DETAIL:  Key (a)=(3) is duplicated.
+a|b
+1|x
+2|y
+3|z
+(3 rows)
+ERROR:  cannot refresh materialized view "s.m" concurrently
+HINT:  Create a unique index with no WHERE clause on one or more columns of the materialized view.
+==== case 980721911c16a070 indexes
+tablename|indexname|indexdef
+m|m_a_b_idx|CREATE INDEX m_a_b_idx ON public.m USING btree (a, b)
+m|m_b_idx|CREATE INDEX m_b_idx ON public.m USING btree (b)
+m|mu|CREATE UNIQUE INDEX mu ON public.m USING btree (b)
+(3 rows)
+hasindexes
+t
+(1 row)
+a
+2
+(1 row)
+a
+2
+(1 row)
+==== case 2f37936d91285cdf alter
+a|b
+1|x
+(1 row)
+ERROR:  relation "m" does not exist
+LINE 1: SELECT * FROM m;
+                      ^
+a|b
+1|x
+(1 row)
+aa|bb
+1|x
+(1 row)
+aa|bb
+1|x
+(1 row)
+ERROR:  column "nosuch" does not exist
+ERROR:  column "bb" of relation "n" already exists
+ERROR:  relation "t" already exists
+ERROR:  relation "nosuch" does not exist
+NOTICE:  relation "nosuch" does not exist, skipping
+NOTICE:  relation "nosuch" does not exist, skipping
+ERROR:  "t" is not a materialized view
+ERROR:  "t" is not a materialized view
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "n"
+DETAIL:  This operation is not supported for materialized views.
+a|bb
+1|x
+(1 row)
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action DROP COLUMN cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ALTER COLUMN ... SET NOT NULL cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ALTER COLUMN ... DROP NOT NULL cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ALTER COLUMN ... SET DEFAULT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ALTER COLUMN ... SET DEFAULT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ALTER COLUMN ... SET DATA TYPE cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ADD CONSTRAINT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action DROP CONSTRAINT cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+ERROR:  ALTER action ADD COLUMN cannot be performed on relation "m"
+DETAIL:  This operation is not supported for materialized views.
+two
+2
+(1 row)
+a|bb
+1|x
+(1 row)
+==== case 90fdef4388cde519 what it reads is renamed, or gets a column
+ERROR:  column "b" specified more than once
+ERROR:  relation "m4" does not exist
+a|b
+1|x
+(1 row)
+a|b|ub
+1|x|x
+(1 row)
+a|b|g
+1|x|1
+1|x|2
+(2 rows)
+ERROR:  relation "m4" does not exist
+LINE 1: SELECT * FROM m4;
+                      ^
+ERROR:  relation "m4" does not exist
+a|b
+1|x
+2|y
+(2 rows)
+a|b|ub
+1|x|x
+2|y|y
+(2 rows)
+a|b|g
+1|x|1
+1|x|2
+2|y|1
+2|y|2
+(4 rows)
+ERROR:  relation "m4" does not exist
+LINE 1: SELECT * FROM m4 ORDER BY a;
+                      ^
+pg_get_viewdef
+ SELECT a,
+    bb AS b
+   FROM tt;
+(1 row)
+==== case 5bb6d007e815a05e the labels of an enum
+m|gt|mx
+ok|t|happy
+glad|t|happy
+happy|t|happy
+(3 rows)
+m|gt|mx
+ok|t|elated
+glad|t|elated
+elated|t|elated
+(3 rows)
+m|gt|mx
+elated|t|elated
+glad|t|elated
+ok|t|elated
+(3 rows)
+==== case 70dba69ae3b444c6 drop and dependents
+ERROR:  cannot drop table t because other objects depend on it
+DETAIL:  materialized view m depends on table t
+view v depends on materialized view m
+materialized view mm depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table t because other objects depend on it
+DETAIL:  materialized view m depends on table t
+view v depends on materialized view m
+materialized view mm depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop column a of table t because other objects depend on it
+DETAIL:  materialized view m depends on column a of table t
+view v depends on materialized view m
+materialized view mm depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop materialized view m because other objects depend on it
+DETAIL:  view v depends on materialized view m
+materialized view mm depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop desired object(s) because other objects depend on them
+DETAIL:  view v depends on materialized view m
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop view v because other objects depend on it
+DETAIL:  materialized view mm depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to materialized view mm
+ERROR:  relation "mm" does not exist
+LINE 1: SELECT * FROM mm;
+                      ^
+NOTICE:  drop cascades to view v
+ERROR:  relation "v" does not exist
+LINE 1: SELECT * FROM v;
+                      ^
+NOTICE:  drop cascades to 3 other objects
+DETAIL:  drop cascades to materialized view m
+drop cascades to view v
+drop cascades to materialized view mm
+relname
+(0 rows)
+NOTICE:  drop cascades to materialized view m
+ERROR:  relation "m" does not exist
+LINE 1: SELECT * FROM m;
+                      ^
+==== case b708412c21d2a460 drop of another kind
+ERROR:  "m" is not a table
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not a table
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not a view
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not an index
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "m" is not a sequence
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  "t" is not a materialized view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  "v" is not a materialized view
+HINT:  Use DROP VIEW to remove a view.
+ERROR:  "t" is not a materialized view
+HINT:  Use DROP TABLE to remove a table.
+ERROR:  materialized view "nosuch" does not exist
+ERROR:  schema "nosch" does not exist
+NOTICE:  materialized view "nosuch" does not exist, skipping
+NOTICE:  schema "nosch" does not exist, skipping
+ERROR:  relation "m" does not exist
+LINE 1: SELECT * FROM m;
+                      ^
+==== case db0209cd5884ea29 comments
+obj_description|col_description
+the view|its column
+(1 row)
+ERROR:  "m" is not a view
+ERROR:  "m" is not a table
+ERROR:  "t" is not a materialized view
+ERROR:  relation "nosuch" does not exist
+obj_description
+the view
+(1 row)
+obj_description
+
+(1 row)
+==== case 2fbaccfcbcb44196 the catalog
+relname|relkind|relispopulated|relhasindex|relreplident|am|relnatts|ty|relpersistence
+e|m|f|f|d|t|2|t|p
+m|m|t|t|d|t|3|t|p
+t|r|t|f|d|t|2|t|p
+v|v|t|f|n|f|3|t|p
+(4 rows)
+schemaname|matviewname|matviewowner|tablespace|hasindexes|ispopulated|definition
+public|e|postgres||f|f| SELECT a AS x,
+    b
+   FROM t;
+public|m|postgres||t|t| SELECT a,
+    b AS bb,
+    count(*) AS n
+   FROM t
+  WHERE (a > 0)
+  GROUP BY a, b;
+(2 rows)
+pg_get_viewdef|pg_get_viewdef|pg_get_viewdef
+ SELECT a,
+    b AS bb,
+    count(*) AS n
+   FROM t
+  WHERE (a > 0)
+  GROUP BY a, b;| SELECT a,
+    b AS bb,
+    count(*) AS n
+   FROM t
+  WHERE a > 0
+  GROUP BY a, b;| SELECT a AS x,
+    b
+   FROM t;
+(1 row)
+table_name|table_type
+t|BASE TABLE
+v|VIEW
+(2 rows)
+table_name
+v
+(1 row)
+table_name|column_name
+t|a
+t|b
+v|a
+v|bb
+v|n
+(5 rows)
+tablename
+t
+(1 row)
+viewname
+v
+(1 row)
+attname|attnum|atttypid|attnotnull
+tableoid|-6|oid|t
+cmax|-5|cid|t
+xmax|-4|xid|t
+cmin|-3|cid|t
+xmin|-2|xid|t
+ctid|-1|tid|t
+a|1|integer|f
+bb|2|text|f
+n|3|bigint|f
+(9 rows)
+regclass|to_regclass|pg_table_is_visible
+m||t
+(1 row)
+format_type
+integer
+text
+bigint
+(3 rows)
+==== case 83a6f5b4fc1c9368 schemas and search_path
+a
+public
+(1 row)
+a
+s
+(1 row)
+a
+public
+(1 row)
+ERROR:  relation "m" does not exist
+LINE 1: SELECT * FROM m;
+                      ^
+a
+s
+(1 row)
+schemaname|matviewname|definition
+s|m| SELECT a
+   FROM t;
+s|m2| SELECT a
+   FROM s.t;
+(2 rows)
+ERROR:  cannot change materialized view "m"
+a
+public
+(1 row)
+ERROR:  "m3" is not a table
+HINT:  Use DROP MATERIALIZED VIEW to remove a materialized view.
+ERROR:  cannot drop table s.t because other objects depend on it
+DETAIL:  materialized view s.m2 depends on table s.t
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to materialized view s.m2
+a
+1
+(1 row)
+ERROR:  cannot drop schema s because other objects depend on it
+DETAIL:  materialized view s.m depends on schema s
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+NOTICE:  drop cascades to materialized view s.m
+matviewname
+pm
+(1 row)
+==== case 17a64194746a044f queries
+g|a
+1|2
+2|4
+(2 rows)
+g|m
+1|2
+2|4
+(2 rows)
+n|sq
+1|1
+2|4
+3|9
+4|16
+5|25
+(5 rows)
+g|s|bs
+1|3|x,y
+2|7|z
+|10|x,y,z
+(3 rows)
+g
+1
+2
+3
+(3 rows)
+attname|format_type
+a|integer
+b|numeric
+c|text
+(3 rows)
+a|b|c
+1|2.5|x
+1|2.5|y
+1|2.5|z
+1|2.5|
+|1|x
+(5 rows)
+a|rn
+1|4
+2|3
+3|2
+(3 rows)
+n
+1
+2
+3
+(3 rows)
+g|a|b|yb
+1|1|x|y
+1|2|y|z
+2|3|z|
+2|4||
+(4 rows)
+g|a|m
+1|2|2
+2|4|4
+(2 rows)
+g|a
+1|12
+2|14
+(2 rows)
+g|m
+1|12
+2|14
+(2 rows)
+g|s|bs
+1|23|x,y
+2|27|z
+|50|x,y,z
+(3 rows)
+g
+1
+2
+11
+12
+13
+14
+(6 rows)
+a|rn
+11|4
+12|3
+13|2
+(3 rows)
+g|a|b|yb
+1|11|x|y
+1|12|y|z
+2|13|z|
+2|14||
+(4 rows)
+g|a|m
+1|12|12
+2|14|14
+(2 rows)
+==== case 1d2b24783c3a168a what pg_dump writes
+a|n
+1|2
+2|1
+(2 rows)
+==== case bba6015ae8a86e6e a refresh that fails on a unique index
+ERROR:  could not create unique index "mj"
+DETAIL:  Key (b)=(x) is duplicated.
+a|b
+1|x
+2|y
+(2 rows)

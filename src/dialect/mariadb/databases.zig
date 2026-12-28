@@ -268,10 +268,10 @@ pub fn showTables(s: *Parser, full: bool) Error!void {
     const like_sql: []const u8 = if (like) |l| try std.fmt.allocPrint(s.a, " AND xname LIKE {f}", .{Q{ .z = l }}) else "";
     const text = if (d.named) |n| blk: {
         const prefix = try nsp.mangle(s.a, n, "");
-        break :blk try std.fmt.allocPrintSentinel(s.a, "SELECT xname AS {f}{s} FROM (SELECT substr(name,{d}) AS xname, type FROM main.sqlite_schema WHERE type IN ('table','view') AND substr(name,1,{d})={f} COLLATE NOCASE) WHERE 1{s} ORDER BY xname COLLATE BINARY", .{
+        break :blk try std.fmt.allocPrintSentinel(s.a, "SELECT xname AS {f}{s} FROM (SELECT substr(name,{d}) AS xname, type FROM main.sqlite_schema WHERE type IN ('table','view') AND substr(name,1,{d})={f} COLLATE NOCASE AND name" ++ catalog.matview.not_companion ++ ") WHERE 1{s} ORDER BY xname COLLATE BINARY", .{
             Id{ .z = col }, type_col, prefix.len + 1, prefix.len, Q{ .z = prefix }, like_sql,
         }, 0);
-    } else try std.fmt.allocPrintSentinel(s.a, "SELECT xname AS {f}{s} FROM (SELECT name AS xname, type FROM {f}.sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name" ++ catalog.not_catalog_table ++ "{s}) WHERE 1{s} ORDER BY xname COLLATE BINARY", .{
+    } else try std.fmt.allocPrintSentinel(s.a, "SELECT xname AS {f}{s} FROM (SELECT name AS xname, type FROM {f}.sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name" ++ catalog.not_catalog_table ++ " AND name" ++ catalog.matview.not_companion ++ "{s}) WHERE 1{s} ORDER BY xname COLLATE BINARY", .{
         Id{ .z = col }, type_col, Id{ .z = d.sqlite }, if (std.ascii.eqlIgnoreCase(d.sqlite, catalog.main_schema)) notNamed(s.p.db, "name", false) else "", like_sql,
     }, 0);
     try session.lowerText(s, text);

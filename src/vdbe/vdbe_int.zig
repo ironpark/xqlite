@@ -785,6 +785,11 @@ pub const Vdbe = struct {
     /// statement gives it one (Parse.xq_param_types, sql/typing.zig):
     /// vars.len entries, .unknown where not known; empty if none is known.
     xq_param_types: []@import("../sql/types.zig").Type = &.{},
+    /// xqlite: the names of the parameters' types that Type does not tell
+    /// (typing.paramNames()): vars.len entries, or none.
+    xq_param_names: []?[]const u8 = &.{},
+    /// xqlite: Parse.xq_declared, for when it is compiled again.
+    xq_declared: []const u16 = &.{},
     /// xqlite: what the statement is (Parse.xq_command), which a protocol
     /// reports when it completes (engine.command()).
     xq_command: @import("../sql/command.zig").Command = .{ .verb = .other },
@@ -803,7 +808,10 @@ pub const Vdbe = struct {
     xq_binary_rows: bool = false,
     /// xqlite: the notices the statement reports each time it runs
     /// (Parse.xq_notices, int.Notice), in the program's memory.
+    /// After those of the statement itself (xq_own_notices), those of the
+    /// statements it ran (aux.addNotices()), until it runs again.
     xq_notices: []const int.Notice = &.{},
+    xq_own_notices: usize = 0,
     /// The current row (the n_res_column registers of OP_ResultRow), if
     /// the statement is on one.
     result_row: ?[]Mem = null,

@@ -42,6 +42,7 @@ pub const FunctionOptions = api.FunctionOptions;
 pub const Args = api.Args;
 pub const types = api.types;
 pub const pg_types = api.pg_types;
+pub const UserType = api.UserType;
 pub const display = api.display;
 pub const decimal = api.decimal;
 pub const repr = api.repr;

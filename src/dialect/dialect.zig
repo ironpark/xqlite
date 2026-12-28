@@ -177,6 +177,8 @@ pub const Failure = struct { msg: []const u8, state: int.ErrorState };
 /// statement is compiled (src/dialect/constraint.zig): the message goes
 /// into the program, so the success path costs nothing.
 pub const Constraint = struct {
+    pub const KeyColumn = struct { text: []const u8, type: ?@import("../sql/types.zig").Type };
+
     /// The error of `v` in the dialect's words, from `a` (the statement's
     /// memory); null keeps SQLite's ("UNIQUE constraint failed: t.a").
     /// The message may hold `value_mark` where the values of the key go
@@ -187,6 +189,14 @@ pub const Constraint = struct {
     foreign_key: ?Failure = null,
     /// Between the values of a key put at `value_mark`.
     value_separator: []const u8 = ", ",
+    /// The columns of an index as a message shows them, with the types of
+    /// their values; null: the message shows no values. A null hook: an
+    /// index on expressions shows none.
+    key_columns: ?*const fn (p: *Parse, idx: *int.Index) error{OutOfMemory}!?[]const KeyColumn = null,
+    /// The names of the CHECKs of a table, in the order of its list, those
+    /// without one named by the dialect; null: a CHECK without a name is
+    /// Violation.name null.
+    check_names: ?*const fn (a: std.mem.Allocator, t: *const int.Table) error{OutOfMemory}![]const []const u8 = null,
     /// Write value `m` of a key or a row put at `value_mark`, of type `t`
     /// in the catalog (null: not known), as the dialect shows it, into
     /// `out` (`gpa` for memory while it does); false, writing nothing, if
@@ -226,6 +236,9 @@ pub const Violation = struct {
     /// A foreign key: which of the table's, from 1 in the order of CREATE
     /// TABLE (MariaDB's t_ibfk_<n>).
     ordinal: u32 = 0,
+    /// The columns of a duplicate key as its DETAIL shows them
+    /// (Constraint.key_columns).
+    shown_columns: ?[]const []const u8 = null,
     /// The message may put the key's values at value_mark (of the
     /// columns of a key; a foreign key's: the child's columns, or the
     /// parent's of `referenced`).
@@ -234,6 +247,9 @@ pub const Violation = struct {
     /// The message may put the values of the whole row (of NOT NULL and
     /// CHECK) at value_mark; set as has_value.
     has_row: bool = false,
+    /// The statement makes the rows of the table anew (PostgreSQL's
+    /// REFRESH MATERIALIZED VIEW: Parse.xq_rebuild), and so its indexes.
+    rebuild: bool = false,
 
     pub const Kind = enum {
         not_null,
@@ -248,6 +264,9 @@ pub const Violation = struct {
         /// A parent row that a child row still refers to (DELETE or
         /// UPDATE of the parent).
         referenced,
+        /// A row a view WITH CHECK OPTION (`name`) does not show, written
+        /// through it.
+        view_check,
     };
 
     /// Whether the name of a CHECK is SQLite's for an unnamed one: its
@@ -289,6 +308,13 @@ pub const Hooks = struct {
     /// PRAGMA foreign_keys on while it compiles in the dialect
     /// (applyForeignKeys()).
     foreign_keys: bool = false,
+    /// A COMMIT that a deferred foreign key fails ends the transaction, by
+    /// a rollback; SQLite leaves it open.
+    commit_ends: bool = false,
+    /// The foreign keys of a row are checked in the order they were made
+    /// (PostgreSQL's triggers), so that the first one's error is reported;
+    /// SQLite checks the last one first.
+    foreign_keys_in_order: bool = false,
     /// CREATE TABLE ... AS SELECT counts the rows it inserts
     /// (Db.changes(): PostgreSQL's command tag `SELECT n`); SQLite's does
     /// not.
@@ -306,6 +332,10 @@ pub const Hooks = struct {
     /// names one cannot be used by sqlite3, so frontends should prefer
     /// mapping dialect collations to the built-in ones.
     collations: []const CollSeq = &.{},
+    /// Collations of a fixed order that a frontend puts on the terms of
+    /// the schema's text (PostgreSQL's inet). Found in every dialect, as
+    /// collation_families.
+    shared_collations: []const CollSeq = &.{},
     /// Collations whose name says what they order by, after a prefix
     /// (PostgreSQL's enums: the labels). Found in every dialect: what the
     /// engine runs itself meets them in the schema.
@@ -320,6 +350,9 @@ pub const Hooks = struct {
     /// connection's settings (PostgreSQL's client_min_messages); null for
     /// every notice.
     notice_level: ?*const fn (db: *const Sqlite3) int.Notice.Level = null,
+    /// The types the database defines (PostgreSQL's enums), for a protocol
+    /// (userTypes()).
+    user_types: ?*const fn (db: *Sqlite3, a: std.mem.Allocator) int.Error![]const UserType = null,
     /// Engine functions: functions a frontend lowers or renders a
     /// semantic node of the IR tree to (xq_like(), xq_pg_bool(),
     /// xq_coerce() ...). Unlike `functions` they are visible in every
@@ -557,10 +590,16 @@ pub const ConnState = struct {
     /// rolling it back, or part of it, drops the catalog read into
     /// memory, as SQLite's DBFLAG_SchemaChange does the schema.
     catalog_written: bool = false,
+    /// The program whose nested statements (OP_SqlExec's 0x0004) run now:
+    /// their notices are its own (aux.addNotices()).
+    notices_to: ?*@import("../vdbe/vdbe_int.zig").Vdbe = null,
     /// The types of expressions beyond the plain ones (Expr.xq_type,
     /// sql/typing.zig): kept as long as the connection, since Exprs of
     /// the schema may hold their ids.
     types: @import("../sql/typing.zig").Interner = .{},
+    /// The types a client declared of the parameters (by number - 1; 0:
+    /// not declared) of the statement being prepared (engine.prepare()).
+    declared: []const u16 = &.{},
     /// The MariaDB session: sql_mode, warnings, user variables.
     mariadb: @import("mariadb/state.zig").State = .{},
     /// The T-SQL session: variables, IDENTITY_INSERT, @@IDENTITY.
@@ -628,6 +667,33 @@ pub fn fkDeferred(p: *Parse, fk: *const int.FKey) ?bool {
     if (comptime Dialect.postgres.built()) {
         if (p.db.xq.lang.dialect == .postgres) return @import("postgres/setconstraints.zig").deferred(p, fk);
     }
+    return null;
+}
+
+/// OP_FkCounter of a statement of dialect `d` counts a deferred violation
+/// more, after `count` others, whose error is `z`
+/// (constraint.encodeError(), the connection's gpa, now the callee's).
+/// False if the dialect does not keep it.
+pub fn fkDeferredError(d: Dialect, db: *Sqlite3, count: i64, z: [:0]u8) bool {
+    if (comptime Dialect.postgres.built()) if (d == .postgres) {
+        @import("postgres/setconstraints.zig").note(db, count, z);
+        return true;
+    };
+    return false;
+}
+
+/// Whether the dialect keeps the error of one more deferred violation.
+pub fn keepsFkError(d: Dialect, db: *const Sqlite3, count: i64) bool {
+    if (comptime Dialect.postgres.built()) if (d == .postgres) return count == 0 or @import("postgres/setconstraints.zig").noting(db);
+    return false;
+}
+
+/// The error of a COMMIT of dialect `d` whose deferred foreign keys fail
+/// (constraint.encodeError(), the caller's), null: the statement's own,
+/// and the transaction stays open, as SQLite's does. PostgreSQL's
+/// transaction ends.
+pub fn fkCommitError(d: Dialect, db: *Sqlite3) error{OutOfMemory}!?[:0]u8 {
+    if (comptime Dialect.postgres.built()) if (d == .postgres) return try @import("postgres/setconstraints.zig").commitError(db);
     return null;
 }
 
@@ -804,7 +870,7 @@ pub const common_engine_functions = [_][]const FuncDef{
 };
 
 const engine_function_map = blk: {
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(500_000);
     var all: []const FuncDef = &.{};
     const tables = blk2: {
         var t: []const []const FuncDef = &common_engine_functions;
@@ -866,11 +932,33 @@ fn functionMap(comptime defs: []const FuncDef) FunctionMap {
 
 /// The dialect collation `name`, or null.
 pub fn findCollation(db: *const Sqlite3, name: []const u8) ?*const CollSeq {
+    inline for (comptime std.enums.values(Dialect)) |d| {
+        for (spec(d).hooks.shared_collations) |*c| if (ctype.eqlNoCase(c.name, name)) return c;
+    }
     if (db.xq.lang.dialect == .sqlite) return null;
     for (hooks(db).collations) |*c| {
         if (ctype.eqlNoCase(c.name, name)) return c;
     }
     return null;
+}
+
+/// A type a database defines (PostgreSQL's CREATE TYPE ... AS ENUM).
+pub const UserType = struct {
+    /// As a column is declared of it; an array of it is `name[]`.
+    name: []const u8,
+    /// As messages write it (PostgreSQL's format_type()).
+    shown: []const u8,
+    /// The numbers of the type and of its array (pg_type.oid).
+    oid: u32,
+    array: u32,
+    /// An enum's, in order.
+    labels: []const []const u8,
+};
+
+/// The types the database of the connection defines (Hooks.user_types).
+pub fn userTypes(db: *Sqlite3, a: std.mem.Allocator) int.Error![]const UserType {
+    const f = hooks(db).user_types orelse return &.{};
+    return f(db, a);
 }
 
 /// A family of collations (Hooks.collation_families): those whose name

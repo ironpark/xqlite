@@ -1,0 +1,796 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-viewdml-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 113e9360e8368fbd INSERT into a view: VALUES, a column list, defaults, RETURNING
+id|aa|b|a1
+1|5|dflt|6
+(1 row)
+id|aa|b|a1|s|aa|a1
+2|99|dflt|100|199||100
+3|7|dflt|8|15||8
+(2 rows)
+k|upper
+4|DFLT
+(1 row)
+id|aa|b|a1
+11|7|dflt|8
+12|7|dflt|8
+(2 rows)
+b|a1
+x|8
+(1 row)
+id|aa|b|a1
+1|5|dflt|6
+3|7|dflt|8
+4|9|dflt|10
+5|9|five|10
+11|7|dflt|8
+12|7|dflt|8
+21|1|dflt|2
+30|7|x|8
+(8 rows)
+id|a|b|n
+1|5|dflt|
+2|99|dflt|
+3|7|dflt|
+4|9|dflt|
+5|9|five|
+11|7|dflt|
+12|7|dflt|
+21|1|dflt|
+30|7|x|
+(9 rows)
+==== case 1cdcac3e98aa3985 INSERT into a view: DEFAULT VALUES, identity and generated columns
+a|id|twice|s
+3|1|6|1
+(1 row)
+a|id|twice|s
+5|2|10|2
+(1 row)
+a|id|twice|s
+6|3|12|3
+(1 row)
+a|id|twice|s
+8|4|16|4
+(1 row)
+a|id|twice|s
+10|1|20|1
+(1 row)
+id|a|g|s
+1|10|20|1
+2|5|10|2
+3|6|12|3
+4|8|16|4
+(4 rows)
+==== case 5564e29d76276aab INSERT into a view: a WITH, a star, a view as the source
+id|a|b|c
+101|10|8|c
+102|20|8|c
+(2 rows)
+id|a
+200|
+(1 row)
+id|a|b
+1|10|8
+2|20|8
+101|10|8
+102|20|8
+200||8
+1001|10|8
+1002|20|8
+(7 rows)
+==== case 73d199f8f89e300a INSERT into a view: ON CONFLICT
+aa|k|b|a1|aa|aa
+21|1|d|22|10|21
+30|3|d|31||30
+(2 rows)
+aa|k|b|a1
+6|1|newd|7
+(1 row)
+aa|k|b|a1
+(0 rows)
+aa|k|b|a1
+20|2||21
+(1 row)
+aa|k|b|a1
+14|2|row|15
+(1 row)
+aa|k|b|a1
+3|2|row|4
+(1 row)
+id|a|b|u
+1|6|newd|
+2|3|row|
+3|30|d|
+(3 rows)
+==== case 218d0babf556044a UPDATE of a view: SET, WHERE, RETURNING
+id|aa|b|num|a1
+1|21|one|1.50|22
+(1 row)
+id|aa|b|num|a1|was|is_now
+1|21|one!|1.50|22|one|one!
+2|20|two!|2.00|21|two|two!
+(2 rows)
+id|aa|a1
+1|100|101
+(1 row)
+id|aa|b|num|a1
+(0 rows)
+id|aa|b|num|a1
+2|3|row|4.57|4
+(1 row)
+id|aa|b|num|a1
+2|4|sub|4.57|5
+(1 row)
+id|aa|b|num|a1
+2|300|threesub|4.57|301
+(1 row)
+id|aa|b|num|a1
+(0 rows)
+id|a|b|n
+1|100|one!|1.50
+2|300|threesub|4.57
+3|30|three|3.00
+(3 rows)
+==== case dff6d64fab4420c6 UPDATE of a view: the key, NULLs, every row, none
+k|a|b|k|k
+11|1|x|1|11
+12|2||2|12
+(2 rows)
+k|a|b
+11||x
+(1 row)
+k|a|b
+12|2|
+(1 row)
+k|a|b
+(0 rows)
+k|b
+12|was null
+(1 row)
+id|a|b
+3||z
+11||x
+12|2|was null
+(3 rows)
+==== case 4f025fe555d6fde0 UPDATE of a view: FROM
+id|a|b
+1|100|one
+(1 row)
+id|a|b
+1|100|one
+2|20|two
+3|30|three
+(3 rows)
+id|a|b
+1|100|one
+2|2|cte
+3|30|three
+(3 rows)
+==== case 9cfc2159667c4e85 DELETE from a view
+id|d|b
+(0 rows)
+id|d|b|d|d
+2|40|two|40|
+(1 row)
+id|b
+1|one
+(1 row)
+b
+five
+(1 row)
+id|a|b
+3|30|three
+(1 row)
+==== case ed712975b8cd007a a view without an updatable column: only DELETE
+i|c
+2|c
+(1 row)
+id|a
+2|20
+(1 row)
+==== case 8488e73cd2ac78fd views of views
+key|d|val|txt
+1|2|1|d
+2|4|2|d
+3|6|3|d
+4|120|60|d
+(4 rows)
+key|d|val|txt
+2|4|2|d
+3|6|3|d
+(2 rows)
+key|d|val|txt|d|d
+2|6|3|d|4|6
+3|8|4|d|6|8
+(2 rows)
+key|txt
+3|q8
+(1 row)
+key|d|val|txt
+2|48|24|d
+(1 row)
+key|d|val|txt
+2|48|24|d
+(1 row)
+id|a|b
+1|1|d
+3|4|q8
+4|60|d
+(3 rows)
+==== case ae94a25dfea530bc a view of every column (SELECT *)
+id|Mixed Case|select
+1|2|x
+(1 row)
+Mixed Case|select
+|y
+(1 row)
+id|Mixed Case|select
+1|5|x1
+2|5|y2
+(2 rows)
+select
+x1
+(1 row)
+id|Mixed Case|select
+2|5|y2
+(1 row)
+==== case c7e07b0f6fe8d2da a view that names another column of the table as one it has
+id|b|a|a|b
+1|10|21|20|10
+(1 row)
+id|a|b
+1|10|21
+(1 row)
+a|b|e
+10|21|21010
+(1 row)
+id|b|a
+1|10|21
+(1 row)
+id|a|b
+1|10|21
+(1 row)
+==== case 55108abe21e94ff2 a view with the name of a schema, a temporary view
+id|a
+1|4
+2|4
+(2 rows)
+id|a
+2|5
+(1 row)
+k|a
+2|10
+3|66
+(2 rows)
+id|a
+1|4
+(1 row)
+id|a
+2|0
+3|0
+(2 rows)
+id|a
+2|0
+3|0
+(2 rows)
+==== case 055df0f0275d28e0 types through a view: numeric, date, json, jsonb, arrays, boolean
+k|num|day|ts|j|jb|ar|f|v|n2
+1|1.23|2024-02-28|2024-02-28 10:00:00|{"a": 1}|{"b": 2}|{1,2}|t|abc|2.46
+(1 row)
+k|num|day|ts|j|jb|ar|f|v|n2
+1|2.24|2024-03-01|2024-02-28 11:00:00|{"a": 1}|{"b": 2, "c": 3}|{9,2}|f|abc|4.48
+(1 row)
+k|num|day|ts|j|jb|ar|f|v|n2
+1|7.50|2020-01-01|2024-02-28 11:00:00|[1, 2]|[3]|{4,5}|t|abc|15.00
+(1 row)
+k|num|jb|ar|n2
+1|15.00|{"z": 1}|{4,5,7}|30.00
+(1 row)
+?column?|ar|day
+1|5|2020-01-01
+(1 row)
+==== case 46007bc219b09972 types through a view: errors
+ERROR:  invalid input syntax for type integer: "abc"
+LINE 1: INSERT INTO w (k, x) VALUES (1, 'abc');
+                                        ^
+ERROR:  invalid input syntax for type date: "nope"
+LINE 1: INSERT INTO w (k, d) VALUES (1, 'nope');
+                                        ^
+ERROR:  value too long for type character varying(3)
+ERROR:  null value in column "nn" of relation "t" violates not-null constraint
+DETAIL:  Failing row contains (1, null, null, null, null, null, null).
+ERROR:  new row for relation "t" violates check constraint "t_c_check"
+DETAIL:  Failing row contains (1, null, null, null, null, 1, 0).
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(1) already exists.
+ERROR:  integer out of range
+==== case 6f5751faedec77b1 a parameter of a view's column: PREPARE
+k|a|b|d
+1|2|x|2024-01-01
+(1 row)
+k|a|b|d
+2|3|y|
+(1 row)
+k|a|b|d
+1|10|x-z|2024-01-01
+(1 row)
+k
+2
+(1 row)
+id|a|b|d
+1|10|x-z|2024-01-01
+(1 row)
+==== case 67e4f6020128e7e2 data-modifying WITH on views
+k|a|b|a2
+4|4|d|8
+5|5|d|10
+(2 rows)
+k|a2|was
+1|22|10
+2|42|20
+(2 rows)
+k|a|b|a2
+103|30|d|60
+(1 row)
+count
+1
+(1 row)
+id|a|b
+1|11|silent
+2|21|d
+4|4|d
+103|30|d
+(4 rows)
+k|what
+5|gone 10
+(1 row)
+==== case ffeca7e6afb2b22c RETURNING of a view: subqueries, expressions, names
+k|a|name
+1|5|one
+2|6|two
+3|7|
+(3 rows)
+k|name|n|?column?|lit|nothing|case
+1|one|1|f|x||six
+2|two|2|t|x||
+3||2|t|x||
+(3 rows)
+k|name|a|?column?
+3||8|2
+(1 row)
+k|a|name
+1|6|one
+2|7|two
+(2 rows)
+==== case 8efb0a8f098c98e8 constraints and foreign keys through a view
+id|pid|a
+10|5|1
+20|2|1
+(2 rows)
+id|pid|a
+10|5|1
+(1 row)
+==== case 077fa74f602323d7 the command tags' rows and a transaction
+id|a
+1|1
+2|2
+(2 rows)
+id|a
+2|2
+(1 row)
+==== case e54dfbe6b8ec2d27 errors: the columns of a view
+ERROR:  column "zz" of relation "v" does not exist
+LINE 1: INSERT INTO v (id, zz) VALUES (7, 1);
+                           ^
+ERROR:  column "n" of relation "v" does not exist
+LINE 1: INSERT INTO v (id, n) VALUES (7, 1);
+                           ^
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot insert into column "d" of view "w"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  column "zz" of relation "v" does not exist
+LINE 1: UPDATE v SET zz = 1;
+                     ^
+ERROR:  column "n" of relation "v" does not exist
+LINE 1: UPDATE v SET n = 1;
+                     ^
+ERROR:  cannot update column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot update column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot update column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  cannot update column "d" of view "w"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  column "n" does not exist
+LINE 1: UPDATE v SET aa = 1 WHERE n = 1;
+                                  ^
+ERROR:  column "n" does not exist
+LINE 1: DELETE FROM v WHERE n = 1;
+                            ^
+ERROR:  column "n" does not exist
+LINE 1: UPDATE v SET aa = n;
+                          ^
+ERROR:  column "n" does not exist
+LINE 1: INSERT INTO v (id) VALUES (1) RETURNING n;
+                                                ^
+ERROR:  column "n" does not exist
+LINE 1: UPDATE v SET aa = 1 RETURNING n;
+                                      ^
+ERROR:  column reference "aa" is ambiguous
+LINE 1: ...a) VALUES (1, 5) ON CONFLICT (id) DO UPDATE SET aa = aa + 1;
+                                                                ^
+ERROR:  cannot insert into column "a1" of view "v"
+DETAIL:  View columns that are not columns of their base relation are not updatable.
+ERROR:  constraint "t_pkey" for table "v" does not exist
+ERROR:  aggregate functions are not allowed in RETURNING
+LINE 1: UPDATE v SET aa = 1 RETURNING count(*);
+                                      ^
+==== case bb043263dd106081 errors: how many values and columns
+ERROR:  INSERT has more expressions than target columns
+LINE 1: INSERT INTO v VALUES (1, 2, 3, 4);
+                                       ^
+ERROR:  INSERT has more expressions than target columns
+LINE 1: INSERT INTO v (id, a) VALUES (1, 2, 3);
+                                            ^
+ERROR:  INSERT has more target columns than expressions
+LINE 1: INSERT INTO v (id, a) VALUES (1);
+                           ^
+ERROR:  column "a" specified more than once
+LINE 1: INSERT INTO v (id, a, a) VALUES (1, 2, 3);
+                              ^
+ERROR:  INSERT has more expressions than target columns
+LINE 1: INSERT INTO v (id) SELECT id, a FROM t;
+                                      ^
+ERROR:  INSERT has more expressions than target columns
+LINE 1: INSERT INTO v SELECT *, 1 FROM t;
+                                ^
+ERROR:  number of columns does not match number of values
+LINE 1: UPDATE v SET (id, a) = (1, 2, 3);
+                               ^
+ERROR:  multiple assignments to same column "a"
+ERROR:  multiple assignments to same column "id"
+ERROR:  multiple assignments to same column "id"
+==== case d888f645c2894f0a errors: views that are not automatically updatable
+ERROR:  cannot delete from view "v_distinct"
+DETAIL:  Views containing DISTINCT are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_on"
+DETAIL:  Views containing DISTINCT are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_union"
+DETAIL:  Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot update view "v_group"
+DETAIL:  Views containing GROUP BY are not automatically updatable.
+HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+ERROR:  cannot update view "v_rollup"
+DETAIL:  Views containing GROUP BY are not automatically updatable.
+HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_having"
+DETAIL:  Views containing HAVING are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot insert into view "v_with"
+DETAIL:  Views containing WITH are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot insert into view "v_limit"
+DETAIL:  Views containing LIMIT or OFFSET are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot delete from view "v_offset"
+DETAIL:  Views containing LIMIT or OFFSET are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_agg"
+DETAIL:  Views that return aggregate functions are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot insert into view "v_window"
+DETAIL:  Views that return window functions are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot delete from view "v_srf"
+DETAIL:  Views that return set-returning functions are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_join"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_sub"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_none"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_values"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_func"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot update view "v_distinct"
+DETAIL:  Views containing DISTINCT are not automatically updatable.
+HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+ERROR:  cannot delete from view "v_distinct"
+DETAIL:  Views containing DISTINCT are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot insert into view "v_distinct"
+DETAIL:  Views containing DISTINCT are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot insert into view "v_expr"
+DETAIL:  Views that have no updatable columns are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot insert into view "v_expr"
+DETAIL:  Views that have no updatable columns are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot update view "v_expr"
+DETAIL:  Views that have no updatable columns are not automatically updatable.
+HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+==== case c81f1f0a9999ff70 errors: identity columns and system columns
+ERROR:  cannot insert a non-DEFAULT value into column "id"
+DETAIL:  Column "id" is an identity column defined as GENERATED ALWAYS.
+HINT:  Use OVERRIDING SYSTEM VALUE to override.
+ERROR:  column "id" can only be updated to DEFAULT
+DETAIL:  Column "id" is an identity column defined as GENERATED ALWAYS.
+ERROR:  column "id" can only be updated to DEFAULT
+DETAIL:  Column "id" is an identity column defined as GENERATED ALWAYS.
+ERROR:  cannot update column "rel" of view "vsys"
+DETAIL:  View columns that refer to system columns are not updatable.
+==== case 160a7e80f0c356bf errors: WHERE CURRENT OF, TRUNCATE, COPY
+ERROR:  WHERE CURRENT OF on a view is not implemented
+ERROR:  WHERE CURRENT OF on a view is not implemented
+ERROR:  "v" is not a table
+ERROR:  cannot copy from view "v"
+HINT:  Try the COPY (SELECT ...) TO variant.
+ERROR:  cannot copy to view "v"
+HINT:  To enable copying to a view, provide an INSTEAD OF INSERT trigger.
+==== case fd3b8e95fd813f1b WITH CHECK OPTION: the rows that pass
+id|a
+1|10
+2|24
+(2 rows)
+id|a
+1|11
+(1 row)
+id|a
+(0 rows)
+id|a
+1|3
+(1 row)
+id|a
+1|3
+(1 row)
+id|a|b
+2|1000|d
+3|99|d
+(2 rows)
+==== case dbc75956be0bd7ed WITH CHECK OPTION: errors
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (50, 30, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (50, null, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (50, 50, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (51, 25, d, null).
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(1) already exists.
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (-1, 30, d, null).
+ERROR:  new row violates check option for view "vl"
+DETAIL:  Failing row contains (-1, 3, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (61, 30, d, null).
+ERROR:  new row violates check option for view "vl"
+DETAIL:  Failing row contains (-61, 3, d, null).
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (70, 30, d, null).
+ERROR:  new row violates check option for view "vm"
+DETAIL:  Failing row contains (0, 3, d, null).
+ERROR:  new row violates check option for view "vn"
+DETAIL:  Failing row contains (0, 3, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 26, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 26, d, null).
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (2, 30, x, 1.50).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 99, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (60, 99, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 27, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 98, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (1, 97, d, null).
+ERROR:  new row violates check option for view "vc"
+DETAIL:  Failing row contains (9, 97, d, null).
+==== case 431a2358ffb3d223 WITH CHECK OPTION: a WHERE of subqueries and computed columns
+id|a|d
+1|1|2
+2|2|4
+(2 rows)
+id|a
+3|1
+(1 row)
+id|a
+1|1
+2|2
+3|1
+(3 rows)
+==== case 44860abb878e06e5 WITH CHECK OPTION: a WHERE of subqueries, errors
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (3, 3).
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (3, 3).
+ERROR:  new row violates check option for view "w"
+DETAIL:  Failing row contains (3, 2).
+==== case aaed183cbed2a443 the options of a view: errors
+ERROR:  WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views containing DISTINCT are not automatically updatable.
+ERROR:  WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views containing DISTINCT are not automatically updatable.
+ERROR:  WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views that have no updatable columns are not automatically updatable.
+ERROR:  invalid value for enum option "check_option": foo
+DETAIL:  Valid values are "local" and "cascaded".
+ERROR:  invalid value for enum option "check_option": true
+DETAIL:  Valid values are "local" and "cascaded".
+ERROR:  unrecognized parameter "foo"
+ERROR:  invalid value for boolean option "security_barrier": maybe
+ERROR:  parameter "check_option" specified more than once
+ERROR:  invalid value for enum option "check_option": bogus
+DETAIL:  Valid values are "local" and "cascaded".
+ERROR:  unrecognized parameter "bogus"
+ERROR:  RESET must not include values for parameters
+ERROR:  WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views that have no updatable columns are not automatically updatable.
+ERROR:  relation "nope" does not exist
+==== case d7f1934eb3cd289c the options of a view in the catalog
+relname|reloptions
+v|
+vc|{check_option=cascaded}
+vd|
+ve|
+vl|{check_option=local}
+vo|{security_barrier=false,security_invoker=true,check_option=cascaded}
+vv|
+(7 rows)
+table_name|check_option|is_updatable|is_insertable_into
+v|NONE|YES|YES
+vc|CASCADED|YES|YES
+vd|NONE|NO|NO
+ve|NONE|NO|NO
+vl|LOCAL|YES|YES
+vo|CASCADED|YES|YES
+vv|NONE|NO|NO
+(7 rows)
+table_name|is_insertable_into
+t|YES
+v|YES
+vc|YES
+vd|NO
+ve|NO
+vl|YES
+vo|YES
+vv|NO
+(8 rows)
+table_name|column_name|is_updatable
+t|id|YES
+t|a|YES
+v|id|YES
+v|a|YES
+vc|id|YES
+vc|a|YES
+vd|a|NO
+ve|i|NO
+vl|id|YES
+vl|a|YES
+vo|id|YES
+vo|e|NO
+vv|a|NO
+(13 rows)
+relname|pg_relation_is_updatable|pg_relation_is_updatable
+t|28|28
+v|28|28
+vc|28|28
+vd|0|0
+ve|16|16
+vl|28|28
+vo|28|28
+vv|0|0
+(8 rows)
+pg_column_is_updatable|pg_column_is_updatable|pg_column_is_updatable
+t|f|t
+(1 row)
+pg_get_viewdef
+ SELECT id,
+    a
+   FROM t
+  WHERE (a < 5);
+(1 row)
+==== case d060e50be99fe42e ALTER VIEW SET and RESET, CREATE OR REPLACE VIEW
+reloptions
+{security_barrier=true,check_option=local}
+(1 row)
+reloptions
+{check_option=cascaded,security_barrier=false}
+(1 row)
+reloptions
+{check_option=cascaded}
+(1 row)
+reloptions
+
+(1 row)
+check_option
+CASCADED
+(1 row)
+check_option
+NONE
+(1 row)
+id|a
+1|10
+2|20
+3|30
+(3 rows)
+==== case ea8211c0a04ec21c MERGE into a view of a view, OLD and NEW, WITH CHECK OPTION
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (2, null, d).
+id|a|b
+1|10|d
+2|20|d
+3|30|d
+(3 rows)
+ERROR:  new row violates check option for view "w"
+DETAIL:  Failing row contains (1001, 3, d).
+==== case a435d034305f5b17 a view on a materialized view
+ERROR:  cannot insert into view "v"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable inserting into the view, provide an INSTEAD OF INSERT trigger or an unconditional ON INSERT DO INSTEAD rule.
+ERROR:  cannot update view "v"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable updating the view, provide an INSTEAD OF UPDATE trigger or an unconditional ON UPDATE DO INSTEAD rule.
+ERROR:  cannot delete from view "v"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view, provide an INSTEAD OF DELETE trigger or an unconditional ON DELETE DO INSTEAD rule.
+ERROR:  cannot delete from view "v"
+DETAIL:  Views that do not select from a single table or view are not automatically updatable.
+HINT:  To enable deleting from the view using MERGE, provide an INSTEAD OF DELETE trigger.
+table_name|is_updatable|is_insertable_into
+v|NO|NO
+(1 row)
+relname|pg_relation_is_updatable
+m|0
+t|28
+v|0
+(3 rows)
+ERROR:  WITH CHECK OPTION is supported only on automatically updatable views
+HINT:  Views that do not select from a single table or view are not automatically updatable.
+relname|relkind|reloptions
+m|m|
+t|r|
+v|v|
+(3 rows)
+==== case f936faa012a447f2 a materialized view of a view with options
+ERROR:  new row violates check option for view "v"
+DETAIL:  Failing row contains (11, x).
+a|b
+3|y
+(1 row)
+a|b
+1|x
+2|y
+(2 rows)
+a|b
+1|x
+3|y
+(2 rows)
+ERROR:  cannot drop view v because other objects depend on it
+DETAIL:  materialized view m depends on view v
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.

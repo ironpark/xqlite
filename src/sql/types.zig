@@ -56,6 +56,12 @@ pub const Logical = enum {
     json,
     /// PostgreSQL's binary JSON (its text form on the wire).
     jsonb,
+    /// PostgreSQL's network addresses: an address with a netmask length,
+    /// a network, the MAC addresses of 6 and 8 bytes.
+    inet,
+    cidr,
+    macaddr,
+    macaddr8,
     /// An array (PostgreSQL's `integer[]`) of elements of `Type.element`,
     /// whose parameters (a `varchar(20)[]`'s length) are the type's own;
     /// stored as its text (`{1,2,NULL}`).
@@ -266,6 +272,11 @@ const common = std.StaticStringMap(Logical).initComptime([_]Entry{
     .{ "jsonb", .jsonb },
 });
 
+/// PostgreSQL's names of its network addresses.
+const network_names = std.StaticStringMap(Logical).initComptime([_]Entry{
+    .{ "inet", .inet }, .{ "cidr", .cidr }, .{ "macaddr", .macaddr }, .{ "macaddr8", .macaddr8 },
+});
+
 /// The type of `base` (lower case, without arguments) in `dialect`.
 fn lookup(dialect: Dialect, base: []const u8) Logical {
     // Where the dialects differ.
@@ -292,6 +303,7 @@ fn lookup(dialect: Dialect, base: []const u8) Logical {
         .postgres => {
             if (std.mem.eql(u8, base, "float")) return .float8;
             if (std.mem.eql(u8, base, "oid")) return .int4;
+            if (network_names.get(base)) |l| return l;
         },
     }
     if (std.mem.startsWith(u8, base, "interval")) return .interval;
@@ -331,6 +343,9 @@ test "parse: the declared types of each dialect" {
     try T.expect(.postgres, "oid", .{ .logical = .int4, .oid = true });
     try T.expect(.postgres, "oid[]", .{ .logical = .array, .element = .int4, .oid = true });
     try T.expect(.postgres, "oidvector", .{ .logical = .array, .element = .int4, .oid = true, .vector = true });
+    try T.expect(.postgres, "INET", .{ .logical = .inet });
+    try T.expect(.postgres, "cidr[]", .{ .logical = .array, .element = .cidr });
+    try T.expect(.mariadb, "INET", .{ .logical = .unknown });
     try T.expect(.postgres, "name[]", .{ .logical = .array });
     try T.expect(.sqlite, "integer[]", .{ .logical = .int8 });
 }

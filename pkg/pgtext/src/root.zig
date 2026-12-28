@@ -3,7 +3,10 @@
 
 /// Arrays: array_in()'s syntax read, array_out()'s written.
 pub const array = @import("array.zig");
+/// Network addresses: inet, cidr, macaddr and macaddr8.
+pub const net = @import("net.zig");
 
 test {
     _ = array;
+    _ = net;
 }

@@ -54,6 +54,8 @@ const json = @import("json.zig");
 const jsonb_bin = @import("json").jsonb;
 const datetime = @import("datetime.zig");
 const like = @import("../like.zig");
+const inet = @import("inet.zig");
+const net = @import("pgtext").net;
 
 const Context = dfunc.Context;
 const Mem = dfunc.Mem;
@@ -87,6 +89,10 @@ pub const Elem = enum(u8) {
     uuid,
     json,
     jsonb,
+    inet,
+    cidr,
+    macaddr,
+    macaddr8,
 
     pub fn of(l: Logical) Elem {
         return switch (l) {
@@ -109,6 +115,10 @@ pub const Elem = enum(u8) {
             .uuid => .uuid,
             .json => .json,
             .jsonb => .jsonb,
+            .inet => .inet,
+            .cidr => .cidr,
+            .macaddr => .macaddr,
+            .macaddr8 => .macaddr8,
         };
     }
 
@@ -133,6 +143,7 @@ pub const Elem = enum(u8) {
             .uuid => "uuid",
             .json => "json",
             .jsonb => "jsonb",
+            .inet, .cidr, .macaddr, .macaddr8 => @tagName(e),
         };
     }
 
@@ -236,7 +247,7 @@ pub fn restyleIntervals(gpa: Allocator, z: []const u8, style: datetime.IntervalS
 // ======================================================= element values
 
 /// An error of an element's input: its SQLSTATE and message.
-pub const Fail = struct { state: *const [5]u8, msg: []const u8 };
+pub const Fail = struct { state: *const [5]u8, msg: []const u8, detail: ?[]const u8 = null };
 
 pub const ElemError = error{ Invalid, OutOfMemory };
 
@@ -301,10 +312,29 @@ pub fn elemIn(a: Allocator, e: Elem, z: []const u8, fail: *Fail) ElemError![]con
                 else => return invalid(a, e, z, fail),
             };
         },
+        .inet, .cidr => {
+            const kind: net.Kind = if (e == .inet) .inet else .cidr;
+            const v = net.parse(z, kind) orelse return invalid(a, e, z, fail);
+            if (kind == .cidr and !net.isNetwork(v)) {
+                fail.* = .{ .state = "22P02", .msg = try std.fmt.allocPrint(a, "invalid cidr value: \"{s}\"", .{z}), .detail = inet.host_bits };
+                return error.Invalid;
+            }
+            var buf: [net.max_len]u8 = undefined;
+            return a.dupe(u8, net.format(&buf, v, kind));
+        },
+        inline .macaddr, .macaddr8 => |m| {
+            const v = net.parseMac(z, if (m == .macaddr) 6 else 8) catch |err| switch (err) {
+                error.Syntax => return invalid(a, e, z, fail),
+                error.Octet => return failed(fail, "22003", try std.fmt.allocPrint(a, "invalid octet value in \"macaddr\" value: \"{s}\"", .{z})),
+            };
+            var buf: [net.max_len]u8 = undefined;
+            return a.dupe(u8, net.formatMac(&buf, &v));
+        },
         .date, .time, .timestamp, .timestamptz, .interval => {
             var buf: datetime.Buf = undefined;
             const out = dateIn(e, t, &buf) catch |err| {
                 fail.state = if (err == error.Syntax) "22007" else "22008";
+                fail.detail = null;
                 fail.msg = if (err == error.Syntax)
                     try std.fmt.allocPrint(a, "invalid input syntax for type {s}: \"{s}\"", .{ e.typeName(), z })
                 else
@@ -329,6 +359,11 @@ fn dateIn(e: Elem, t: []const u8, buf: *datetime.Buf) datetime.Error![]const u8 
 
 fn invalid(a: Allocator, e: Elem, z: []const u8, fail: *Fail) ElemError {
     fail.* = .{ .state = "22P02", .msg = try std.fmt.allocPrint(a, "invalid input syntax for type {s}: \"{s}\"", .{ e.typeName(), z }) };
+    return error.Invalid;
+}
+
+fn failed(fail: *Fail, state: *const [5]u8, msg: []const u8) ElemError {
+    fail.* = .{ .state = state, .msg = msg };
     return error.Invalid;
 }
 
@@ -469,6 +504,7 @@ pub fn compareElems(e: Elem, x: []const u8, y: []const u8) std.math.Order {
     switch (e) {
         .int2, .int4, .int8, .float4, .float8, .numeric => if (compareNumbers(x, y)) |o| return o,
         .interval => return datetime.collateInterval(null, x, y),
+        .inet, .cidr => return inet.collate(null, x, y),
         .unknown => if (compareNumbers(x, y)) |o| return o,
         else => {},
     }
@@ -512,6 +548,8 @@ fn compareValue(a: Allocator, c: Code, m: *Mem, z: []const u8, fail: *Fail) Elem
         const x = api.valueText(m) orelse return error.OutOfMemory;
         return simd.order(x, z);
     }
+    // (An inet met by cidrs is no cidr: both as addresses.)
+    if (c.elem == .cidr) return inet.collate(null, api.valueText(m) orelse return error.OutOfMemory, z);
     const x = (try valueElem(a, c, m, fail)).?;
     return compareElems(c.elem, x, z);
 }
@@ -566,7 +604,7 @@ const Call = struct {
     fn failed(c: *Call, err: ElemError, fail: Fail) void {
         switch (err) {
             error.OutOfMemory => c.oom(),
-            error.Invalid => api.resultErrorState(c.ctx, .{ .sqlstate = fail.state.* }, fail.msg),
+            error.Invalid => api.resultErrorFields(c.ctx, .{ .sqlstate = fail.state.* }, .{ .message = fail.msg, .detail = fail.detail }),
         }
     }
 
@@ -1420,25 +1458,25 @@ fn recordFunc(c: *Call, argv: []*Mem) void {
 // ============================================================ collations
 
 /// Arrays in PostgreSQL's order: element by element (NULL after every
-/// value), then the shorter first; of numbers by value (`_num`), else by
-/// text.
-fn collateImpl(x: []const u8, y: []const u8, el: Elem) std.math.Order {
+/// value), then the shorter first; of numbers by value (`_num`), of an
+/// enum by its labels (`by`: its collation), else by text.
+fn collateImpl(x: []const u8, y: []const u8, el: Elem, by: ?[]const u8) std.math.Order {
     // Small arrays in a buffer on the stack, others (or when it is too
     // small) in pages.
     var buf: [4096]u8 = undefined;
     var fba: std.heap.FixedBufferAllocator = .init(&buf);
-    if (collateIn(fba.allocator(), x, y, el)) |o| return o else |_| {}
+    if (collateIn(fba.allocator(), x, y, el, by)) |o| return o else |_| {}
     var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena.deinit();
-    return collateIn(arena.allocator(), x, y, el) catch simd.order(x, y);
+    return collateIn(arena.allocator(), x, y, el, by) catch simd.order(x, y);
 }
 
-fn collateIn(a: Allocator, x: []const u8, y: []const u8, el: Elem) error{OutOfMemory}!std.math.Order {
+fn collateIn(a: Allocator, x: []const u8, y: []const u8, el: Elem, by: ?[]const u8) error{OutOfMemory}!std.math.Order {
     const ax = parse(a, x, true) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else simd.order(x, y);
     const ay = parse(a, y, true) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else simd.order(x, y);
     const n = @min(ax.elems.len, ay.elems.len);
     for (ax.elems[0..n], ay.elems[0..n]) |ex, ey| {
-        const o: std.math.Order = if (ex == null and ey == null) .eq else if (ex == null) .gt else if (ey == null) .lt else compareElems(el, ex.?, ey.?);
+        const o: std.math.Order = if (ex == null and ey == null) .eq else if (ex == null) .gt else if (ey == null) .lt else if (by) |name| enums.order(name, ex.?, ey.?) else compareElems(el, ex.?, ey.?);
         if (o != .eq) return o;
     }
     if (ax.elems.len != ay.elems.len) return std.math.order(ax.elems.len, ay.elems.len);
@@ -1451,15 +1489,35 @@ fn collateIn(a: Allocator, x: []const u8, y: []const u8, el: Elem) error{OutOfMe
 }
 
 pub fn collateText(_: ?*anyopaque, x: []const u8, y: []const u8) std.math.Order {
-    return collateImpl(x, y, .text);
+    return collateImpl(x, y, .text, null);
 }
 
 pub fn collateNumber(_: ?*anyopaque, x: []const u8, y: []const u8) std.math.Order {
-    return collateImpl(x, y, .numeric);
+    return collateImpl(x, y, .numeric, null);
 }
+
+/// Arrays of inet or cidr (inet.zig's order).
+pub fn collateInet(_: ?*anyopaque, x: []const u8, y: []const u8) std.math.Order {
+    return collateImpl(x, y, .inet, null);
+}
+
+/// Arrays of the enum whose collation is `name` (enums.zig).
+pub fn collateEnum(name: []const u8, x: []const u8, y: []const u8) std.math.Order {
+    return collateImpl(x, y, .text, name);
+}
+
+const enums = @import("enums.zig");
 
 pub const collation_text = "xq_pg_array";
 pub const collation_number = "xq_pg_array_num";
+pub const collation_inet = "xq_pg_array_inet";
+pub const collations = [_][:0]const u8{ collation_text, collation_number, collation_inet };
+
+/// Whether `z` names a collation of arrays.
+pub fn isCollation(z: []const u8) bool {
+    for (collations) |c| if (std.ascii.eqlIgnoreCase(z, c)) return true;
+    return false;
+}
 
 // ============================================================== tables
 

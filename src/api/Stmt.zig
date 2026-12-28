@@ -163,6 +163,12 @@ pub fn parameterType(s: *const Stmt, i: usize) ?types.Type {
     return engine.paramType(s.vm, i);
 }
 
+/// The name of the type of parameter `i` (1-based) where it is one of the
+/// database (engine.paramTypeName()): "mood".
+pub fn parameterTypeName(s: *const Stmt, i: usize) ?[]const u8 {
+    return engine.paramTypeName(s.vm, i);
+}
+
 /// The index of the parameter named `name` (prefix included), or null.
 pub fn parameterIndex(s: *const Stmt, name: []const u8) ?usize {
     const i = engine.bindParameterIndex(s.vm, name);
@@ -263,6 +269,11 @@ pub const Notice = engine.Notice;
 /// client to leave out. Empty in SQLite's dialect.
 pub fn notices(s: *const Stmt) []const Notice {
     return engine.notices(s.vm);
+}
+
+/// Those of notices() that are of the statements it ran.
+pub fn stepNotices(s: *const Stmt) []const Notice {
+    return engine.stepNotices(s.vm);
 }
 
 /// How many times a schema change has recompiled the statement

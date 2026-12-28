@@ -317,7 +317,7 @@ test "pg: operators of dates, timestamps and intervals" {
     try c.expectRows("SELECT * FROM ev_short ORDER BY id", "1\n2\n");
     try c.exec("CREATE TABLE span (a date, b date CHECK (b - a <= 7))");
     try c.exec("INSERT INTO span VALUES ('2024-01-01', '2024-01-08')");
-    try c.expectError("INSERT INTO span VALUES ('2024-01-01', '2024-01-09')", "new row for relation \"span\" violates check constraint \"span_b_check\"\nDETAIL:  Failing row contains (2024-01-01, 2024-01-09).");
+    try c.expectError("INSERT INTO span VALUES ('2024-01-01', '2024-01-09')", "new row for relation \"span\" violates check constraint \"span_check\"\nDETAIL:  Failing row contains (2024-01-01, 2024-01-09).");
     main_mod.setDialect(c.db, .sqlite);
     try c.expectRows("SELECT id FROM ev_short ORDER BY id", "1\n2\n");
     try c.expectRows("SELECT next FROM ev_next WHERE id = 1", "2024-02-01\n");
@@ -335,7 +335,7 @@ test "pg: operators of dates, timestamps and intervals" {
     try c.expectError("SELECT d + ts FROM ev", "operator does not exist: date + timestamp without time zone\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.");
     try c.expectError("SELECT true + 1", "operator does not exist: boolean + integer\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.");
     try c.expectError("SELECT 1.5::float8 % 2", "operator does not exist: double precision % integer\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.");
-    try c.expectError("SELECT -'a'::text", "operator does not exist: - text\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.");
+    try c.expectError("SELECT -'a'::text", "operator does not exist: - text\nHINT:  No operator matches the given name and argument type. You might need to add an explicit type cast.");
     try c.expectError("SELECT date '2024-01-01' + '1 day'", "operator is not unique: date + unknown\nHINT:  Could not choose a best candidate operator. You might need to add explicit type casts.");
     // Bad values, results out of range.
     try c.expectError("SELECT d + interval 'abc' FROM ev", "invalid input syntax for type interval: \"abc\"");
@@ -777,7 +777,7 @@ test "pg: SERIAL and IDENTITY" {
     try c.exec("DROP TABLE g");
     try c.expectRows("SELECT name FROM xq_sequence", "s_id_seq\n");
     try c.expectRows("SELECT count(*) FROM xq_catalog WHERE tbl = 'g'", "0\n");
-    try c.expectError("CREATE TABLE bad (id serial GENERATED ALWAYS AS IDENTITY)", "multiple default values specified for column \"id\" of table \"bad\"");
+    try c.expectError("CREATE TABLE bad (id serial GENERATED ALWAYS AS IDENTITY)", "both default and identity specified for column \"id\" of table \"bad\"");
     try c.expectError("CREATE TABLE bad (id text GENERATED ALWAYS AS IDENTITY)", "identity column type must be smallint, integer, or bigint");
 }
 
@@ -819,7 +819,7 @@ test "pg: DDL" {
         \\);
     );
     try c.expectRows("SELECT sql FROM sqlite_schema WHERE name = 'child'",
-        \\CREATE TABLE "child"("id" INTEGER CONSTRAINT "integer out of range" CHECK(("id" BETWEEN -2147483648 AND 2147483647)), "parent_id" INTEGER REFERENCES "parent"("id") ON DELETE CASCADE CONSTRAINT "integer out of range" CHECK(("parent_id" BETWEEN -2147483648 AND 2147483647)), "qty" INTEGER CONSTRAINT "child_qty_check" CHECK(("qty" > 0)) DEFAULT (1) CONSTRAINT "integer out of range" CHECK(("qty" BETWEEN -2147483648 AND 2147483647)), "label" TEXT COLLATE BINARY, "total" INTEGER GENERATED ALWAYS AS (("qty" * 2)) STORED CONSTRAINT "integer out of range" CHECK(("total" BETWEEN -2147483648 AND 2147483647)), CONSTRAINT "child_pk" PRIMARY KEY("id"), UNIQUE("parent_id", "label"), CONSTRAINT "child_check" CHECK(("id" > 0))) STRICT
+        \\CREATE TABLE "child"("id" INTEGER CONSTRAINT "integer out of range" CHECK(("id" BETWEEN -2147483648 AND 2147483647)), "parent_id" INTEGER REFERENCES "parent"("id") ON DELETE CASCADE CONSTRAINT "integer out of range" CHECK(("parent_id" BETWEEN -2147483648 AND 2147483647)), "qty" INTEGER CONSTRAINT "child_qty_check" CHECK(("qty" > 0)) DEFAULT (1) CONSTRAINT "integer out of range" CHECK(("qty" BETWEEN -2147483648 AND 2147483647)), "label" TEXT COLLATE BINARY, "total" INTEGER GENERATED ALWAYS AS (("qty" * 2)) STORED CONSTRAINT "integer out of range" CHECK(("total" BETWEEN -2147483648 AND 2147483647)), CONSTRAINT "child_pk" PRIMARY KEY("id"), UNIQUE("parent_id", "label"), CONSTRAINT "child_id_check" CHECK(("id" > 0))) STRICT
         \\
     );
     try c.exec("CREATE TABLE IF NOT EXISTS child (x int)");
@@ -830,7 +830,7 @@ test "pg: DDL" {
     try c.expectError("INSERT INTO child (id, parent_id, label) VALUES (1, 1, 'b')", "duplicate key value violates unique constraint \"child_pk\"\nDETAIL:  Key (id)=(1) already exists.");
     try c.expectError("INSERT INTO child (id, parent_id, label) VALUES (2, 1, 'a')", "duplicate key value violates unique constraint \"child_parent_id_label_key\"\nDETAIL:  Key (parent_id, label)=(1, a) already exists.");
     try c.expectError("INSERT INTO child (id, parent_id) VALUES (2, 9)", "insert or update on table \"child\" violates foreign key constraint \"child_parent_id_fkey\"\nDETAIL:  Key (parent_id)=(9) is not present in table \"parent\".");
-    try c.expectError("INSERT INTO child (id) VALUES (-1)", "new row for relation \"child\" violates check constraint \"child_check\"\nDETAIL:  Failing row contains (-1, null, 1, null, 2).");
+    try c.expectError("INSERT INTO child (id) VALUES (-1)", "new row for relation \"child\" violates check constraint \"child_id_check\"\nDETAIL:  Failing row contains (-1, null, 1, null, 2).");
     // Indexes: PostgreSQL's names when none is given.
     try c.exec("CREATE INDEX ON child (qty); CREATE INDEX ON child (qty); CREATE UNIQUE INDEX IF NOT EXISTS lbl ON child (lower(label)) WHERE label IS NOT NULL");
     try c.exec("CREATE INDEX CONCURRENTLY child_lbl_desc ON child USING btree (label DESC NULLS LAST)");
@@ -853,7 +853,8 @@ test "pg: DDL" {
     try c.exec("CREATE VIEW v AS SELECT id, qty * 10, upper(label) FROM kid WHERE label ILIKE 'A%' ORDER BY id");
     try c.expectColumns("SELECT * FROM v", "id|?column?|upper");
     try c.expectRows("SELECT * FROM v", "1|10|A\n");
-    try c.exec("CREATE OR REPLACE VIEW v (a, b) AS SELECT 1, 2");
+    try c.expectError("CREATE OR REPLACE VIEW v (a, b) AS SELECT 1, 2", "cannot drop columns from view");
+    try c.exec("DROP VIEW v; CREATE OR REPLACE VIEW v (a, b) AS SELECT 1, 2");
     try c.expectRows("SELECT a, b FROM v", "1|2\n");
     try c.exec("CREATE OR REPLACE VIEW w AS SELECT code FROM parent");
     try c.expectRows("SELECT * FROM w", "p\n");
@@ -971,7 +972,7 @@ test "pg: ADD PRIMARY KEY and UNIQUE, DROP CONSTRAINT of a key" {
     try c.exec("CREATE TABLE t (a int, b text, c int UNIQUE); INSERT INTO t VALUES (5, 'x', 1), (3, 'y', 2), (NULL, 'z', 3)");
     try expectErrorCode(&c, "ALTER TABLE t ADD PRIMARY KEY (a)", "column \"a\" of relation \"t\" contains null values", RC.CONSTRAINT_NOTNULL);
     try c.exec("UPDATE t SET a = 5 WHERE a IS NULL");
-    try expectErrorState(&c, "ALTER TABLE t ADD PRIMARY KEY (a)", "could not create unique index \"t_pkey\"", "23505");
+    try expectErrorState(&c, "ALTER TABLE t ADD PRIMARY KEY (a)", "could not create unique index \"t_pkey\"\nDETAIL:  Key (a)=(5) is duplicated.", "23505");
     try expectIntact(&c, "t", "sqlite_autoindex_t_1|1\n");
     try c.exec("DELETE FROM t WHERE b = 'z'; ALTER TABLE t ADD PRIMARY KEY (a)");
     try expectErrorState(&c, "ALTER TABLE t ADD PRIMARY KEY (b)", "multiple primary keys for table \"t\" are not allowed", "42P16");
@@ -998,7 +999,7 @@ test "pg: constraints keep their names when a column or the table is renamed" {
     var c: Conn = undefined;
     try openPg(&c);
     defer c.close();
-    try c.exec("CREATE TABLE t (a int, b int, c int, CONSTRAINT p PRIMARY KEY (a, b), CONSTRAINT f FOREIGN KEY (b) REFERENCES t (c)); ALTER TABLE t ADD CONSTRAINT u UNIQUE (c)");
+    try c.exec("CREATE TABLE t (a int, b int, c int, CONSTRAINT p PRIMARY KEY (a, b)); ALTER TABLE t ADD CONSTRAINT u UNIQUE (c), ADD CONSTRAINT f FOREIGN KEY (b) REFERENCES t (c)");
     try c.exec("ALTER TABLE t RENAME b TO z; ALTER TABLE t RENAME c TO y; ALTER TABLE t RENAME TO s; INSERT INTO s VALUES (1, 2, 2)");
     try c.expectRows("SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 's'::regclass AND contype <> 'n' ORDER BY 1", "f|FOREIGN KEY (z) REFERENCES s(y)\np|PRIMARY KEY (a, z)\nu|UNIQUE (y)\n");
     try expectErrorState(&c, "INSERT INTO s VALUES (2, 2, 2)", "duplicate key value violates unique constraint \"u\"\nDETAIL:  Key (y)=(2) already exists.", "23505");
@@ -1173,7 +1174,7 @@ test "pg: enum types" {
     try c.expectRows("SELECT name, m, n FROM p ORDER BY name", "a|ok|NULL\nb|happy|sad\n");
     try c.expectRows("SELECT 'sad'::mood, CAST('ok' AS mood)", "sad|ok\n");
     try expectErrorState(&c, "SELECT 'meh'::mood", "invalid input value for enum mood: \"meh\"", "22P02");
-    try expectErrorState(&c, "INSERT INTO p (m) VALUES ('meh')", "invalid input value for enum mood", "22P02");
+    try expectErrorState(&c, "INSERT INTO p (m) VALUES ('meh')", "invalid input value for enum mood: \"meh\"", "22P02");
     try expectErrorState(&c, "CREATE TYPE mood AS ENUM ('x')", "type \"mood\" already exists", "42710");
     try c.expectError("CREATE TYPE m2 AS ENUM ('x', 'x')", "enum label \"x\" used more than once");
     // ADD VALUE, RENAME VALUE: the CHECK of every column of the type.
@@ -1183,14 +1184,77 @@ test "pg: enum types" {
     try c.exec("ALTER TYPE mood RENAME VALUE 'happy' TO 'glad'");
     try c.expectRows("SELECT name, m FROM p ORDER BY name", "a|ok\nb|glad\nc|meh\n");
     try c.expectRows("SELECT value FROM xq_catalog WHERE tbl = '' AND col = 'mood' AND key = 'enum'", "[\"sad\",\"meh\",\"ok\",\"glad\"]\n");
-    try c.expectError("INSERT INTO p (o) VALUES ('happy')", "invalid input value for enum mood");
+    try c.expectError("INSERT INTO p (o) VALUES ('happy')", "invalid input value for enum mood: \"happy\"");
     try c.expectError("ALTER TYPE mood ADD VALUE 'x' AFTER 'nosuch'", "\"nosuch\" is not an existing enum label");
-    // DROP TYPE: not while a column is of it.
-    try expectErrorState(&c, "DROP TYPE mood", "cannot drop type mood because other objects depend on it\nDETAIL:  column m of table p depends on type mood\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
-    try c.exec("DROP TABLE p; DROP TYPE mood; DROP TYPE IF EXISTS mood");
+    // DROP TYPE: not while something is of it, but with CASCADE.
+    try expectErrorState(&c, "DROP TYPE mood", "cannot drop type mood because other objects depend on it\nDETAIL:  column o of table p depends on type mood\ncolumn n of table p depends on type mood\ncolumn m of table p depends on type mood\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try c.exec("DROP TYPE mood CASCADE; DROP TYPE IF EXISTS mood");
+    try c.expectRows("SELECT * FROM p ORDER BY name", "a\nb\nc\n");
+    try c.exec("DROP TABLE p");
     try c.expectError("DROP TYPE mood", "type \"mood\" does not exist");
     try c.expectError("SELECT 'x'::mood", "type \"mood\" does not exist");
     try c.exec("PRAGMA integrity_check");
+}
+
+test "pg: enum types in the catalog" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy'); CREATE TYPE \"Odd\" AS ENUM ('b'); CREATE TABLE p (n int, m mood, ms mood[])");
+    try c.expectRows("SELECT typname, typtype, typcategory, typelem = 'mood'::regtype, typarray = 'mood[]'::regtype FROM pg_type WHERE typname IN ('mood', '_mood') ORDER BY typname DESC", "mood|e|E|0|1\n_mood|b|A|1|0\n");
+    try c.expectRows("SELECT enumlabel, enumsortorder FROM pg_enum WHERE enumtypid = 'mood'::regtype ORDER BY enumsortorder", "sad|1.0\nok|2.0\nhappy|3.0\n");
+    try c.expectRows("SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'p'::regclass AND attnum > 0 ORDER BY attnum", "n|integer\nm|mood\nms|mood[]\n");
+    try c.expectRows("SELECT pg_typeof('ok'::mood), pg_typeof('{ok}'::mood[]), to_regtype('\"Odd\"')::text, to_regtype('odd')", "mood|mood[]|\"Odd\"|NULL\n");
+    try c.expectRows("SELECT data_type, udt_name FROM information_schema.columns WHERE table_name = 'p' ORDER BY ordinal_position", "integer|int4\nUSER-DEFINED|mood\nARRAY|_mood\n");
+    // Another connection, and other types made and dropped: the OIDs stay.
+    var b: Conn = undefined;
+    try b.openOn(c.mem);
+    defer b.close();
+    main_mod.setDialect(b.db, .postgres);
+    const same = "SELECT count(*) FROM keep WHERE a = 'mood'::regtype::oid AND b = 'mood[]'::regtype::oid";
+    try c.exec("CREATE TABLE keep (a oid, b oid); INSERT INTO keep SELECT oid, typarray FROM pg_type WHERE typname = 'mood'");
+    try b.expectRows(same, "1\n");
+    try b.exec("DROP TYPE \"Odd\"; CREATE TYPE aaa AS ENUM ('x'); CREATE TABLE aaaa (x aaa); ALTER TYPE mood ADD VALUE 'meh'");
+    try c.expectRows(same, "1\n");
+}
+
+test "pg: arrays of enums, enum_range() and labels renamed in definitions" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy')");
+    try c.exec("CREATE TABLE p (n int, m mood DEFAULT 'ok', ms mood[] DEFAULT '{ok}', CONSTRAINT c1 CHECK (m <> 'sad'))");
+    try c.exec("INSERT INTO p VALUES (1, 'ok', '{ok,sad}'), (2, 'happy', '{sad,happy}'), (3, NULL, '{happy}')");
+    try c.expectRows("SELECT n FROM p ORDER BY ms", "2\n1\n3\n");
+    try c.expectRows("SELECT n FROM p WHERE ms > '{ok}' ORDER BY n", "1\n3\n");
+    try c.expectRows("SELECT max(ms) FROM p", "{happy}\n");
+    try c.expectRows("SELECT n FROM p WHERE 'sad' = ANY (ms) ORDER BY n", "1\n2\n");
+    try c.expectRows("SELECT enum_first(NULL::mood), enum_last(m), enum_range(m), enum_range('ok'::mood, NULL) FROM p WHERE n = 1", "sad|happy|{sad,ok,happy}|{ok,happy}\n");
+    try expectErrorState(&c, "INSERT INTO p (ms) VALUES ('{ok,bad}')", "invalid input value for enum mood: \"bad\"", "22P02");
+    try expectErrorState(&c, "UPDATE p SET m = 'bad' WHERE n = 99", "invalid input value for enum mood: \"bad\"", "22P02");
+    try c.exec("CREATE INDEX p1 ON p (n) WHERE m = 'ok'; CREATE INDEX p2 ON p (ms)");
+    try c.exec("CREATE VIEW v AS SELECT n, m, ms FROM p WHERE m = 'ok' OR ms = '{happy}'");
+    try c.expectRows("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'c1'", "CHECK ((m <> 'sad'::mood))\n");
+    // Everything compared with the label goes on being so.
+    try c.exec("ALTER TYPE mood RENAME VALUE 'ok' TO 'fine'; ALTER TYPE mood RENAME VALUE 'happy' TO 'it''s'");
+    try c.expectRows("SELECT * FROM v ORDER BY n", "1|fine|{fine,sad}\n3|NULL|{it's}\n");
+    try c.expectRows("SELECT pg_get_viewdef('v')", " SELECT n,\n    m,\n    ms\n   FROM p\n  WHERE ((m = 'fine'::mood) OR (ms = '{it''s}'::mood[]));\n");
+    try c.expectRows("SELECT indexdef FROM pg_indexes WHERE indexname = 'p1'", "CREATE INDEX p1 ON public.p USING btree (n) WHERE (m = 'fine'::mood)\n");
+    try c.exec("ALTER TYPE mood RENAME VALUE 'sad' TO 'blue'; INSERT INTO p (n) VALUES (4)");
+    try c.expectRows("SELECT m, ms FROM p WHERE n = 4", "fine|{fine}\n");
+    try expectErrorState(&c, "INSERT INTO p VALUES (5, 'blue')", "new row for relation \"p\" violates check constraint \"c1\"\nDETAIL:  Failing row contains (5, blue, {fine}).", "23514");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
+    // The engine functions called by the statement itself, of anything.
+    try c.expectError("SELECT xq_pg_enum_in('a', 1, 2)", "invalid input value for enum \"2\": \"a\"");
+    try c.expectRows("SELECT xq_pg_enum_array(m::text, m::text, m::text) FROM p WHERE false", "");
+    // A view whose text is not read back: refused, and nothing changed.
+    try c.exec("CREATE VIEW w AS WITH x AS (SELECT * FROM p WHERE m = 'fine') SELECT n FROM x UNION SELECT 0");
+    try expectErrorState(&c, "ALTER TYPE mood RENAME VALUE 'fine' TO 'ok'", "xqlite: cannot rename enum label \"fine\" in the definition of view \"w\"\nHINT:  Drop the view, rename the value and create it again.", "0A000");
+    try c.expectRows("SELECT count(*) FROM w", "3\n");
+    // Read by SQLite's dialect.
+    main_mod.setDialect(c.db, .sqlite);
+    try c.expectRows("SELECT n FROM v ORDER BY n", "1\n3\n4\n");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
 }
 
 test "pg: a boolean made text, pg_typeof() of the expression's type" {
@@ -1220,6 +1284,47 @@ test "pg: a boolean made text, pg_typeof() of the expression's type" {
     try c.expectError("INSERT INTO bc VALUES (false)", "new row for relation \"bc\" violates check constraint \"bc_b_check\"\nDETAIL:  Failing row contains (f).");
 }
 
+test "pg: network addresses compare and compute" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    // (tools/dialect/pg-inet-cases.txt has what PostgreSQL says.)
+    try c.exec(
+        \\CREATE TABLE h (n int PRIMARY KEY, i inet CHECK (i > '1.0.0.0'), c cidr UNIQUE);
+        \\CREATE INDEX hi ON h (i);
+        \\CREATE INDEX hp ON h (n) WHERE i >= '10.0.0.10';
+        \\CREATE INDEX hn ON h ((network(i)));
+        \\INSERT INTO h VALUES (1, '10.0.0.10', '10'), (2, '10.0.0.9', '10.0.0.9'), (3, '::1', '::/0'), (4, '10.0.0.1/8', NULL);
+        \\CREATE VIEW hv AS SELECT n, i > '10.0.0.9' AS gt, i << '10/8' AS inside, i + 1 AS next FROM h ORDER BY i;
+    );
+    try c.expectRows("SELECT n FROM h ORDER BY i", "4\n2\n1\n3\n");
+    try c.expectRows("SELECT min(i), max(i), greatest('10.0.0.9', min(i)) FROM h WHERE n < 3", "10.0.0.9|10.0.0.10|10.0.0.9\n");
+    try c.expectRows("SELECT n FROM h WHERE i >= '10.0.0.10' ORDER BY n", "1\n3\n");
+    // An address of one text: by the indexes; an inet and a cidr of one
+    // network.
+    try c.expectRows("SELECT n FROM h WHERE i = '0:0::1/128'", "3\n");
+    try c.expectRows("SELECT n FROM h WHERE c = '10.0.0.9'", "2\n");
+    try c.expectRows("SELECT n FROM h WHERE c = i", "2\n");
+    try c.expectRows("SELECT i::text, c::text, i::cidr, c::inet FROM h WHERE n = 2", "10.0.0.9/32|10.0.0.9/32|10.0.0.9/32|10.0.0.9\n");
+    try c.expectRows("SELECT * FROM hv", "4|0|0|10.0.0.2/8\n2|0|1|10.0.0.10\n1|1|1|10.0.0.11\n3|1|0|::2\n");
+    // The integers' shift, the arrays' &&.
+    try c.expectRows("SELECT 1 << 3, ARRAY[1, 2] && ARRAY[2], '10/8'::inet && '10.1/16'", "8|1|1\n");
+    try expectErrorState(&c, "SELECT n FROM h WHERE i < '1.2.3'", "invalid input syntax for type inet: \"1.2.3\"", "22P02");
+    try c.expectError("SELECT n FROM h WHERE i = n", "operator does not exist: inet = integer\nHINT:  No operator matches the given name and argument types. You might need to add explicit type casts.");
+    try expectErrorState(&c, "SELECT i::int FROM h", "cannot cast type inet to integer", "42846");
+    try expectErrorState(&c, "INSERT INTO h VALUES (5, '0.0.0.1', NULL)", "new row for relation \"h\" violates check constraint \"h_i_check\"\nDETAIL:  Failing row contains (5, 0.0.0.1, null).", "23514");
+    try c.expectRows("SELECT '08002B-010203'::macaddr, trunc('0800.2b01.0203'::macaddr), '08002b010203'::macaddr::macaddr8", "08:00:2b:01:02:03|08:00:2b:00:00:00|08:00:2b:ff:fe:01:02:03\n");
+    // A result keeps the name of its first term's column.
+    try c.expectRows("SELECT c FROM h WHERE n = 2 UNION ALL SELECT i FROM h WHERE n = 1 ORDER BY c", "10.0.0.9\n10.0.0.10\n");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
+    // The text of the schema means the same in every dialect.
+    main_mod.setDialect(c.db, .sqlite);
+    try c.expectRows("SELECT n, gt, inside, next FROM hv", "4|0|0|10.0.0.2/8\n2|0|1|10.0.0.10\n1|1|1|10.0.0.11\n3|1|0|::2\n");
+    try c.expectRows("PRAGMA integrity_check", "ok\n");
+    // What v0.0.6 wrote into the schema.
+    try c.expectRows("SELECT xq_pg_inet(' 10.1.2.3/08 '), xq_pg_cidr('10.0.0.0/8')", "10.1.2.3/8|10.0.0.0/8\n");
+}
+
 test "pg: inet, digests and encode" {
     var c: Conn = undefined;
     try openPg(&c);
@@ -1227,7 +1332,7 @@ test "pg: inet, digests and encode" {
     try c.expectRows("SELECT '127.0.0.1'::inet, '10.1.2.3/8'::inet, '2001:0DB8:0:0::1'::inet, '::ffff:1.2.3.4'::inet, '10.0.0.0/8'::cidr", "127.0.0.1|10.1.2.3/8|2001:db8::1|::ffff:1.2.3.4|10.0.0.0/8\n");
     try c.expectRows("SELECT host('10.1.2.3/8'::inet), masklen('10.1.2.3/8'::inet), family('::1'::inet)", "10.1.2.3|8|6\n");
     try expectErrorState(&c, "SELECT 'x'::inet", "invalid input syntax for type inet: \"x\"", "22P02");
-    try c.expectError("SELECT '10.0.0.1/8'::cidr", "invalid cidr value: \"10.0.0.1/8\"");
+    try c.expectError("SELECT '10.0.0.1/8'::cidr", "invalid cidr value: \"10.0.0.1/8\"\nDETAIL:  Value has bits set to right of mask.");
     try c.exec("CREATE TABLE ses (ip inet NOT NULL DEFAULT '127.0.0.1'::inet, n int)");
     try c.exec("INSERT INTO ses (n) VALUES (1); INSERT INTO ses VALUES ('2001:db8:0::2', 2)");
     try c.expectRows("SELECT ip FROM ses ORDER BY n", "127.0.0.1\n2001:db8::2\n");
@@ -1626,7 +1731,7 @@ test "pg: schemas" {
     try c.expectError("SELECT * FROM sales.nosuch", "relation \"sales.nosuch\" does not exist");
     try c.expectError("CREATE TABLE sales.orders (a int)", "relation \"orders\" already exists");
     try c.expectError("DROP TABLE sales.nosuch", "table \"nosuch\" does not exist");
-    try c.expectError("DROP SCHEMA sales", "cannot drop schema sales because other objects depend on it\nDETAIL:  view sales.big depends on schema sales\ntable sales.orders depends on schema sales\nsequence sales.tickets depends on schema sales\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.");
+    try c.expectError("DROP SCHEMA sales", "cannot drop schema sales because other objects depend on it\nDETAIL:  table sales.orders depends on schema sales\nview sales.big depends on schema sales\nsequence sales.tickets depends on schema sales\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.");
     // ALTER TABLE keeps the table in its schema.
     try c.exec("ALTER TABLE sales.orders RENAME TO ord");
     try c.expectRows("SELECT count(*) FROM sales.ord", "2\n");
@@ -2160,13 +2265,13 @@ test "pg: a CHECK, an index and a view tell the type of an argument as a query d
     try c.expectRows("SELECT count(*) FROM sqlite_schema WHERE name = 'k' AND sql LIKE '%xq_pg_to_char(\"z\", ''TZ'', 7)%' AND sql LIKE '%xq_pg_gcd(\"a\", 0, 32)%' AND sql LIKE '%xq_pg_lcm(\"b\", 2, 64)%' AND sql LIKE '%xq_pg_at_time_zone(''UTC'', \"z\", 7)%' AND sql LIKE '%xq_pg_timezone(\"y\", \"z\", 7)%'", "1\n");
     try c.expectRows("SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'k'::regclass AND contype = 'c' ORDER BY conname, 1",
         \\CHECK ((gcd(a, 0) > 0))
-        \\CHECK ((((z AT TIME ZONE 'UTC'::text) AT TIME ZONE 'EST'::text) > z))
-        \\CHECK (((y IS NULL) OR (timezone(y, z) IS NOT NULL)))
-        \\CHECK (((z AT TIME ZONE 'UTC'::text) IS NOT NULL))
-        \\CHECK ((gcd(n, (a)::numeric) > (0)::numeric))
         \\CHECK ((lcm(b, (2)::bigint) >= 0))
+        \\CHECK (((y IS NULL) OR (timezone(y, z) IS NOT NULL)))
+        \\CHECK ((gcd(n, (a)::numeric) > (0)::numeric))
         \\CHECK ((lcm(b, (a)::bigint) >= 0))
         \\CHECK ((to_char(z, 'TZ'::text) <> ''::text))
+        \\CHECK (((z AT TIME ZONE 'UTC'::text) IS NOT NULL))
+        \\CHECK ((((z AT TIME ZONE 'UTC'::text) AT TIME ZONE 'EST'::text) > z))
         \\
     );
     // As the query reads the values: a timestamptz's zone, an integer's
@@ -2475,4 +2580,72 @@ test "pg: RIGHT and FULL JOIN LATERAL" {
     try testing.expectEqual(@as(i32, 43), main_mod.errorOffset(c.db));
     try expectErrorState(&c, "SELECT * FROM a RIGHT JOIN unnest(ARRAY[a.x]) u ON true", "invalid reference to FROM-clause entry for table \"a\"\nDETAIL:  The combining JOIN type must be INNER or LEFT for a LATERAL reference.", "42P10");
     try c.expectRows("SELECT * FROM a, b RIGHT JOIN LATERAL (SELECT a.x) s ON true ORDER BY 1, 2", "1|2|1\n1|3|1\n2|2|2\n2|3|2\n");
+}
+
+test "pg: what the definition of a table, an index and a view may not say" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try expectErrorState(&c, "CREATE TABLE t (a int PRIMARY KEY, b int PRIMARY KEY)", "multiple primary keys for table \"t\" are not allowed", "42P16");
+    try expectErrorState(&c, "CREATE TABLE t (a int, UNIQUE (b))", "column \"b\" named in key does not exist", "42703");
+    try expectErrorState(&c, "CREATE TABLE t (a int CHECK (a))", "argument of CHECK must be type boolean, not type integer", "42804");
+    try expectErrorState(&c, "CREATE TABLE t (a int CHECK (sum(a) > 1))", "aggregate functions are not allowed in check constraints", "42803");
+    try expectErrorState(&c, "CREATE TABLE t (a int DEFAULT b)", "cannot use column reference in DEFAULT expression", "0A000");
+    try expectErrorState(&c, "CREATE TABLE t (a date DEFAULT 1)", "column \"a\" is of type date but default expression is of type integer\nHINT:  You will need to rewrite or cast the expression.", "42804");
+    try expectErrorState(&c, "CREATE TABLE t (a int, b float8 GENERATED ALWAYS AS (random()) STORED)", "generation expression is not immutable", "42P17");
+    try c.exec("CREATE TABLE p (a int PRIMARY KEY, b text)");
+    try expectErrorState(&c, "CREATE TABLE t (a int REFERENCES p (b))", "there is no unique constraint matching given keys for referenced table \"p\"", "42830");
+    try expectErrorState(&c, "CREATE TABLE t (x date REFERENCES p)", "foreign key constraint \"t_x_fkey\" cannot be implemented\nDETAIL:  Key columns \"x\" of the referencing table and \"a\" of the referenced table are of incompatible types: date and integer.", "42804");
+    try expectErrorState(&c, "CREATE INDEX ON p (lower(b)) WHERE now() > '2020-01-01'", "functions in index predicate must be marked IMMUTABLE", "42P17");
+    try expectErrorState(&c, "CREATE VIEW v AS SELECT nope FROM p", "column \"nope\" does not exist", "42703");
+    try expectErrorState(&c, "CREATE VIEW v AS SELECT a FROM nope", "relation \"nope\" does not exist", "42P01");
+    // What is right is taken: literals of the column's type, a default
+    // rounded to it, current_date, a view of fewer names than columns.
+    try c.exec("CREATE TABLE ok (a bool DEFAULT 'f', b int DEFAULT 1.5, c date DEFAULT current_date, d numeric(5,2) DEFAULT 1, e bigint REFERENCES p, CHECK (a IS NOT NULL OR b IN (1, 2)))");
+    try c.exec("INSERT INTO ok DEFAULT VALUES; CREATE VIEW v (x) AS SELECT a, b, d FROM ok");
+    try c.expectRows("SELECT x::text, b, d::text, c = current_date FROM v, (SELECT c FROM ok) y", "false|2|1.00|1\n");
+}
+
+test "pg: ADD COLUMN with constraints the rows may not meet, NOT NULL as a constraint" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE p (a int PRIMARY KEY); CREATE TABLE t (a int); INSERT INTO t VALUES (1), (2)");
+    try c.expectError("ALTER TABLE t ADD COLUMN b int NOT NULL", "column \"b\" of relation \"t\" contains null values");
+    try expectErrorState(&c, "ALTER TABLE t ADD COLUMN b int DEFAULT 1 UNIQUE", "could not create unique index \"t_b_key\"\nDETAIL:  Key (b)=(1) is duplicated.", "23505");
+    try expectErrorState(&c, "ALTER TABLE t ADD COLUMN b int DEFAULT 1 REFERENCES p", "insert or update on table \"t\" violates foreign key constraint \"t_b_fkey\"\nDETAIL:  Key (b)=(1) is not present in table \"p\".", "23503");
+    try c.exec("ALTER TABLE t ADD COLUMN IF NOT EXISTS b int CONSTRAINT u UNIQUE CHECK (b > 0) REFERENCES p");
+    try c.exec("ALTER TABLE t ADD COLUMN IF NOT EXISTS b int UNIQUE");
+    try c.expectRows("SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass ORDER BY 1", "t_b_check\nt_b_fkey\nu\n");
+    try c.exec("ALTER TABLE t ADD CONSTRAINT nn NOT NULL a");
+    try expectErrorState(&c, "ALTER TABLE t ADD CONSTRAINT other NOT NULL a", "cannot create not-null constraint \"other\" on column \"a\" of table \"t\"\nDETAIL:  A not-null constraint named \"nn\" already exists for this column.", "55000");
+    try c.exec("ALTER TABLE t DROP CONSTRAINT nn; INSERT INTO t VALUES (NULL)");
+}
+
+test "pg: DROP and ALTER of another kind of relation, a name given twice" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    try c.exec("CREATE TABLE t (a int); CREATE VIEW v AS SELECT a FROM t; CREATE SEQUENCE s; CREATE TABLE u (a int DEFAULT nextval('s'))");
+    try expectErrorState(&c, "DROP TABLE v", "\"v\" is not a table\nHINT:  Use DROP VIEW to remove a view.", "42809");
+    try expectErrorState(&c, "ALTER TABLE v ADD COLUMN b int", "ALTER action ADD COLUMN cannot be performed on relation \"v\"\nDETAIL:  This operation is not supported for views.", "42809");
+    try expectErrorState(&c, "ALTER TABLE t ALTER a TYPE text", "cannot alter type of a column used by a view or rule\nDETAIL:  rule _RETURN on view v depends on column \"a\"", "0A000");
+    try expectErrorState(&c, "DROP SEQUENCE s", "cannot drop sequence s because other objects depend on it\nDETAIL:  default value for column a of table u depends on sequence s\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.", "2BP01");
+    try c.exec("DROP SEQUENCE s CASCADE; INSERT INTO u DEFAULT VALUES; DROP TABLE t, t CASCADE");
+    try c.expectRows("SELECT count(*) FROM u; PRAGMA integrity_check", "1\nok\n");
+}
+
+test "pg: the CHECKs of a table made before they had names of their own" {
+    var c: Conn = undefined;
+    try openPg(&c);
+    defer c.close();
+    // As v0.0.6 wrote them: each unnamed one is p_check. (A table of
+    // SQLite's dialect has no types for the DETAIL.)
+    main_mod.setDialect(c.db, .sqlite);
+    try c.exec("CREATE TABLE p (a INTEGER, m INTEGER, CONSTRAINT p_check CHECK (m > 0), CONSTRAINT p_check CHECK (a > m), CONSTRAINT p_check CHECK (m < 100))");
+    main_mod.setDialect(c.db, .postgres);
+    try c.expectRows("SELECT conname FROM pg_constraint WHERE conrelid = 'p'::regclass ORDER BY 1", "p_check\np_m_check\np_m_check1\n");
+    try c.expectError("INSERT INTO p VALUES (1, 2)", "new row for relation \"p\" violates check constraint \"p_check\"");
+    try c.exec("ALTER TABLE p DROP CONSTRAINT p_check; INSERT INTO p VALUES (1, 2)");
+    try c.expectError("INSERT INTO p VALUES (1, 200)", "new row for relation \"p\" violates check constraint \"p_m_check1\"");
 }

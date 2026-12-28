@@ -712,6 +712,7 @@ pub const ddl = struct {
     /// sqlite3DeferForeignKey().
     pub const deferForeignKey = build.deferForeignKey;
     pub const deferrableForeignKey = build.deferrableForeignKey;
+    pub const nameForeignKey = build.nameForeignKey;
     /// sqlite3EndTable(): the table options (TF: .Strict = true for a
     /// STRICT table, .WithoutRowid) or AS SELECT.
     pub const endTable = build.endTable;

@@ -1035,11 +1035,17 @@ const Parser = struct {
     /// carglist ::= ccons*.
     fn carglist(s: *Parser) Error!void {
         const p = s.p;
+        // xqlite: the name right before a constraint, for a foreign key
+        // (SQLite's constraint_name stays for those after it).
+        var next_name: Token = .{};
         while (true) {
+            const name = next_name;
+            next_name = .{};
             switch (s.tk()) {
                 TK.CONSTRAINT => {
                     _ = try s.advance();
                     p.u1.cr.constraint_name = try s.nm();
+                    next_name = p.u1.cr.constraint_name;
                 },
                 TK.DEFAULT => try s.defaultValue(),
                 TK.NULL => {
@@ -1087,6 +1093,7 @@ const Parser = struct {
                     const cols = try s.eidlistOpt();
                     const actions = try s.refargs();
                     ir.ddl.createForeignKey(p, null, table, cols, actions);
+                    ir.ddl.nameForeignKey(p, name);
                 },
                 TK.DEFERRABLE => {
                     _ = try s.advance();
@@ -1333,8 +1340,9 @@ const Parser = struct {
     /// columns.
     fn tableConstraints(s: *Parser) Error!void {
         const p = s.p;
+        var name: Token = .{};
         while (true) {
-            try s.tableConstraint();
+            try s.tableConstraint(&name);
             if (s.tk() == TK.COMMA) {
                 _ = try s.advance();
                 // tconscomma ::= COMMA.
@@ -1346,12 +1354,17 @@ const Parser = struct {
         }
     }
 
-    fn tableConstraint(s: *Parser) Error!void {
+    /// xqlite: `name` is the name right before the constraint, for a
+    /// foreign key, or becomes the one read.
+    fn tableConstraint(s: *Parser, name: *Token) Error!void {
         const p = s.p;
+        const named = name.*;
+        name.* = .{};
         switch (s.tk()) {
             TK.CONSTRAINT => {
                 _ = try s.advance();
                 p.u1.cr.constraint_name = try s.nm();
+                name.* = p.u1.cr.constraint_name;
             },
             TK.PRIMARY => {
                 _ = try s.advance();
@@ -1405,6 +1418,7 @@ const Parser = struct {
                     else => false,
                 };
                 ir.ddl.createForeignKey(p, from, table, to, actions);
+                ir.ddl.nameForeignKey(p, named);
                 if (deferrable) ir.ddl.deferrableForeignKey(p, deferred) else ir.ddl.deferForeignKey(p, deferred);
             },
             else => return s.fail(),

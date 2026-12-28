@@ -12,6 +12,7 @@ const select_mod = @import("select.zig");
 const attach = @import("attach.zig");
 const prepare = @import("prepare.zig");
 const auth = @import("auth.zig");
+const dconstraint = @import("../dialect/constraint.zig");
 const resolve = @import("resolve.zig");
 const ec = @import("expr_code.zig");
 const upsert_mod = @import("upsert.zig");
@@ -832,7 +833,7 @@ fn unqualifyOldNew(w: *Walker, e: *Expr) WRC {
     _ = oldNewQualifier(e) orelse return WRC.Continue;
     const r = e.right.?;
     const col = r.token();
-    if (build.columnIndex(w.u.tab.?, col) < 0 and !std.ascii.eqlIgnoreCase(col, "rowid")) return WRC.Continue;
+    if (build.columnIndex(w.u.tab.?, col) < 0 and !resolve.isRowid(col)) return WRC.Continue;
     e.op = TK.ID;
     e.u = r.u;
     e.left = null;
@@ -876,6 +877,36 @@ fn processReturningSubqueries(list: *ExprList, t: *Table) void {
     }
 }
 
+/// xqlite: WITH CHECK OPTION (Returning.xq_checks): halt unless the row
+/// written, in the registers codeReturningTrigger() has, is one each view
+/// shows.
+fn codeViewChecks(p: *Parse, checks: []const int.ViewCheck, trig: *Trigger, t: *Table, reg_in: Reg, site_op: u8) Oom!void {
+    const v = p.vdbe.?;
+    p.e_trigger_op = trig.op;
+    p.trigger_tab = t;
+    p.xq_returning_op = site_op;
+    defer {
+        p.e_trigger_op = 0;
+        p.trigger_tab = null;
+        p.xq_returning_op = 0;
+    }
+    for (checks) |c| {
+        // An upsert codes them twice, for its INSERT and its UPDATE.
+        const list = try expr_mod.listAppend(p, null, try expr_mod.exprDup(p.arena, c.expr));
+        var nc: NameContext = .{ .parse = p, .u_nc = .{ .i_base_reg = reg_in }, .nc_flags = .{ .UBaseReg = true } };
+        resolve.resolveExprListNames(&nc, list) catch return;
+        if (p.db.malloc_failed) return;
+        processReturningSubqueries(list, t);
+        const ok = aux.newLabel(p);
+        ec.exprIfTrue(p, list.at(0).expr.?, ok, false);
+        const new = reg_in.at(@as(i32, @intCast(t.cols.len)) + 1);
+        if (dconstraint.viewCheck(p, t, c.view, site_op == TK.UPDATE, new)) |z| {
+            build.haltDialectConstraint(p, .Halt, int.RC.CONSTRAINT_CHECK, OE.Abort, z, .none);
+        } else build.haltConstraint(p, int.RC.CONSTRAINT_CHECK, OE.Abort, c.view, .check);
+        aux.place(v, ok);
+    }
+}
+
 /// Port of codeReturningTrigger(): code, in line, the computation of a
 /// row of RETURNING results from the registers at `reg_in` (as for a
 /// trigger's OLD.* and NEW.*) and its insertion into the results table.
@@ -887,6 +918,8 @@ fn codeReturningTrigger(p: *Parse, trig: *Trigger, t: *Table, reg_in: Reg, site_
     if (!p.returning) return;
     const ret = p.u1.d.returning.?;
     if (trig != &ret.ret_trig) return;
+    if (ret.xq_checks.len > 0) try codeViewChecks(p, ret.xq_checks, trig, t, reg_in, site_op);
+    if (ret.return_el == null) return;
 
     // Name the result columns as a SELECT of the list from `t` would.
     var from: SrcList = .{};

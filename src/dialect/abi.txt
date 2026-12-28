@@ -676,6 +676,7 @@ collation xq_pg_interval postgres
 collation xq_pg_array postgres
 collation xq_pg_array_num postgres
 collation xq_pg_enum:* postgres
+collation xq_pg_enum_array:* postgres
 # PostgreSQL uuid as 16 bytes (src/dialect/postgres/uuid.zig)
 xq_pg_uuid 1 engine deterministic
 xq_pg_uuid_text 1 engine deterministic
@@ -844,6 +845,10 @@ xq_pg_cidr 1 engine deterministic
 xq_pg_enum_in 3 engine deterministic
 xq_pg_enum_greatest -1 engine deterministic
 xq_pg_enum_least -1 engine deterministic
+xq_pg_enum_array 3 engine deterministic
+xq_pg_enum_first -1 engine deterministic
+xq_pg_enum_last -1 engine deterministic
+xq_pg_enum_range -1 engine deterministic
 xq_postgres_md5 1 qualified deterministic
 xq_postgres_sha224 1 qualified deterministic
 xq_postgres_sha256 1 qualified deterministic
@@ -943,3 +948,53 @@ xq_postgres_xq_pg_set_constraints -1 qualified unsafe direct xqlite-only:direct_
 xq_lateral_col 2 engine deterministic
 xq_lateral_col 3 engine deterministic
 xq_lateral_rows -1 engine aggregate deterministic
+xq_postgres_pg_relation_is_updatable 2 qualified xqlite-only:catalog
+xq_postgres_pg_column_is_updatable 3 qualified xqlite-only:catalog
+# PostgreSQL network addresses (src/dialect/postgres/inet.zig, macaddr.zig)
+xq_pg_array_inet 1 engine deterministic
+xq_pg_array_cidr 1 engine deterministic
+xq_pg_array_macaddr 1 engine deterministic
+xq_pg_array_macaddr8 1 engine deterministic
+xq_pg_inet_in 1 engine deterministic
+xq_pg_cidr_in 1 engine deterministic
+xq_pg_inet_to_cidr 1 engine deterministic
+xq_pg_inet_text 1 engine deterministic
+xq_pg_cidr_key 1 engine deterministic
+xq_pg_inet_greatest -1 engine deterministic
+xq_pg_inet_least -1 engine deterministic
+xq_pg_cidr_abbrev 1 engine deterministic
+xq_pg_cidr_set_masklen 2 engine deterministic
+xq_pg_inet_not 1 engine deterministic
+xq_pg_inet_and 2 engine deterministic
+xq_pg_inet_or 2 engine deterministic
+xq_pg_inet_pl 2 engine deterministic
+xq_pg_int8_pl_inet 2 engine deterministic
+xq_pg_inet_mi_int8 2 engine deterministic
+xq_pg_inet_mi 2 engine deterministic
+xq_pg_inet_sub 2 engine deterministic
+xq_pg_inet_subeq 2 engine deterministic
+xq_pg_inet_sup 2 engine deterministic
+xq_pg_inet_supeq 2 engine deterministic
+xq_pg_inet_overlap 2 engine deterministic
+xq_pg_macaddr 1 engine deterministic
+xq_pg_macaddr8 1 engine deterministic
+xq_pg_macaddr8_to_macaddr 1 engine deterministic
+xq_pg_macaddr_not 1 engine deterministic
+xq_pg_macaddr_and 2 engine deterministic
+xq_pg_macaddr_or 2 engine deterministic
+xq_pg_macaddr_trunc 1 engine deterministic
+xq_pg_macaddr8_not 1 engine deterministic
+xq_pg_macaddr8_and 2 engine deterministic
+xq_pg_macaddr8_or 2 engine deterministic
+xq_pg_macaddr8_trunc 1 engine deterministic
+xq_postgres_abbrev 1 qualified deterministic
+xq_postgres_broadcast 1 qualified deterministic
+xq_postgres_hostmask 1 qualified deterministic
+xq_postgres_netmask 1 qualified deterministic
+xq_postgres_network 1 qualified deterministic
+xq_postgres_set_masklen 2 qualified deterministic
+xq_postgres_inet_same_family 2 qualified deterministic
+xq_postgres_inet_merge 2 qualified deterministic
+xq_postgres_macaddr8_set7bit 1 qualified deterministic
+collation xq_pg_inet postgres
+collation xq_pg_array_inet postgres

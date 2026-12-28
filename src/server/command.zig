@@ -88,7 +88,7 @@ pub fn classify(sql: [:0]const u8) Command {
             };
             break :blk .{ .verb = verb, .object = obj, .as_query = as_query };
         },
-        .drop, .alter => .{ .verb = verb, .object = object(&s) },
+        .drop, .alter, .refresh => .{ .verb = verb, .object = object(&s) },
         .close => .{ .verb = verb, .object = tagWord(s.word() orelse "", &.{.{ "all", "ALL" }}) },
         // SET CONSTRAINTS (PostgreSQL's tag names it).
         .set => .{ .verb = verb, .object = tagWord(s.word() orelse "", &.{.{ "constraints", "CONSTRAINTS" }}) },

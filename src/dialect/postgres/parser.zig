@@ -58,6 +58,7 @@ const ctypes = @import("../../sql/types.zig");
 const Children = @import("jtype.zig").Children;
 const enums = @import("enums.zig");
 const dml = @import("dml.zig");
+const viewdml = @import("viewdml.zig");
 
 const Token = lexer.Token;
 const keywords = lexer.keywords;
@@ -77,11 +78,16 @@ pub fn isReserved(word: []const u8) bool {
 
 /// The words that start a type in a typed literal (`DATE '2024-01-01'`).
 const type_words = words.folded(.lower, &.{
-    "date",  "time",      "timestamp", "timestamptz", "timetz",  "interval", "boolean", "bool",
-    "int",   "integer",   "int2",      "int4",        "int8",    "smallint", "bigint",  "real",
-    "float", "float4",    "float8",    "double",      "numeric", "decimal",  "text",    "varchar",
-    "char",  "character", "bytea",     "uuid",        "json",    "jsonb",
+    "date",    "time",      "timestamp", "timestamptz", "timetz",  "interval", "boolean", "bool",
+    "int",     "integer",   "int2",      "int4",        "int8",    "smallint", "bigint",  "real",
+    "float",   "float4",    "float8",    "double",      "numeric", "decimal",  "text",    "varchar",
+    "char",    "character", "bytea",     "uuid",        "json",    "jsonb",    "inet",    "cidr",
+    "macaddr", "macaddr8",
 });
+
+/// The types whose name called with one value casts it (network
+/// addresses, and their text).
+const cast_calls = words.folded(.lower, &.{ "text", "inet", "cidr", "macaddr", "macaddr8" });
 
 /// The error of a statement that does not lex (Parser.init()).
 pub const LexError = driver.LexError;
@@ -172,6 +178,9 @@ pub const Parser = struct {
     /// subquery stands for: jtype.zig's tableoid.
     views_of: std.AutoHashMapUnmanaged(*const tree.Select, QName) = .empty,
     srf_count: u32 = 0,
+    /// The queries whose select list calls a set-returning function
+    /// (selectListSrfs() moves the calls to FROM).
+    srf_lists: std.AutoHashMapUnmanaged(*const tree.Core, void) = .empty,
     /// The GROUPING() calls read so far (a query that has one desugars
     /// its GROUP BY as grouping sets).
     grouping_calls: u32 = 0,
@@ -183,9 +192,13 @@ pub const Parser = struct {
     /// The WITH clause about to be read is the statement's (where a
     /// data-modifying statement may be).
     top_with: bool = false,
+    /// The statement has a FOR UPDATE, FOR SHARE ...
+    locks_rows: bool = false,
     /// The statement is a MERGE (dml.zig), read here; stmtInto() returns
     /// a placeholder.
     merge: ?*dml.Merge = null,
+    /// A MERGE is being made into its steps (dml.zig).
+    in_merge: bool = false,
     /// The MERGE of each data-modifying CTE that is one, by the offset of
     /// the CTE's name (its Cte.dml is a placeholder).
     merge_ctes: std.AutoHashMapUnmanaged(u32, *dml.Merge) = .empty,
@@ -575,7 +588,7 @@ pub const Parser = struct {
         return p.c.list(Name, p, colId);
     }
 
-    fn parenNameList(p: *Parser) Error![]Name {
+    pub fn parenNameList(p: *Parser) Error![]Name {
         _ = try p.c.expect(.lparen);
         const l = try p.nameList();
         _ = try p.c.expect(.rparen);
@@ -790,6 +803,7 @@ pub const Parser = struct {
                 } else try p.c.expectKw("only");
             } else if (p.c.isKw("for")) {
                 // FOR UPDATE/SHARE: a no-op, writers are serialized.
+                p.locks_rows = true;
                 p.c.skip();
                 if (p.c.eatKw("update")) {} else if (p.c.eatKw("share")) {} else if (try p.c.optKws(&.{ "no", "key", "update" })) {} else if (try p.c.optKws(&.{ "key", "share" })) {} else return p.c.syntaxError();
                 if (p.c.eatKw("of")) _ = try p.nameList();
@@ -1277,7 +1291,7 @@ pub const Parser = struct {
         return switch (e.kind) {
             .column => null,
             .collate => |c| p.columnName(c.e),
-            .case => "case",
+            .case => p.strongName(e) orelse "case",
             .exists => "exists",
             .row => "row",
             .boolean => "bool",
@@ -1296,6 +1310,7 @@ pub const Parser = struct {
         return switch (e.kind) {
             .column => |names| names[names.len - 1].text,
             .collate => |c| p.strongName(c.e),
+            .case => |c| if (c.@"else") |x| p.strongName(x) else null,
             .exists => "exists",
             .row => "row",
             .subquery => |s| p.subqueryName(s),
@@ -1526,6 +1541,13 @@ pub const Parser = struct {
             _ = try p.c.expect(.rparen);
             var item: tree.FromItem = .{ .source = .{ .nested = inner } };
             item.alias = try p.alias(false);
+            return item;
+        }
+        if (t.kind == .quoted_ident and eql(p.val(t), view_rows_marker)) {
+            p.c.skip();
+            var item = try p.tableItem(try p.qname());
+            item.view_rows = true;
+            if (try p.alias(true)) |al| item.alias = al;
             return item;
         }
         _ = p.c.eatKw("only");
@@ -1874,6 +1896,7 @@ pub const Parser = struct {
         var found: std.ArrayList(*Expr) = .empty;
         for (c.cols) |rc| if (rc == .expr) try p.findSrfs(rc.expr.e, &found);
         if (found.items.len == 0) return;
+        try p.srf_lists.put(p.arena, c, {});
         const pos = found.items[0].pos;
         if (c.group_by.len > 0) return p.unsupported(pos, "a set-returning function in a select list with GROUP BY");
         var rows: std.ArrayList(*Expr) = .empty;
@@ -2070,6 +2093,14 @@ pub const Parser = struct {
     /// The types of a literal of their own (text, json, uuid, numeric,
     /// interval: jsonDefault() ...) keep it.
     fn foldDefault(p: *Parser, ty: types.TypeName, e: *Expr) Error!*Expr {
+        // 1.5 of an integer column is its 2 (numeric's rounding).
+        const number = if (e.kind == .unary and e.kind.unary.op == .neg) e.kind.unary.e else e;
+        if (number.kind == .float and (eql(ty.name, "smallint") or eql(ty.name, "integer") or eql(ty.name, "bigint"))) {
+            const v = @round(std.fmt.parseFloat(f64, number.kind.float) catch return e);
+            if (v >= 1 << 53) return e;
+            const whole = try tree.expr(p.arena, number.pos, number.end, .{ .integer = try std.fmt.allocPrint(p.arena, "{d}", .{@as(i64, @intFromFloat(v))}) });
+            return if (number == e) whole else tree.expr(p.arena, e.pos, e.end, .{ .unary = .{ .op = .neg, .e = whole } });
+        }
         if (e.kind != .string) return e;
         const ps = p.p orelse return e;
         if (!ty.array) {
@@ -2092,6 +2123,7 @@ pub const Parser = struct {
         return switch (api.columnType(q.v, 0)) {
             vi.SQLITE_INTEGER => blk: {
                 const v = api.columnInt64(q.v, 0);
+                if (eql(ty.name, "boolean")) break :blk tree.expr(p.arena, pos, e.end, .{ .boolean = v != 0 });
                 const lit = try tree.expr(p.arena, pos, e.end, .{ .integer = try std.fmt.allocPrint(p.arena, "{d}", .{@abs(v)}) });
                 if (v >= 0) break :blk lit;
                 break :blk tree.expr(p.arena, pos, e.end, .{ .unary = .{ .op = .neg, .e = lit } });
@@ -2739,6 +2771,12 @@ pub const Parser = struct {
             // (array.zig): `'{1, 01}'::int[]` is `{1,1}`.
             if (!types.arrayElement(ty)) return p.typeError(ty, error.UnknownType);
             const name = try types.format(p.arena, ty);
+            if (ty.labels) |labels| {
+                // Of an enum: each element one of the labels.
+                x = try enums.castTree(p.arena, e, .{ .name = ty.name, .labels = labels, .array = true });
+                try p.setFig(x, .{ .cast = .{ .strong = p.strongName(e), .type_name = ty.name } });
+                return x;
+            }
             const t = ctypes.parse(.postgres, name);
             x = try p.expr(pos, .{ .cast = .{ .e = e, .target_type = name, .mode = .{ .func = array.inputName(t.element) } } });
         } else if (ty.labels) |labels| {
@@ -2858,10 +2896,11 @@ pub const Parser = struct {
     }
 
     /// The output function of `e` if it is a cast to a reg* type of
-    /// OIDs (types.regOutput()).
+    /// OIDs (types.regOutput()), or to_regclass() and its kin.
     fn regOutputOf(e: *const Expr) ?[:0]const u8 {
         return switch (e.kind) {
             .cast => |c| types.regOutput(c.target_type),
+            .func => |f| if (std.mem.startsWith(u8, f.name.text, "to_reg")) types.regOutput(f.name.text["to_".len..]) else null,
             else => null,
         };
     }
@@ -3604,6 +3643,9 @@ pub const Parser = struct {
                 .current_database => try p.call(pos, "current_database", .postgres, &.{}),
                 .date_part => try p.datePart(pos, c),
             };
+        } else if (plain and !c.star and !c.distinct and c.args.len == 1 and cast_calls.has(n)) {
+            // text(i), cidr(i): the cast.
+            e = try p.castExpr(pos, c.args[0], .{ .name = n, .pos = c.name.pos });
         } else {
             const mapped = if (eql(n, "substring") and plain and (c.args.len == 2 or c.args.len == 3)) substringName(c.args, false) else funcName(n);
             const name: Name = if (mapped.ptr == n.ptr) c.name else .{ .text = mapped, .pos = c.name.pos };
@@ -3743,8 +3785,15 @@ pub const Parser = struct {
         var base = ty.*;
         base.array = false;
         if (types.builtin(base)) return;
-        const ps = p.p orelse return;
-        ty.labels = try enums.labels(ps.db, p.arena, ty.name);
+        ty.labels = try p.enumNamed(ty.name, true);
+    }
+
+    /// The labels of enum type `name`, null if there is none: one named
+    /// without its schema is found on search_path.
+    fn enumNamed(p: *Parser, name: []const u8, of_schema: bool) Error!?[]const u8 {
+        const ps = p.p orelse return null;
+        const l = try enums.labels(ps.db, p.arena, name) orelse return null;
+        return if (of_schema or try @import("enumcat.zig").visible(ps.db, p.arena)) l else null;
     }
 
     pub fn typeName(p: *Parser) Error!types.TypeName {
@@ -3753,7 +3802,8 @@ pub const Parser = struct {
         p.c.skip();
         var w = p.val(t);
         // pg_catalog.int4
-        if (p.c.peek().kind == .dot) {
+        const of_schema = p.c.peek().kind == .dot;
+        if (of_schema) {
             if (!eql(w, "pg_catalog") and !eql(w, "public")) return p.c.failState(t.start, .of("42704"), "type \"{s}\" does not exist", .{p.c.sql[t.start..p.c.peekAt(1).end]});
             p.c.skip();
             const n = try p.anyName();
@@ -3761,7 +3811,11 @@ pub const Parser = struct {
         }
         var ty: types.TypeName = .{ .name = w, .pos = t.start };
         const array_of: ?[]const u8 = if (std.mem.startsWith(u8, w, "_")) catalogType(w[1..]) else null;
-        if (array_of) |e| {
+        if (array_of == null and w.len > 1 and w[0] == '_' and try p.enumNamed(w[1..], of_schema) != null) {
+            // _mood: that of an enum.
+            ty.name = w[1..];
+            ty.array = true;
+        } else if (array_of) |e| {
             // _int4: an array type by its name in pg_type.
             ty.name = e;
             ty.array = true;
@@ -3831,7 +3885,7 @@ pub const Parser = struct {
             try p.c.expectOp("]");
             ty.array = true;
         }
-        try p.userType(&ty);
+        if (!types.builtin(.{ .name = ty.name, .pos = ty.pos })) ty.labels = try p.enumNamed(ty.name, of_schema);
         if (p.c.isKw("array")) {
             p.c.skip();
             ty.array = true;
@@ -3894,6 +3948,7 @@ pub const Parser = struct {
             ins.returning_pos = p.c.prev().start;
             ins.returning = try p.returningList(rel.q, if (ins.alias) |a| a.text else rel.q.name.text);
         }
+        try viewdml.insert(p, &ins);
         try p.insertColumns(&ins);
         if (overriding_user) try p.overridingUser(&ins);
         return p.new(tree.Insert, ins);
@@ -3931,6 +3986,10 @@ pub const Parser = struct {
                 const ps = p.p orelse return p.unsupported(ts.star_pos, "RETURNING old.* or new.*");
                 try p.readSchema();
                 const t = build.findTable(ps.db, q.name.text, if (q.schema) |s| s.text else null) orelse return p.unsupported(ts.star_pos, "RETURNING old.* or new.*");
+                if (t.isView()) build.viewGetColumnNames(ps, t) catch |err| {
+                    p.err_in_parse = true;
+                    return err;
+                };
                 for (t.cols) |*c| {
                     const n = try p.arena.alloc(Name, 2);
                     n[0] = .{ .text = old_new_markers[which], .pos = ts.names[0].pos };
@@ -4139,6 +4198,7 @@ pub const Parser = struct {
             u.returning_pos = p.c.prev().start;
             u.returning = try p.returningList(rel.q, if (u.alias) |a| a.text else rel.q.name.text);
         }
+        try viewdml.update(p, &u);
         return p.new(tree.Update, u);
     }
 
@@ -4166,6 +4226,7 @@ pub const Parser = struct {
             d.returning_pos = p.c.prev().start;
             d.returning = try p.returningList(rel.q, if (d.alias) |a| a.text else rel.q.name.text);
         }
+        try viewdml.deleteFrom(p, &d);
         return p.new(tree.Delete, d);
     }
 
@@ -4307,14 +4368,10 @@ pub const Parser = struct {
             temp = temp or eql(t.db, "temp");
             var v: tree.CreateView = .{ .or_replace = or_replace, .temp = temp, .name = .{ .schema = .{ .text = t.db }, .name = .{ .text = t.name, .pos = q.name.pos } }, .select = undefined };
             if (p.c.peek().kind == .lparen) v.cols = try p.parenNameList();
-            if (p.c.eatKw("with")) {
-                _ = try p.c.expect(.lparen);
-                while (p.c.peek().kind != .rparen and p.c.peek().kind != .eof) p.c.skip();
-                _ = try p.c.expect(.rparen);
-            }
+            const options = try viewdml.createOptions(p);
             try p.c.expectKw("as");
             v.select = try p.select();
-            if (p.c.isKw("with")) return p.unsupported(p.c.peek().start, "WITH CHECK OPTION");
+            try viewdml.createEnd(p, &v, options);
             return .{ .create_view = try p.new(tree.CreateView, v) };
         }
         if (p.c.isKw("sequence")) {
@@ -4432,10 +4489,19 @@ pub const Parser = struct {
         _ = try p.c.expect(.lparen);
         var cols: std.ArrayList(tree.ColumnDef) = .empty;
         var cons: std.ArrayList(tree.TableConstraint) = .empty;
+        var needed: std.ArrayList(struct { column: Name, name: ?[]const u8 }) = .empty;
         if (p.c.peek().kind != .rparen) while (true) {
             const t = p.c.peek();
-            if (t.isAnyKw(&.{ "constraint", "check", "unique", "primary", "foreign", "exclude" })) {
-                try cons.append(p.arena, try p.tableConstraint(table));
+            const named: usize = if (t.isKw("constraint")) 2 else 0;
+            if (p.c.isKwAt(named, "not") and p.c.isKwAt(named + 1, "null")) {
+                // NOT NULL as a constraint of the table.
+                const n: ?[]const u8 = if (p.c.eatKw("constraint")) (try p.colId()).text else null;
+                p.c.skip();
+                p.c.skip();
+                try needed.append(p.arena, .{ .column = try p.colId(), .name = n });
+                _ = try p.c.optKws(&.{ "no", "inherit" });
+            } else if (t.isAnyKw(&.{ "constraint", "check", "unique", "primary", "foreign", "exclude" })) {
+                try cons.append(p.arena, try p.tableConstraint());
             } else if (t.isKw("like")) {
                 return p.unsupported(t.start, "CREATE TABLE ... LIKE");
             } else {
@@ -4449,6 +4515,14 @@ pub const Parser = struct {
         };
         _ = try p.c.expect(.rparen);
         if (cols.items.len == 0) return p.c.failState(q.name.pos, .of("42P16"), "a table must have at least one column", .{});
+        for (needed.items) |x| for (cols.items) |*c| {
+            if (!eql(c.name.text, x.column.text)) continue;
+            for (c.constraints) |cc| if (cc.kind == .not_null) {
+                if (cc.name != null and x.name != null and !eql(cc.name.?, x.name.?)) return p.c.failState(x.column.pos, .of("42601"), "conflicting not-null constraint names \"{s}\" and \"{s}\"", .{ cc.name.?, x.name.? });
+            };
+            c.constraints = try std.mem.concat(p.arena, tree.ColConstraint, &.{ c.constraints, &.{.{ .name = x.name, .kind = .not_null }} });
+            break;
+        } else return p.c.failState(x.column.pos, .of("42703"), "column \"{s}\" of relation \"{s}\" does not exist", .{ x.column.text, table });
         ct.columns = cols.items;
         ct.constraints = cons.items;
         // The identity sequences are in the table's schema.
@@ -4496,13 +4570,24 @@ pub const Parser = struct {
     /// SERIAL or identity column to a tree.Identity of sequence
     /// <table>_<column>_seq (as PostgreSQL names it).
     pub fn columnDef(p: *Parser, table: []const u8) Error!tree.ColumnDef {
+        return p.columnDefParts(table, null);
+    }
+
+    /// Where a constraint of a column is written, CONSTRAINT name
+    /// included; `after` is where its kind starts.
+    const Part = struct { start: u32, after: u32, end: u32, kind: std.meta.Tag(@FieldType(RawConstraint, "kind")) };
+
+    /// columnDef(), and where its constraints are in `parts`.
+    fn columnDefParts(p: *Parser, table: []const u8, parts: ?*std.ArrayList(Part)) Error!tree.ColumnDef {
         const name = try p.colId();
         const ty = try p.typeName();
         var collate: ?Name = null;
         var raw: std.ArrayList(RawConstraint) = .empty;
         while (true) {
             var cname: ?Name = null;
+            const start = p.c.peek().start;
             if (p.c.eatKw("constraint")) cname = try p.colId();
+            const after = p.c.peek().start;
             var cc: RawConstraint = .{ .name = cname, .kind = .null };
             if (p.c.eatKw("not")) {
                 if (p.c.eatKw("null")) {
@@ -4564,11 +4649,49 @@ pub const Parser = struct {
                 break;
             }
             try raw.append(p.arena, cc);
+            if (parts) |x| try x.append(p.arena, .{ .start = @intCast(start), .after = @intCast(after), .end = @intCast(p.c.prev().end), .kind = cc.kind });
+            try p.conflicts(table, name, ty, raw.items, @intCast(after));
         }
         return p.resolveColumn(table, name, ty, collate, raw.items);
     }
 
-    fn resolveColumn(p: *Parser, table: []const u8, name: Name, ty: types.TypeName, collate: ?Name, raw: []const RawConstraint) Error!tree.ColumnDef {
+    /// Fail if the last constraint of `raw` (written at `pos`) does not go
+    /// with one before it (transformColumnDefinition()).
+    fn conflicts(p: *Parser, table: []const u8, name: Name, ty: types.TypeName, raw: []const RawConstraint, pos: u32) Error!void {
+        const serial = if (types.info(ty)) |i| i.serial else |_| false;
+        const own = @intFromBool(serial);
+        var n: struct { null: usize = 0, not_null: usize, default: usize, identity: usize = 0, generated: usize = 0 } = .{ .not_null = own, .default = own };
+        for (raw) |cc| switch (cc.kind) {
+            .null => n.null += 1,
+            .not_null, .primary_key => n.not_null += 1,
+            .identity => {
+                n.not_null += 1;
+                n.identity += 1;
+            },
+            .default => n.default += 1,
+            .generated => n.generated += 1,
+            else => {},
+        };
+        const what: []const u8 = if (n.identity > 1)
+            "multiple identity specifications"
+        else if (n.generated > 1)
+            "multiple generation clauses specified"
+        else if (n.null > 0 and n.not_null > 0)
+            "conflicting NULL/NOT NULL declarations"
+        else if (n.default > 1)
+            "multiple default values specified"
+        else if (n.default > 0 and n.identity > 0)
+            "both default and identity specified"
+        else if (n.default > 0 and n.generated > 0)
+            "both default and generation expression specified"
+        else if (n.identity > 0 and n.generated > 0)
+            "both identity and generation expression specified"
+        else
+            return;
+        return p.c.failState(pos, .of("42601"), "{s} for column \"{s}\" of table \"{s}\"", .{ what, name.text, table });
+    }
+
+    pub fn resolveColumn(p: *Parser, table: []const u8, name: Name, ty: types.TypeName, collate: ?Name, raw: []const RawConstraint) Error!tree.ColumnDef {
         const info = types.info(ty) catch |err| return p.typeError(ty, err);
         var identity: ?@FieldType(@FieldType(RawConstraint, "kind"), "identity") = null;
         var has_default = false;
@@ -4603,7 +4726,7 @@ pub const Parser = struct {
                 .not_null => try cons.append(p.arena, .{ .name = cname, .kind = .not_null }),
                 .null => try cons.append(p.arena, .{ .name = cname, .kind = .null }),
                 .check => |e| try cons.append(p.arena, .{
-                    .name = cname orelse try std.fmt.allocPrint(p.arena, "{s}_{s}_check", .{ table, name.text }),
+                    .name = cname,
                     .kind = .{ .check = e },
                 }),
                 .default => |e| try cons.append(p.arena, .{ .name = cname, .kind = .{ .default = try p.numericStored(ty, try p.uuidDefault(ty, try p.jsonDefault(ty, try p.foldDefault(ty, e))), true) } }),
@@ -4659,7 +4782,7 @@ pub const Parser = struct {
             .json => return .{ .name = types.checkName(.json).?, .kind = .{ .check = try p.call(pos, "json_valid", null, &.{col}) } },
             // A JSONB blob, as json_valid(x, 8) checks one (sqlite3 too).
             .jsonb => return .{ .name = types.checkName(.jsonb).?, .kind = .{ .check = try p.call(pos, "json_valid", null, &.{ col, try tree.intConst(a, pos, 8) }) } },
-            .array => return .{ .name = types.checkName(.array).?, .kind = .{ .check = try p.call(pos, "xq_pg_array_valid", null, &.{col}) } },
+            .array => if (ty.labels != null) return try enums.check(a, col, ty) else return .{ .name = types.checkName(.array).?, .kind = .{ .check = try p.call(pos, "xq_pg_array_valid", null, &.{col}) } },
             // 16 bytes (a value stored goes through xq_pg_uuid(), which
             // fails on what is not one; this keeps out other blobs).
             .uuid => {
@@ -4724,7 +4847,9 @@ pub const Parser = struct {
         return .set_default;
     }
 
-    fn tableConstraint(p: *Parser, table: []const u8) Error!tree.TableConstraint {
+    /// A table constraint, without a name if it has none written
+    /// (names.zig gives PostgreSQL's).
+    fn tableConstraint(p: *Parser) Error!tree.TableConstraint {
         var name: ?Name = null;
         if (p.c.eatKw("constraint")) name = try p.colId();
         const t = p.c.peek();
@@ -4734,7 +4859,6 @@ pub const Parser = struct {
             tc.kind = .{ .check = try p.expr0() };
             _ = try p.c.expect(.rparen);
             _ = try p.c.optKws(&.{ "no", "inherit" });
-            if (name == null) tc.name = try std.fmt.allocPrint(p.arena, "{s}_check", .{table});
         } else if (p.c.eatKw("unique")) {
             try p.nullsDistinct();
             tc.kind = .{ .unique = try p.parenNameList() };
@@ -4797,6 +4921,10 @@ pub const Parser = struct {
                 item.expr = e.kind.collate.e;
                 item.collate = e.kind.collate.collation;
             } else item.expr = e;
+            // Its name in that of the index (transformIndexStmt()).
+            if (item.expr.kind != .column) if (p.columnName(item.expr)) |n| if (!eql(n, "?column?")) {
+                item.name = n;
+            };
             // An operator class.
             if (p.c.peek().kind == .word and !p.c.peek().isReserved() and !p.c.isKw("nulls")) p.c.skip();
             if (p.c.eatKw("desc")) item.desc = true else _ = p.c.eatKw("asc");
@@ -4818,6 +4946,18 @@ pub const Parser = struct {
         if (p.c.eatKw("tablespace")) _ = try p.colId();
         if (p.c.eatKw("where")) ci.where = try p.expr0();
         return p.new(tree.CreateIndex, ci);
+    }
+
+    /// unqualified() of what DROP drops, which may be of another kind (an
+    /// error of ddl.zig).
+    fn dropped(p: *Parser, n: Name, kind: Lookup) Error!Found {
+        var found = try p.unqualified(n, kind);
+        for ([_]Lookup{ .relation, .index, .sequence }) |k| {
+            if (found != .keep or k == kind) continue;
+            if (p.p) |ps| if (objectExists(ps.db, kind, "main", n.text) or objectExists(ps.db, kind, "temp", n.text)) break;
+            found = try p.unqualified(n, k);
+        }
+        return found;
     }
 
     fn drop(p: *Parser) Error!*tree.Drop {
@@ -4847,10 +4987,18 @@ pub const Parser = struct {
         while (true) {
             const q = try p.qname();
             const name: tree.QName = if (q.schema) |s| blk: {
+                // No such schema: ddl.zig says so.
+                if (d.if_exists) if (p.p) |ps| {
+                    try p.readSchema();
+                    _ = nsp.resolve(ps.db, p.arena, try p.registered(), schema_config, s.text, q.name.text) catch |err| switch (err) {
+                        error.OutOfMemory => |e| return e,
+                        error.NoSuchSchema => break :blk .{ .schema = s, .name = .{ .text = try nsp.mangle(p.arena, s.text, q.name.text), .pos = q.name.pos } },
+                    };
+                };
                 const x = try p.qualified(s, q.name);
                 if (d.kind == .sequence and !eql(x.db, "main")) return p.c.failState(s.pos, .of("42704"), "sequence \"{s}\" does not exist", .{q.name.text});
                 break :blk .{ .schema = .{ .text = x.db, .pos = s.pos }, .name = .{ .text = x.name, .pos = q.name.pos } };
-            } else switch (try p.unqualified(q.name, kind)) {
+            } else switch (try p.dropped(q.name, kind)) {
                 .keep => .{ .name = q.name },
                 .target => |x| .{ .schema = .{ .text = x.db, .pos = q.name.pos }, .name = .{ .text = x.name, .pos = q.name.pos } },
                 .missing => blk: {
@@ -4920,7 +5068,16 @@ pub const Parser = struct {
         var steps: std.ArrayList([:0]const u8) = .empty;
         while (true) {
             const start = p.c.peek().start;
-            const action = try p.alterAction(a.name, q.name.text, steps.items.len == 0);
+            var parts: std.ArrayList(Part) = .empty;
+            const action = try p.alterAction(a.name, q.name.text, steps.items.len == 0, &parts);
+            if (steps.items.len == 0 and action == .add_column and p.c.peek().kind != .comma) {
+                a.action = action;
+                if (try p.columnSteps(p.c.sql[name_start..name_end], @intCast(start), action.add_column.def, parts.items)) |x| {
+                    a.steps = x;
+                    a.one_column = true;
+                }
+                return p.new(tree.AlterTable, a);
+            }
             if (steps.items.len == 0) a.action = action;
             try steps.append(p.arena, try std.fmt.allocPrintSentinel(p.arena, "ALTER TABLE {s} {s}", .{ p.c.sql[name_start..name_end], p.c.sql[start..p.c.prev().end] }, 0));
             if (!p.c.eat(.comma)) break;
@@ -4929,23 +5086,72 @@ pub const Parser = struct {
         return p.new(tree.AlterTable, a);
     }
 
+    /// The statements of ADD COLUMN `def` of table `table` (as written; the
+    /// action starts at `start`) with constraints that the rows or
+    /// another table may not meet (`parts`): the column without them, then
+    /// each as ADD CONSTRAINT, in PostgreSQL's order. Null if it has none.
+    fn columnSteps(p: *Parser, table: []const u8, start: u32, def: tree.ColumnDef, parts: []const Part) Error!?[]const [:0]const u8 {
+        const Kind = std.meta.Tag(@FieldType(RawConstraint, "kind"));
+        const a = p.arena;
+        const sql = p.c.sql;
+        const col: @import("../dialect.zig").Quoted('"') = .{ .z = def.name.text };
+        var filled = false;
+        for (parts) |x| if (x.kind == .default or x.kind == .identity or x.kind == .generated) {
+            filled = true;
+        };
+        var add: std.ArrayList(u8) = .empty;
+        var out: std.ArrayList([:0]const u8) = .empty;
+        try add.print(a, "ALTER TABLE {s} ", .{table});
+        try out.append(a, "");
+        var at = start;
+        for (parts) |x| switch (x.kind) {
+            .check, .unique, .primary_key, .references, .not_null => {
+                if (x.kind == .not_null and filled) continue;
+                try add.appendSlice(a, sql[at..x.start]);
+                at = x.end;
+            },
+            else => {},
+        };
+        for ([_][]const Kind{ &.{.not_null}, &.{.check}, &.{ .primary_key, .unique }, &.{.references} }) |kinds| for (parts) |x| {
+            if (std.mem.indexOfScalar(Kind, kinds, x.kind) == null or (x.kind == .not_null and filled)) continue;
+            const name = sql[x.start..x.after];
+            const text = sql[x.after..x.end];
+            try out.append(a, try switch (x.kind) {
+                .check => std.fmt.allocPrintSentinel(a, "ALTER TABLE {s} ADD {s}{s}", .{ table, name, text }, 0),
+                .references => std.fmt.allocPrintSentinel(a, "ALTER TABLE {s} ADD {s}FOREIGN KEY ({f}) {s}", .{ table, name, col, text }, 0),
+                .not_null => std.fmt.allocPrintSentinel(a, "ALTER TABLE {s} ADD {s}NOT NULL {f}", .{ table, name, col }, 0),
+                else => std.fmt.allocPrintSentinel(a, "ALTER TABLE {s} ADD {s}{s} ({f})", .{ table, name, if (x.kind == .unique) "UNIQUE" else "PRIMARY KEY", col }, 0),
+            });
+        };
+        if (out.items.len == 1) return null;
+        try add.appendSlice(a, sql[at..p.c.prev().end]);
+        out.items[0] = try a.dupeSentinel(u8, add.items, 0);
+        return out.items;
+    }
+
     /// One action of ALTER TABLE `table` (`bare` as written). Only the
     /// first action is read with the table as it is (`current`): of
     /// several, each runs as a statement of its own (AlterTable.steps),
     /// after those before it.
-    fn alterAction(p: *Parser, table: tree.QName, bare: []const u8, current: bool) Error!@FieldType(tree.AlterTable, "action") {
+    fn alterAction(p: *Parser, table: tree.QName, bare: []const u8, current: bool, parts: *std.ArrayList(Part)) Error!@FieldType(tree.AlterTable, "action") {
         if (p.c.eatKw("add")) {
+            const at = p.c.peek();
+            const named: usize = if (at.isKw("constraint")) 2 else 0;
+            if (p.c.isKwAt(named, "not") and p.c.isKwAt(named + 1, "null")) {
+                const n: ?[]const u8 = if (p.c.eatKw("constraint")) (try p.colId()).text else null;
+                p.c.skip();
+                p.c.skip();
+                const c = try p.colId();
+                return .{ .alter_column = .{ .name = c, .op = .{ .set_not_null = n orelse "" } } };
+            }
             if (p.c.isAnyKw(&.{ "constraint", "check", "unique", "primary", "foreign", "exclude" })) {
-                const named = p.c.isKw("constraint");
-                var tc = try p.tableConstraint(bare);
-                // PostgreSQL's name, one not taken (alter.zig).
-                if (!named) tc.name = null;
+                const tc = try p.tableConstraint();
                 _ = try p.c.optKws(&.{ "not", "valid" });
                 return .{ .add_constraint = tc };
             }
             _ = p.c.eatKw("column");
             const ine = try p.c.ifNotExists();
-            return .{ .add_column = .{ .if_not_exists = ine, .def = try p.columnDef(bare) } };
+            return .{ .add_column = .{ .if_not_exists = ine, .def = try p.columnDefParts(bare, parts) } };
         }
         if (p.c.eatKw("drop")) {
             if (p.c.eatKw("constraint")) {
@@ -4988,7 +5194,7 @@ pub const Parser = struct {
                 for (def.constraints) |cc| if (cc.kind == .default) return .{ .set_default = cc };
                 unreachable;
             }
-            if (try p.c.optKws(&.{ "not", "null" })) return .set_not_null;
+            if (try p.c.optKws(&.{ "not", "null" })) return .{ .set_not_null = null };
             if (p.c.eatKw("data")) {
                 try p.c.expectKw("type");
                 return p.alterType(bare, name);
@@ -5034,12 +5240,13 @@ pub const Parser = struct {
         const def = try p.resolveColumn(bare, name, ty, collate, &.{});
         for (def.constraints) |cc| if (cc.kind == .identity) return p.c.failState(ty.pos, .of("42804"), "cannot alter column \"{s}\" to a serial type", .{name.text});
         const pos = p.c.peek().start;
-        const using = if (p.c.eatKw("using")) try p.expr0() else blk: {
+        const written: ?*Expr = if (p.c.eatKw("using")) try p.expr0() else null;
+        const using = written orelse blk: {
             const names = try p.arena.alloc(Name, 1);
             names[0] = name;
             break :blk try tree.expr(p.arena, pos, pos, .{ .column = names });
         };
-        return .{ .set_type = .{ .def = def, .using = try p.castExpr(using.pos, using, ty) } };
+        return .{ .set_type = .{ .def = def, .using = try p.castExpr(using.pos, using, ty), .written = written } };
     }
 
     /// The declared type of column `col` of `table` (the catalog's), null
@@ -5066,6 +5273,11 @@ pub const Parser = struct {
         _ = p.c.eatOp("*");
         if (p.c.eat(.comma)) return p.c.failState(p.c.peek().start, .of("0A000"), "TRUNCATE of several tables is not supported", .{});
         var t: tree.Truncate = .{ .table = (try p.relation(q)).q };
+        if (p.p) |ps| {
+            try p.readSchema();
+            if (build.findTable(ps.db, t.table.name.text, if (t.table.schema) |s| s.text else null)) |tab| if (tab.isView())
+                return p.c.failState(null, .of("42809"), "\"{s}\" is not a table", .{q.name.text});
+        }
         if (try p.c.optKws(&.{ "restart", "identity" })) {
             t.restart_identity = true;
         } else if (p.c.eatKw("continue")) try p.c.expectKw("identity");
@@ -5073,6 +5285,10 @@ pub const Parser = struct {
         return p.new(tree.Truncate, t);
     }
 };
+
+/// Before the name of a view in the FROM of a statement of dml.zig's: its
+/// rows with their table's rowid (tree.FromItem.view_rows).
+pub const view_rows_marker = "xq_view_rows:";
 
 /// The names the core reads as the row before and after a change in a
 /// RETURNING list (resolve.zig's returningOldNew()).
@@ -5150,7 +5366,11 @@ const json_operators = [_]struct { []const u8, JsonOperator }{
     .{ "@?", JsonOperator{ .func = "xq_pg_jsonb_path_exists_op" } },
     .{ "@@", JsonOperator{ .func = "xq_pg_jsonb_path_match_op" } },
     // Of arrays (overload.zig makes @> and <@ of arrays theirs).
+    // (overload.zig makes && of networks theirs.)
     .{ "&&", JsonOperator{ .func = "xq_pg_array_overlap" } },
+    // Of networks (netops.zig).
+    .{ "<<=", JsonOperator{ .func = "xq_pg_inet_subeq" } },
+    .{ ">>=", JsonOperator{ .func = "xq_pg_inet_supeq" } },
 };
 
 fn jsonOperator(op: []const u8) ?JsonOperator {
@@ -5192,6 +5412,8 @@ fn catalogType(w: []const u8) ?[]const u8 {
         .{ "interval", "interval" },                     .{ "uuid", "uuid" },
         .{ "json", "json" },                             .{ "jsonb", "jsonb" },
         .{ "name", "name" },                             .{ "oid", "oid" },
+        .{ "inet", "inet" },                             .{ "cidr", "cidr" },
+        .{ "macaddr", "macaddr" },                       .{ "macaddr8", "macaddr8" },
     });
     return map.get(w);
 }
@@ -5297,6 +5519,9 @@ const stat_names = std.StaticStringMap([]const u8).initComptime(.{
     .{ "regr_slope", "xq_regr_slope" },         .{ "regr_sxx", "xq_regr_sxx" },
     .{ "regr_sxy", "xq_regr_sxy" },             .{ "regr_syy", "xq_regr_syy" },
     .{ "any_value", "xq_any_value" },
+    // enums.zig's.
+              .{ "enum_first", enums.first_name },
+    .{ "enum_last", enums.last_name },          .{ "enum_range", enums.range_name },
 });
 
 /// How date_part() (EXTRACT) reads a field with strftime().

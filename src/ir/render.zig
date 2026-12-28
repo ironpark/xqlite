@@ -81,6 +81,14 @@ pub fn displayOf(a: std.mem.Allocator, sql: []const u8) error{OutOfMemory}!ViewT
     return .{ .display = null, .plain = try std.mem.concat(a, u8, &.{ sql[0..start], sql[rest..] }) };
 }
 
+/// View text `sql` without its display text's comment.
+pub fn withoutDisplay(a: std.mem.Allocator, sql: []const u8) error{OutOfMemory}![]const u8 {
+    const start = std.mem.indexOf(u8, sql, "/*" ++ display_tag) orelse return sql;
+    var rest = (std.mem.indexOfPos(u8, sql, start, "*/") orelse return sql) + 2;
+    if (rest < sql.len and sql[rest] == ' ') rest += 1;
+    return std.mem.concat(a, u8, &.{ sql[0..start], sql[rest..] });
+}
+
 pub const Renderer = struct {
     p: *int.Parse,
     /// The text the positions of the tree are offsets of.
@@ -445,7 +453,12 @@ pub const Renderer = struct {
     }
 
     fn func(r: *Renderer, f: *const tree.Func) Error!void {
-        try r.put(try r.functionName(f.name.text, f.dialect));
+        const name = try r.functionName(f.name.text, f.dialect);
+        try r.put(name);
+        // SQLite's keywords, which it calls without parentheses.
+        if (f.args.len == 0 and f.over == null) for ([_][]const u8{ "current_date", "current_time", "current_timestamp" }) |z| {
+            if (std.ascii.eqlIgnoreCase(name, z)) return;
+        };
         try r.put("(");
         if (f.star) {
             try r.put("*");

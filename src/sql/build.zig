@@ -2116,6 +2116,15 @@ pub fn deferrableForeignKey(p: *Parse, is_deferred: bool) void {
     fk.is_deferrable = true;
 }
 
+/// xqlite: CONSTRAINT `name` of the last foreign key (FKey.name).
+pub fn nameForeignKey(p: *Parse, name: Token) void {
+    if (name.n == 0) return;
+    const t = p.new_table orelse return;
+    if (!t.isOrdinary()) return;
+    const fk = t.u.tab.fkey orelse return;
+    fk.name = util.dequote(tableAlloc(p, t).dupeSentinel(u8, name.slice(), 0) catch return oomFault(p));
+}
+
 /// Port of sqlite3AllocateIndexObject(): an index with room for `n_col`
 /// columns, `n_col - 1` of them key columns.
 pub fn allocateIndexObject(a: Allocator, n_col: usize, table: *Table, name: []const u8) Oom!*Index {
@@ -2490,7 +2499,9 @@ fn createIndexImpl(
 
             // Fill the index and reread its schema row.
             if (tbl_name != null) {
+                p.xq_index_sql = stmt;
                 refillIndex(p, idx, root_reg);
+                p.xq_index_sql = null;
                 changeCookie(p, i_db);
                 const w = try mprintf(p, "name='%q' AND type='index'", &.{.{ .str = idx.name }});
                 aux.addParseSchemaOp(v, @intCast(i_db), w, 0);
@@ -2708,7 +2719,9 @@ fn refillIndex(p: *Parse, idx: *Index, mem_root_page: ?Reg) void {
         // P2 of OP_SorterCompare is an address (that of the jump over
         // the error), not a label.
         _ = aux.emitInt(v, .SorterCompare, .{ sorter, j2, record }, idx.n_key_col);
-        uniqueConstraint(p, OE.Abort, idx, .none);
+        // xqlite: the key, for the dialect's error.
+        const reg_key: Reg = if (dconstraint.showsIndexKey(p)) keyOfSorter(p, v, sorter, record, idx) else .none;
+        uniqueConstraint(p, OE.Abort, idx, reg_key, .create_index);
         aux.landHere(v, j2);
     } else {
         main_mod.mayAbort(p);
@@ -2722,6 +2735,17 @@ fn refillIndex(p: *Parse, idx: *Index, mem_root_page: ?Reg) void {
     _ = aux.emit(v, .Close, .{tab_cur});
     _ = aux.emit(v, .Close, .{idx_cur});
     _ = aux.emit(v, .Close, .{sorter});
+}
+
+/// xqlite: the key columns of the record of index `idx` that `sorter` is
+/// on, in new registers; its record goes to `record`.
+fn keyOfSorter(p: *Parse, v: *vi.Vdbe, sorter: Cursor, record: Reg, idx: *Index) Reg {
+    const row = p.newCursor();
+    const out = p.newRegs(idx.n_key_col);
+    _ = aux.emit(v, .OpenPseudo, .{ row, record, idx.n_column });
+    _ = aux.emit(v, .SorterData, .{ sorter, record, row });
+    for (0..idx.n_key_col) |i| _ = aux.emit(v, .Column, .{ row, i, out.at(i) });
+    return out;
 }
 
 /// Port of sqlite3BeginTransaction(): BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE].
@@ -2838,14 +2862,14 @@ pub fn haltDialectConstraint(p: *Parse, op: OP, err_code: i32, on_error: OE, z: 
 
 /// Port of sqlite3UniqueConstraint(): halt for a UNIQUE or PRIMARY KEY
 /// violation of `idx`, whose key is in the registers from `reg_key`
-/// (none: not in registers).
-pub fn uniqueConstraint(p: *Parse, on_error: OE, idx: *Index, reg_key: Reg) void {
-    uniqueConstraintImpl(p, on_error, idx, reg_key) catch oomFault(p);
+/// (none: not in registers), by a row written or CREATE INDEX (`op`).
+pub fn uniqueConstraint(p: *Parse, on_error: OE, idx: *Index, reg_key: Reg, op: dconstraint.Op) void {
+    uniqueConstraintImpl(p, on_error, idx, reg_key, op) catch oomFault(p);
 }
 
-fn uniqueConstraintImpl(p: *Parse, on_error: OE, idx: *Index, reg_key: Reg) Oom!void {
+fn uniqueConstraintImpl(p: *Parse, on_error: OE, idx: *Index, reg_key: Reg, op: dconstraint.Op) Oom!void {
     const t = idx.table;
-    if (dconstraint.unique(p, idx, reg_key)) |z| {
+    if (dconstraint.unique(p, idx, reg_key, op)) |z| {
         return haltDialectConstraint(p, OP.Halt, if (idx.isPrimaryKey()) RC.CONSTRAINT_PRIMARYKEY else RC.CONSTRAINT_UNIQUE, on_error, z, .none);
     }
     var msg: std.ArrayList(u8) = .empty;

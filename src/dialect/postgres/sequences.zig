@@ -21,12 +21,13 @@ const nsp = catalog.schemas;
 const Violation = @import("../dialect.zig").Violation;
 const parser = @import("parser.zig");
 const ddl = @import("ddl.zig");
+const viewdml = @import("viewdml.zig");
 
 const Parser = parser.Parser;
 const Name = tree.Name;
 pub const Error = parser.Error || @import("../../ir/lower.zig").Error;
 
-/// ALTER SEQUENCE, ALTER VIEW ... OWNER TO, ALTER SCHEMA ... OWNER TO:
+/// ALTER SEQUENCE, ALTER VIEW ... OWNER TO, SET and RESET, ALTER SCHEMA ... OWNER TO:
 /// true if the statement was one.
 pub fn statement(ps: *Parser) Error!bool {
     if (!ps.c.peek().isKw("alter")) return false;
@@ -51,11 +52,15 @@ pub fn statement(ps: *Parser) Error!bool {
         ps.c.skip();
         const if_exists = try ps.c.ifExists();
         const q = try ps.qname();
-        if (!ps.c.isKw("owner")) return ps.c.failState(ps.c.peek().start, .of("0A000"), "this ALTER VIEW is not supported (OWNER TO)", .{});
-        try owner(ps);
+        const options = if (ps.c.isKw("set") or ps.c.isKw("reset")) try viewdml.change(ps) else blk: {
+            if (!ps.c.isKw("owner")) return ps.c.failState(ps.c.peek().start, .of("0A000"), "this ALTER VIEW is not supported (OWNER TO, SET and RESET of options)", .{});
+            try owner(ps);
+            break :blk null;
+        };
         const name = try nameOf(ps, q, .relation);
         if (build.findTable(p.db, name, null)) |t| {
             if (!t.isView()) return ps.c.failState(null, .of("42809"), "\"{s}\" is not a view", .{q.name.text});
+            if (options) |o| try viewdml.alter(ps, t, o);
         } else try missing(ps, q, if_exists);
     } else return false;
     // It has a program though it changes nothing (its NOTICE).

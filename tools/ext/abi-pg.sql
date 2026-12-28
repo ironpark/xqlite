@@ -87,5 +87,28 @@ SELECT xq_pg_enum_in('meh', '["sad","ok"]', 'mood');
 SELECT xq_postgres_md5('a'), hex(xq_postgres_sha224('')), hex(xq_postgres_sha256('abc')), length(xq_postgres_sha384('x')), length(xq_postgres_sha512('x'));
 SELECT xq_postgres_encode(x'00ff5c41', 'hex'), xq_postgres_encode(x'00ff5c41', 'escape'), xq_postgres_encode('hello world', 'base64'), hex(xq_postgres_decode('aGVsbG8=', 'base64')), hex(xq_postgres_decode('6869', 'hex'));
 SELECT xq_postgres_encode('x', 'nope');
+-- Network addresses of expressions (inet.zig), MAC addresses (macaddr.zig).
+SELECT xq_pg_inet_in('10/8'), xq_pg_inet_in('::FFFF:1.2.3.4/128'), xq_pg_cidr_in('10.1'), xq_pg_inet_to_cidr('10.1.2.3/8'), xq_pg_inet_text('10.1.2.3'), xq_pg_cidr_key('10.1.2.3'), quote(xq_pg_inet_in(NULL));
+SELECT xq_pg_inet_in('10.0.0.1/33');
+SELECT xq_pg_cidr_in('10.0.0.1/8');
+SELECT xq_pg_inet_greatest('9.0.0.1', '10.0.0.0/8', NULL), xq_pg_inet_least('10.0.0.10', '10.0.0.9', '::1'), quote(xq_pg_inet_least(NULL, NULL)), xq_pg_cidr_abbrev('10.1.0.0/16'), xq_pg_cidr_set_masklen('10.1.0.0/16', 8);
+SELECT xq_pg_inet_not('10.1.2.3/8'), xq_pg_inet_and('10.1.2.3', '255.0.0.0'), xq_pg_inet_or('10.1.2.3', '0.0.0.255'), xq_pg_inet_pl('10.0.0.255/8', 1), xq_pg_int8_pl_inet(-1, '10.0.0.0'), xq_pg_inet_mi_int8('::1:0', 1), xq_pg_inet_mi('10.0.0.1', '10.0.0.255');
+SELECT xq_pg_inet_and('10.1.2.3', '::1');
+SELECT xq_pg_inet_pl('255.255.255.255', 1);
+SELECT xq_pg_inet_sub('10.1/16', '10/8'), xq_pg_inet_subeq('10/8', '10/8'), xq_pg_inet_sup('10/8', '10/8'), xq_pg_inet_supeq('10/8', '10.1.2.3'), xq_pg_inet_overlap('10.1/16', '10/8'), xq_pg_inet_overlap('::/0', '10/8');
+SELECT xq_postgres_abbrev('10.1.2.3/32'), xq_postgres_broadcast('10.1.2.3/8'), xq_postgres_hostmask('10.1.2.3/20'), xq_postgres_netmask('10.1.2.3/20'), xq_postgres_network('10.1.2.3/20'), xq_postgres_set_masklen('10.1.2.3', 8), xq_postgres_inet_same_family('::1', '1.2.3.4'), xq_postgres_inet_merge('192.168.1.5/24', '192.168.2.5/24');
+SELECT group_concat(a, ' ') FROM (SELECT column1 AS a FROM (VALUES ('::1'), ('10.0.0.10'), ('10.0.0.9'), ('10.0.0.9/8'), ('10.0.0.0/8'), ('9.1.1.1'), ('0.0.0.0/0')) ORDER BY 1 COLLATE xq_pg_inet);
+SELECT xq_pg_macaddr('0800.2B01.0203'), xq_pg_macaddr8('08002b010203'), xq_pg_macaddr8_to_macaddr('08:00:2b:ff:fe:01:02:03'), xq_pg_macaddr_not('08:00:2b:01:02:03'), xq_pg_macaddr_and('08:00:2b:01:02:03', 'ff:00:00:00:00:ff'), xq_pg_macaddr_or('08:00:2b:01:02:03', 'ff:00:00:00:00:ff'), xq_pg_macaddr_trunc('08:00:2b:01:02:03');
+SELECT xq_pg_macaddr8_not('08:00:2b:ff:fe:01:02:03'), xq_pg_macaddr8_and('08:00:2b:ff:fe:01:02:03', 'ff:00:00:00:00:00:00:ff'), xq_pg_macaddr8_or('08:00:2b:ff:fe:01:02:03', 'ff:00:00:00:00:00:00:ff'), xq_pg_macaddr8_trunc('08:00:2b:ff:fe:01:02:03'), xq_postgres_macaddr8_set7bit('00:00:2b:ff:fe:01:02:03');
+SELECT xq_pg_macaddr('08:00:2b');
+SELECT xq_pg_macaddr8_to_macaddr('08:00:2b:01:02:03:04:05');
+SELECT xq_pg_array_inet('{10/8,::1,NULL}'), xq_pg_array_cidr('{10}'), xq_pg_array_macaddr('{08002b010203}'), xq_pg_array_macaddr8('{08002b010203}');
 -- A boolean made text, pg_typeof() of a type known (overload.zig).
 SELECT xq_pg_bool_text(1), xq_pg_bool_text(0), quote(xq_pg_bool_text(NULL)), xq_pg_bool_out(1), xq_pg_bool_out(0), xq_pg_typeof_as(1, 'bigint'), xq_pg_typeof_as(NULL, 'text');
+-- Arrays of an enum, enum_first() and its kin, the collation of arrays
+-- (enums.zig).
+SELECT xq_pg_enum_array('{ok, sad,NULL}', '["sad","ok"]', 'mood'), quote(xq_pg_enum_array(NULL, '["sad"]', 'mood')), xq_pg_enum_array('{}', '["sad"]', 'mood');
+SELECT xq_pg_enum_array('{ok,meh}', '["sad","ok"]', 'mood');
+SELECT xq_pg_enum_array('{ok', '["sad","ok"]', 'mood');
+SELECT xq_pg_enum_first(NULL, '["sad","ok"]', 'mood'), xq_pg_enum_last('sad', '["sad","ok"]', 'mood'), xq_pg_enum_range(NULL, '["sad","ok","a b"]', 'mood'), xq_pg_enum_range('ok', NULL, '["sad","ok","a b"]', 'mood'), xq_pg_enum_range('ok', 'sad', '["sad","ok"]', 'mood');
+SELECT '{ok}' > '{sad,ok}' COLLATE "xq_pg_enum_array:mood:sad,ok", '{ok}' = '[0:0]={ok}' COLLATE "xq_pg_enum_array:mood:sad,ok", '{ok}' < '{ok,sad}' COLLATE "xq_pg_enum_array:mood:sad,ok", '{NULL}' > '{ok}' COLLATE "xq_pg_enum_array:mood:sad,ok";

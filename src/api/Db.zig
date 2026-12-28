@@ -192,8 +192,15 @@ pub fn execArgs(db: *Db, sql: []const u8, args: anytype) Error!void {
 /// is error.MultipleStatements, and SQL without any statement is
 /// error.EmptyStatement. Finalize the result with Stmt.finalize().
 pub fn prepare(db: *Db, sql: []const u8) Error!Stmt {
+    return db.prepareTyped(sql, &.{});
+}
+
+/// prepare() of a statement whose parameters are of the types `types`
+/// names (by number - 1), as a column is declared of them; null, and past
+/// the end, for one whose type the statement tells.
+pub fn prepareTyped(db: *Db, sql: []const u8, types: []const ?[]const u8) Error!Stmt {
     var tail: []const u8 = "";
-    const v = (try db.conn.check(engine.prepare(db.conn.h, sql, &tail))) orelse
+    const v = (try db.conn.check(engine.prepare(db.conn.h, sql, types, &tail))) orelse
         return db.conn.usage(error.EmptyStatement, "prepare: no SQL statement in the text", .{});
     const trivia = engine.onlyTrivia(db.gpa, tail) catch {
         engine.finalize(v);
@@ -607,6 +614,13 @@ pub fn dialect(db: *const Db) Dialect {
 /// all.
 pub fn noticeLevel(db: *const Db) Stmt.Notice.Level {
     return engine.noticeLevel(db.conn.h);
+}
+
+/// The types of the database (PostgreSQL's CREATE TYPE ... AS ENUM), as the
+/// connection's dialect numbers them (pg_type): what a protocol describes
+/// a column of one with. Allocated in `a`.
+pub fn userTypes(db: *const Db, a: std.mem.Allocator) Error![]const engine.UserType {
+    return db.conn.check(engine.userTypes(db.conn.h, a));
 }
 
 /// Stop the statements running on this connection at their next check

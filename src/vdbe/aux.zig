@@ -1042,6 +1042,8 @@ pub fn makeReady(v: *Vdbe, p: *Parse) void {
     v.ap_arg = a.alloc(*Mem, @intCast(n_arg)) catch return oom(v);
     v.csr = a.alloc(?*VdbeCursor, n_cursor) catch return oom(v);
     v.xq_param_types = @import("../sql/typing.zig").paramTypes(p, a, n_var) catch return oom(v);
+    v.xq_param_names = @import("../sql/typing.zig").paramNames(p, a, n_var) catch return oom(v);
+    v.xq_declared = a.dupe(u16, p.xq_declared) catch return oom(v);
     v.xq_exact_numeric = p.xq_exact_numeric;
     v.xq_values_coroutine = p.xq_values_coroutine;
     v.xq_command = p.xq_command;
@@ -1049,10 +1051,19 @@ pub fn makeReady(v: *Vdbe, p: *Parse) void {
     v.xq_no_columns = p.xq_no_columns and p.explain == .none;
     v.xq_binary_rows = p.xq_binary_rows and p.explain == .none;
     v.xq_notices = copyNotices(a, p.xq_notices.items) catch return oom(v);
+    v.xq_own_notices = v.xq_notices.len;
     initMemArray(v.vars, db, .{ .Null = true });
     initMemArray(v.mem, db, MEM.Undefined);
     @memset(v.csr, null);
     rewind(v);
+}
+
+/// The notices of `from`, a statement `v` runs, are also its own.
+pub fn addNotices(v: *Vdbe, from: *const Vdbe) void {
+    if (from.xq_notices.len == 0) return;
+    const a = v.alloc();
+    const more = copyNotices(a, from.xq_notices) catch return oom(v);
+    v.xq_notices = std.mem.concat(a, int.Notice, &.{ v.xq_notices, more }) catch return oom(v);
 }
 
 /// Copy the notices into the program, which outlives the Parse.
@@ -1467,6 +1478,14 @@ pub fn checkFkImmediate(v: *Vdbe) FkError!void {
 pub fn checkFkDeferred(v: *Vdbe) FkError!void {
     const db = v.db;
     if (db.n_deferred_cons + db.n_deferred_imm_cons == 0) return;
+    // xqlite: the dialect's error of the violation there is.
+    if (@import("../dialect/dialect.zig").fkCommitError(v.xq_lang.dialect, db)) |own| {
+        if (own) |z| {
+            freeFkOwned(v);
+            v.xq_fk_owned = z;
+            v.xq_fk_error = z.ptr;
+        }
+    } else |_| db.oomFault();
     return fkError(v);
 }
 

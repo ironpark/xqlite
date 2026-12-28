@@ -132,11 +132,14 @@ pub const Object = struct {
     pub const Kind = enum {
         table,
         view,
+        /// A materialized view (matview.zig: a table, and the view of its
+        /// query, which is not in the list).
+        matview,
         /// A sequence no table's identity column owns.
         sequence,
 
         pub fn word(k: Kind) []const u8 {
-            return @tagName(k);
+            return if (k == .matview) "materialized view" else @tagName(k);
         }
     };
 
@@ -158,7 +161,10 @@ pub fn objects(db: *Sqlite3, a: Allocator, name: []const u8) Error![]Object {
         while (it.next()) |t| {
             if ((kind == .view) != t.*.isView()) continue;
             if (!std.ascii.startsWithIgnoreCase(t.*.name, prefix)) continue;
-            out.append(a, .{ .kind = kind, .name = a.dupe(u8, t.*.name) catch return error.OutOfMemory }) catch return error.OutOfMemory;
+            // The view of a materialized view goes with its table.
+            if (kind == .view and catalog.matview.owner(db, t.*) != null) continue;
+            const k: Object.Kind = if (kind == .table and catalog.matview.is(db, t.*)) .matview else kind;
+            out.append(a, .{ .kind = k, .name = a.dupe(u8, t.*.name) catch return error.OutOfMemory }) catch return error.OutOfMemory;
         }
     }
     if (try catalog.tableExists(db, catalog.main_schema, sequence.table_name)) {
@@ -189,7 +195,7 @@ pub const DropError = lower.Error || error{
 /// entry, when the statement being compiled runs.
 pub fn codeDrop(p: *Parse, name: []const u8, objs: []const Object) DropError!void {
     var tables: usize = 0;
-    for (objs) |o| tables += @intFromBool(o.kind == .table);
+    for (objs) |o| tables += @intFromBool(o.kind == .table or o.kind == .matview);
     if (tables > 1) if (p.db.dbs.items[0].bt) |bt| if (bt.isAutoVacuum()) {
         @import("../sql/util.zig").errorMsg(p, "xqlite: dropping several tables in one statement is not supported in an auto_vacuum database", .{});
         return error.AutoVacuum;
@@ -197,7 +203,7 @@ pub fn codeDrop(p: *Parse, name: []const u8, objs: []const Object) DropError!voi
     var l: lower.Lowerer = .init(p, "");
     for (objs) |o| {
         const kind: tree.ObjectKind = switch (o.kind) {
-            .table => .table,
+            .table, .matview => .table,
             .view => .view,
             .sequence => continue,
         };

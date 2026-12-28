@@ -424,7 +424,10 @@ fn lock(ps: *Parser) Error!void {
         const r = try ps.lookup(q, .relation);
         try ps.readSchema();
         const db = ps.p.?.db;
-        const i: i32 = if (build.findTable(db, r.q.name.text, if (r.q.schema) |s| s.text else null)) |t| prepare.schemaToIndex(db, t.schema) else -1;
+        const i: i32 = if (build.findTable(db, r.q.name.text, if (r.q.schema) |s| s.text else null)) |t| blk: {
+            try @import("matview.zig").guardLock(ps, t);
+            break :blk prepare.schemaToIndex(db, t.schema);
+        } else -1;
         for (dbs.items) |d| {
             if (d.i == i) break;
         } else try dbs.append(a, .{ .i = i, .name = q.name.text, .pos = q.name.pos });

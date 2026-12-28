@@ -67,6 +67,8 @@ pub const FilterArgs = @import("api/module.zig").FilterArgs;
 pub const types = @import("sql/types.zig");
 /// PostgreSQL's type OIDs and modifiers of each `types.Logical`.
 pub const pg_types = @import("sql/pg_types.zig");
+/// A type of the database, Db.userTypes(): PostgreSQL's enums.
+pub const UserType = @import("api/engine.zig").UserType;
 /// Values as the dialect a client speaks shows them (display.text(), and
 /// display.Columns for the types of result columns).
 pub const display = @import("api/display.zig");

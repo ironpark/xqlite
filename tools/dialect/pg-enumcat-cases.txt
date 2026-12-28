@@ -1,0 +1,341 @@
+-- Differential cases of PostgreSQL's enum types in the catalog
+-- (src/dialect/postgres/enumcat.zig): what drivers, ORMs and psql read
+-- of them (psql itself and parameters: pg-enum-client-cases.txt), the
+-- definitions that show them; the arrays and functions of
+-- enums and the labels ALTER TYPE renames (enums.zig). OIDs are compared
+-- by name.
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-enumcat-cases.txt
+
+-- case: pg_type and pg_enum of enums
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TYPE "Odd" AS ENUM ('b', 'B');
+SELECT typname, typlen, typbyval, typtype, typcategory, typispreferred, typisdefined, typdelim, typrelid, typsubscript, typelem::regtype, typarray::regtype, typinput, typoutput, typreceive, typsend, typmodin, typmodout, typanalyze, typalign, typstorage, typnotnull, typbasetype, typtypmod, typndims, typcollation, typdefaultbin, typdefault, typacl, typnamespace::regnamespace FROM pg_type WHERE typname IN ('mood', '_mood', 'Odd', '_Odd') ORDER BY typname;
+SELECT enumtypid::regtype, enumsortorder, enumlabel FROM pg_enum ORDER BY enumtypid::regtype::text, enumsortorder;
+SELECT 'mood'::regtype, '_mood'::regtype, 'mood[]'::regtype, 'public.mood'::regtype, '"Odd"'::regtype, '"Odd"[]'::regtype, to_regtype('nope'), to_regtype('odd');
+SELECT to_regtype('MOOD'), to_regtype('mood[]')::text AS a, to_regtype('"Odd"') = '"Odd"'::regtype, to_regtype('int');
+SELECT 'mood'::regtype::oid = (SELECT oid FROM pg_type WHERE typname = 'mood'), format_type('mood'::regtype, NULL), format_type('mood[]'::regtype, -1), pg_type_is_visible('mood'::regtype);
+SELECT 'Odd'::regtype;
+SELECT count(*) FROM pg_type WHERE typtype = 'e' AND oid >= 16384;
+ALTER TYPE mood ADD VALUE 'fine' BEFORE 'happy';
+SELECT enumlabel FROM pg_enum WHERE enumtypid = 'mood'::regtype ORDER BY enumsortorder;
+DROP TYPE "Odd";
+SELECT typname FROM pg_type WHERE typtype = 'e' ORDER BY 1;
+SELECT to_regtype('"Odd"'), to_regtype('"Odd"[]');
+
+-- case: columns of enums in the catalog
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int PRIMARY KEY, m mood DEFAULT 'ok' NOT NULL, ms mood[], t text);
+CREATE INDEX pm ON p (m) WHERE m = 'ok';
+CREATE INDEX pms ON p (ms);
+CREATE VIEW v AS SELECT n, m, ms, m AS other FROM p WHERE m = 'ok';
+SELECT attrelid::regclass, attname, atttypid::regtype, format_type(atttypid, atttypmod), attlen, attbyval, attalign, attstorage, attcollation FROM pg_attribute WHERE attrelid IN ('p'::regclass, 'v'::regclass, 'pm'::regclass, 'pms'::regclass) AND attnum > 0 ORDER BY attrelid::regclass::text, attnum;
+SELECT a.attname, t.typname, t.typtype, e.typname AS elem FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type e ON e.oid = t.typelem WHERE a.attrelid = 'p'::regclass AND a.attnum > 0 ORDER BY a.attnum;
+SELECT indexrelid::regclass, indclass, indcollation FROM pg_index WHERE indrelid = 'p'::regclass ORDER BY indexrelid::regclass::text;
+SELECT table_name, column_name, data_type, udt_schema, udt_name, column_default, is_nullable, character_maximum_length, numeric_precision FROM information_schema.columns WHERE table_name IN ('p', 'v') ORDER BY 1, ordinal_position;
+SELECT pg_typeof(m), pg_typeof(ms), pg_typeof('ok'::mood), pg_typeof(ARRAY[m]), pg_typeof(array_agg(m)), pg_typeof(ms[1]), pg_typeof(max(m)), pg_typeof(coalesce(m, 'ok')) FROM (SELECT 'ok'::mood m, '{ok}'::mood[] ms) x GROUP BY m, ms;
+
+-- case: definitions show the type of a label
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, m mood DEFAULT 'ok', ms mood[] DEFAULT '{ok,sad}', CONSTRAINT c1 CHECK (m <> 'sad'), CONSTRAINT c2 CHECK (m > 'sad' OR m IN ('ok', 'happy')), CONSTRAINT c3 CHECK (ms <> '{sad}' AND 'happy' <> ALL (ms)));
+CREATE INDEX pm ON p (n) WHERE m = 'ok';
+CREATE INDEX pe ON p ((m = 'ok'), (coalesce(m, 'sad')));
+CREATE VIEW v1 AS SELECT n, m FROM p WHERE m = 'ok' AND m BETWEEN 'sad' AND 'happy';
+CREATE VIEW v2 AS SELECT CASE m WHEN 'ok' THEN 1 ELSE 0 END AS a, CASE WHEN n = 1 THEN m ELSE 'sad' END AS b, coalesce(m, 'ok') AS c, 'ok' AS d, 'ok'::mood AS e FROM p;
+CREATE VIEW v3 AS SELECT n FROM p WHERE ms = '{ok}' OR ms > '{sad,ok}'::mood[] OR 'ok' = ANY (ms) OR m = ANY ('{ok,sad}');
+CREATE VIEW v4 AS SELECT enum_first(m) AS f, enum_last('ok'::mood) AS l, enum_range(m) AS r, enum_range('ok', m) AS s, greatest(m, 'ok') AS g, ms[1] AS e, ARRAY[m, 'ok'] AS a FROM p;
+SELECT pg_get_viewdef('v1');
+SELECT pg_get_viewdef('v1', true);
+SELECT pg_get_viewdef('v2');
+SELECT pg_get_viewdef('v3');
+SELECT pg_get_viewdef('v4');
+SELECT conname, pg_get_constraintdef(oid), pg_get_constraintdef(oid, true) FROM pg_constraint WHERE conrelid = 'p'::regclass ORDER BY 1;
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'p'::regclass ORDER BY adnum;
+SELECT pg_get_indexdef('pm'::regclass), pg_get_indexdef('pe'::regclass);
+SELECT indexdef FROM pg_indexes WHERE tablename = 'p' ORDER BY indexname;
+SELECT definition FROM pg_views WHERE viewname = 'v1';
+
+-- case: a search_path without public
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TYPE "Odd" AS ENUM ('b');
+CREATE TABLE p (n int, m mood DEFAULT 'ok');
+CREATE VIEW v AS SELECT n, m FROM p WHERE m = 'ok';
+SET search_path = '';
+SELECT 'public.mood'::regtype, 'public.mood[]'::regtype, format_type('public.mood[]'::regtype, -1), pg_type_is_visible('public.mood'::regtype), pg_typeof('ok'::public.mood);
+SELECT pg_get_viewdef('public.v');
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'public.p'::regclass;
+SELECT 'mood'::regtype;
+SELECT 'x'::public.mood;
+SELECT 'ok'::mood;
+SELECT NULL::mood[];
+CREATE TABLE public.q (m mood);
+SELECT '{b}'::public."Odd"[], 'ok'::public.mood > 'sad';
+RESET search_path;
+SELECT 'x'::"Odd";
+SELECT '{b,x}'::"Odd"[];
+
+-- case: enum support functions
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, m mood);
+INSERT INTO p VALUES (1, 'ok'), (2, NULL), (3, 'happy');
+SELECT enum_range(NULL::mood), enum_range('ok'::mood, NULL), enum_range(NULL, 'ok'::mood), enum_first(NULL::mood), enum_last('sad'::mood), enum_range('happy'::mood, 'sad');
+SELECT n, enum_range(m), enum_first(m), enum_range(m, 'happy') FROM p ORDER BY n;
+SELECT unnest(enum_range(NULL::mood)) AS x;
+SELECT x FROM unnest(enum_range(NULL::mood)) AS x WHERE x > 'sad' ORDER BY x DESC;
+SELECT pg_typeof(enum_range(NULL::mood)), pg_typeof(enum_first(NULL::mood)), pg_typeof(unnest(enum_range(NULL::mood)));
+SELECT array_length(enum_range(NULL::mood), 1), 'ok' = ANY (enum_range(NULL::mood)), array_to_string(enum_range(NULL::mood), ',');
+SELECT n FROM p WHERE m = enum_last(m);
+SELECT enum_first(1);
+SELECT enum_first('sad');
+SELECT enum_range(NULL, NULL);
+SELECT enum_range('none'::mood);
+SELECT enum_range('none', NULL::mood);
+CREATE TYPE empty AS ENUM ();
+SELECT enum_range(NULL::empty);
+SELECT enum_first(NULL::empty);
+
+-- case: arrays of enums
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE a (n int, ms mood[]);
+INSERT INTO a VALUES (1, '{happy}'), (2, '{ok, sad}'), (3, '{sad,NULL}'), (4, NULL), (5, '{}'), (6, ARRAY['sad', 'happy']::mood[]), (7, ARRAY['ok'::mood]);
+SELECT * FROM a ORDER BY ms, n;
+SELECT * FROM a ORDER BY ms DESC NULLS LAST, n;
+SELECT n FROM a WHERE ms > '{ok}' ORDER BY n;
+SELECT n FROM a WHERE ms = '{ok, sad}' ORDER BY n;
+SELECT n FROM a WHERE ms BETWEEN '{sad}' AND '{ok}' ORDER BY n;
+SELECT n FROM a WHERE ms IN ('{happy}', '{ ok }') ORDER BY n;
+SELECT min(ms), max(ms) FROM a;
+SELECT greatest('{ok}'::mood[], '{happy}', '{sad}'), least('{ok}'::mood[], '{happy}');
+SELECT ARRAY['sad', 'happy']::mood[] < ARRAY['happy']::mood[], '{happy}'::mood[] > '{ok}', ARRAY['ok'::mood, 'sad'];
+SELECT n FROM a WHERE 'ok' = ANY (ms) ORDER BY n;
+SELECT n FROM a WHERE 'ok' <> ALL (ms) ORDER BY n;
+SELECT n FROM a WHERE ms @> '{ok}' ORDER BY n;
+SELECT n FROM a WHERE ms && '{ok,happy}' ORDER BY n;
+SELECT 'ok'::mood = ANY ('{sad,ok}'), 'ok'::mood = ANY (ARRAY['ok', 'sad']::mood[]);
+SELECT ms[1], ms || 'ok'::mood, array_append(ms, 'sad'), cardinality(ms) FROM a WHERE n = 2;
+SELECT array_agg(m ORDER BY m) FROM unnest('{happy,sad,ok}'::mood[]) m;
+SELECT row_number() OVER (ORDER BY ms), n FROM a ORDER BY 1;
+SELECT DISTINCT ms[1] FROM a ORDER BY 1;
+
+-- case: a label that is none
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE a (m mood, ms mood[]);
+INSERT INTO a (ms) VALUES ('{ok,bad}');
+INSERT INTO a (ms) VALUES ('{ok');
+UPDATE a SET ms = '{bad}';
+SELECT '{ok,bad}'::mood[];
+SELECT '{ok'::mood[];
+SELECT ARRAY['ok'::mood, 'bad'];
+SELECT 'bad' = ANY (ms) FROM a;
+SELECT m = ANY ('{ok,bad}') FROM a;
+SELECT * FROM a WHERE ms = '{bad}';
+SELECT * FROM a WHERE ms IN ('{ok}', '{bad}');
+SELECT coalesce(m, 'bad') FROM a;
+SELECT CASE m WHEN 'bad' THEN 1 END FROM a;
+SELECT CASE WHEN true THEN m ELSE 'bad' END FROM a;
+SELECT nullif(m, 'bad') FROM a;
+SELECT '[0:0]={ok}'::mood[] = '{ok}', '{ok}'::mood[] <> '{sad}', '{ok}'::mood[] IN ('{ok}');
+INSERT INTO a (m) VALUES ('bad');
+INSERT INTO a VALUES ('ok', '{}'), ('bad', '{}');
+UPDATE a SET m = 'bad';
+SELECT count(*) FROM a;
+
+-- case: a value renamed where it is compared
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int PRIMARY KEY, m mood DEFAULT 'ok', ms mood[] DEFAULT '{ok}', t text DEFAULT 'ok', b bool GENERATED ALWAYS AS (m = 'ok') STORED, CONSTRAINT c CHECK (m <> 'ok' OR n > 0), CONSTRAINT ct CHECK (t <> 'ok' OR n > -5));
+CREATE INDEX pi ON p (n) WHERE m = 'ok';
+CREATE INDEX pi2 ON p ((m = 'ok'), t) WHERE t = 'ok';
+CREATE VIEW v1 AS SELECT n, m FROM p WHERE m = 'ok';
+CREATE VIEW v2 AS SELECT n, m, 'ok' AS lbl, 'ok'::text AS t FROM p WHERE m IN ('ok', 'sad') AND t = 'ok';
+CREATE VIEW v4 AS SELECT n, CASE m WHEN 'ok' THEN 1 ELSE 0 END z, CASE WHEN n = 1 THEN m ELSE 'ok' END y, coalesce(m, 'ok') w FROM p;
+CREATE VIEW v5 AS SELECT n FROM p WHERE ms = '{ok}' OR 'ok' = ANY (ms) OR m = ANY ('{ok,sad}') OR ms > '{ok,ok}';
+CREATE VIEW v6 AS SELECT n FROM p WHERE t = 'ok';
+INSERT INTO p (n) VALUES (1);
+INSERT INTO p VALUES (2, 'sad', '{ok,sad,NULL}');
+ALTER TYPE mood RENAME VALUE 'ok' TO 'it''s fine';
+INSERT INTO p (n) VALUES (3);
+SELECT * FROM p ORDER BY n;
+SELECT * FROM v1 ORDER BY n;
+SELECT * FROM v2 ORDER BY n;
+SELECT * FROM v4 ORDER BY n;
+SELECT * FROM v5 ORDER BY n;
+SELECT * FROM v6 ORDER BY n;
+SELECT n FROM p WHERE m = 'it''s fine' ORDER BY n;
+SELECT n FROM p WHERE m = 'ok';
+INSERT INTO p VALUES (-1, 'it''s fine');
+SELECT pg_get_viewdef('v2');
+SELECT pg_get_viewdef('v4');
+SELECT pg_get_viewdef('v5');
+SELECT indexdef FROM pg_indexes WHERE tablename = 'p' ORDER BY indexname;
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = 'p'::regclass AND contype = 'c' ORDER BY 1;
+SELECT column_name, column_default FROM information_schema.columns WHERE table_name = 'p' ORDER BY ordinal_position;
+
+-- case: what drivers ask of an enum
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (n int, m mood, ms mood[]);
+SELECT name, oid = 'mood'::regtype AS oid, array_oid = 'mood[]'::regtype AS array_oid, array_agg(label) AS labels FROM (SELECT t.typname AS name, t.oid AS oid, t.typarray AS array_oid, e.enumlabel AS label FROM pg_type t LEFT JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.oid = to_regtype('mood') ORDER BY e.enumsortorder) x GROUP BY name, oid, array_oid;
+SELECT typname AS name, typarray::regtype AS array_oid, oid::regtype::text AS regtype, typdelim AS delimiter FROM pg_type t WHERE t.oid = to_regtype('mood') ORDER BY t.oid;
+SELECT 'mood'::text::regtype::oid = 'mood'::regtype::oid;
+SELECT typtype::text, typbasetype FROM pg_type WHERE oid = 'mood'::regtype;
+SELECT typelem::regtype FROM pg_type WHERE oid = '_mood'::regtype;
+SELECT enumlabel FROM pg_enum WHERE enumtypid = 'mood'::regtype ORDER BY enumsortorder;
+WITH RECURSIVE typeinfo_tree(oid, ns, name, kind, elemtype, elemdelim, depth) AS (SELECT t.oid, ns.nspname, t.typname, t.typtype, (CASE WHEN t.typinput::regproc = 'pg_catalog.array_in'::regproc THEN t.typelem ELSE NULL END), t.typdelim, 0 FROM pg_type t JOIN pg_namespace ns ON ns.oid = t.typnamespace WHERE t.oid = 'mood[]'::regtype UNION ALL SELECT t.oid, ns.nspname, t.typname, t.typtype, NULL::oid, t.typdelim, tt.depth + 1 FROM typeinfo_tree tt JOIN pg_type t ON t.oid = tt.elemtype JOIN pg_namespace ns ON ns.oid = t.typnamespace) SELECT ns, name, kind, elemtype::regtype, elemdelim, depth FROM typeinfo_tree ORDER BY depth DESC;
+SELECT typinput = 'pg_catalog.array_in'::regproc AS is_array, typtype, typname, pg_type.oid::regtype FROM pg_catalog.pg_type LEFT JOIN (SELECT ns.oid AS nspoid, ns.nspname, r.r FROM pg_namespace AS ns JOIN (SELECT s.r, (current_schemas(false))[s.r] AS nspname FROM generate_series(1, array_upper(current_schemas(false), 1)) AS s(r)) AS r USING (nspname)) AS sp ON sp.nspoid = typnamespace WHERE typname = 'mood' ORDER BY sp.r, pg_type.oid DESC;
+SELECT n.nspname = ANY(current_schemas(true)), n.nspname, t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON t.typnamespace = n.oid WHERE t.oid = 'mood'::regtype;
+SELECT e.typdelim, e.typname FROM pg_catalog.pg_type t, pg_catalog.pg_type e WHERE t.oid = '_mood'::regtype AND t.typelem = e.oid;
+SELECT pg_catalog.pg_type.typname AS name, pg_catalog.pg_type_is_visible(pg_catalog.pg_type.oid) AS visible, pg_catalog.pg_namespace.nspname AS schema, lbl_agg.labels AS labels FROM pg_catalog.pg_type JOIN pg_catalog.pg_namespace ON pg_catalog.pg_namespace.oid = pg_catalog.pg_type.typnamespace LEFT OUTER JOIN (SELECT pg_catalog.pg_enum.enumtypid AS enumtypid, array_agg(CAST(pg_catalog.pg_enum.enumlabel AS TEXT) ORDER BY pg_catalog.pg_enum.enumsortorder) AS labels FROM pg_catalog.pg_enum GROUP BY pg_catalog.pg_enum.enumtypid) AS lbl_agg ON pg_catalog.pg_type.oid = lbl_agg.enumtypid WHERE pg_catalog.pg_type.typtype = 'e' ORDER BY pg_catalog.pg_namespace.nspname, pg_catalog.pg_type.typname;
+SELECT type.typname AS name, n.nspname AS schema, array_agg(enum.enumlabel ORDER BY enum.enumsortorder) AS value FROM pg_enum AS enum JOIN pg_type AS type ON (type.oid = enum.enumtypid) JOIN pg_namespace n ON type.typnamespace = n.oid WHERE n.nspname = ANY (current_schemas(false)) GROUP BY type.oid, n.nspname, type.typname;
+SELECT t.typname, t.typelem::regtype, t.typdelim, t.typinput, r.rngsubtype, t.typtype, t.typbasetype FROM pg_type AS t LEFT JOIN pg_range AS r ON oid = rngtypid WHERE t.typname IN ('mood', '_mood') ORDER BY t.typname;
+SELECT t.typname AS name, e.enumlabel AS value, n.nspname AS namespace FROM pg_type t JOIN pg_enum e ON t.oid = e.enumtypid JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = ANY ('{public}') ORDER BY e.enumsortorder;
+SELECT n.nspname AS enum_schema, t.typname AS enum_name, e.enumlabel AS enum_value, e.enumsortorder AS sort_order FROM pg_type t JOIN pg_enum e ON t.oid = e.enumtypid JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace ORDER BY enum_schema, enum_name, sort_order;
+SELECT a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod), t.typtype = 'e' AS is_enum, bt.typtype = 'e' AS elem_is_enum FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type bt ON bt.oid = t.typelem WHERE a.attrelid = 'p'::regclass AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;
+
+-- case: enums in materialized views and through views
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE h (id int PRIMARY KEY, a inet, m mood DEFAULT 'ok', ms mood[]);
+INSERT INTO h VALUES (1, '10.0.0.10', 'happy', '{ok}'), (2, '10.0.0.9', 'ok', '{sad,happy}'), (3, '9.0.0.1', 'sad', NULL), (4, '10.0.0.9', 'happy', '{}');
+SELECT id FROM h WHERE (m, a) > ('ok', '10.0.0.8') ORDER BY id;
+SELECT id FROM h WHERE (a, m) >= ('10.0.0.9', 'happy') ORDER BY id;
+SELECT id FROM h ORDER BY a, m DESC, ms;
+CREATE MATERIALIZED VIEW mv AS SELECT id, m, ms, enum_first(m) AS f FROM h WHERE m > 'sad' AND a > '9.0.0.1';
+SELECT * FROM mv ORDER BY m, ms;
+SELECT attname, format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'mv'::regclass AND attnum > 0 ORDER BY attnum;
+CREATE VIEW v AS SELECT id, m, a FROM h WHERE m >= 'ok' WITH CHECK OPTION;
+INSERT INTO v (id, m) VALUES (5, 'nope');
+INSERT INTO v (id, m) VALUES (5, 'sad');
+INSERT INTO v (id) VALUES (5) RETURNING *;
+UPDATE v SET m = 'happy' WHERE m < 'happy' RETURNING id, m, old.m;
+ALTER TYPE mood RENAME VALUE 'happy' TO 'glad';
+ALTER TYPE mood RENAME VALUE 'ok' TO 'fine';
+ALTER TYPE mood ADD VALUE 'worst' BEFORE 'sad';
+SELECT pg_get_viewdef('v');
+SELECT pg_get_viewdef('mv');
+REFRESH MATERIALIZED VIEW mv;
+SELECT * FROM mv ORDER BY m, id;
+INSERT INTO v (id, m) VALUES (6, 'worst');
+INSERT INTO v (id) VALUES (6) RETURNING *;
+SELECT enum_range(NULL::mood);
+DROP TYPE mood;
+DROP MATERIALIZED VIEW mv;
+DROP VIEW v;
+
+-- case: rows of values of several types
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE h (id int, a inet, m mood, d date, t text, n int, b bool);
+INSERT INTO h VALUES (1, '10.0.0.10', 'happy', '2024-01-05', 'x', 1, true), (2, '10.0.0.9', 'ok', '2024-12-01', 'y', 10, false), (3, '9.0.0.1', 'sad', '2023-01-01', 'z', 2, true), (4, '10.0.0.9', 'happy', '2024-01-05', 'x', 9, false);
+SELECT id FROM h WHERE (m, a) >= ('happy', '10.0.0.9') ORDER BY id;
+SELECT id FROM h WHERE (a, m) > ('10.0.0.9', 'ok') ORDER BY id;
+SELECT id FROM h WHERE (d, m, a) >= ('2024-1-5', 'happy', '10.0.0.10') ORDER BY id;
+SELECT id FROM h WHERE (m, d) = ('happy', '2024-1-5') ORDER BY id;
+SELECT id FROM h WHERE (b, n) = ('t', '1') ORDER BY id;
+SELECT id FROM h WHERE (n, m) > ('9', 'sad') ORDER BY id;
+SELECT id FROM h WHERE (t, a) = ('x', '10.0.0.9') ORDER BY id;
+SELECT id FROM h WHERE (m, a) = ('nope', '10.0.0.9');
+SELECT id FROM h WHERE (m, a) = ('ok', 'nope');
+CREATE VIEW v AS SELECT id FROM h WHERE (m, d, a) > ('ok', '2024-1-5', '10.0.0.9');
+SELECT * FROM v ORDER BY id;
+CREATE TABLE w (id int, u uuid, j jsonb, i interval, f float8, q numeric(6,2), ts timestamp, z timestamptz);
+INSERT INTO w VALUES (1, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{"a": 1}', '1 day', 10, 9.5, '2024-01-01', '2024-01-01 00:00+00'), (2, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '[1]', '23 hours', 9, 10, '2024-02-01', '2024-01-01 05:00+05');
+SELECT id FROM w WHERE (u, f) = ('A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', '10') ORDER BY id;
+SELECT id FROM w WHERE (j, id) = ('{"a":1}', 1) ORDER BY id;
+SELECT id FROM w WHERE (i, id) > ('23:30', 0) ORDER BY id;
+SELECT id FROM w WHERE (i, id) = ('24:00', 1) ORDER BY id;
+SELECT id FROM w WHERE (q, f) > ('9.5', '9') ORDER BY id;
+SELECT id FROM w WHERE (q, f) > (9.50, 9) ORDER BY id;
+SELECT id FROM w WHERE (z, ts) >= ('2024-01-01 00:00+00', '2024-1-15') ORDER BY id;
+SELECT id FROM w WHERE (f, q) <> ('10', '9.50') ORDER BY id;
+
+-- case: drop type of an array column only
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE h (id int PRIMARY KEY, ms mood[]);
+INSERT INTO h VALUES (1, '{ok}');
+DROP TYPE mood;
+SELECT count(*) FROM pg_type WHERE typname = 'mood';
+
+-- case: drop type cascade
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE h (id int PRIMARY KEY, m mood, ms mood[]);
+INSERT INTO h VALUES (1, 'ok', '{ok}');
+CREATE VIEW v AS SELECT id, m FROM h;
+DROP TYPE mood CASCADE;
+SELECT * FROM h;
+SELECT * FROM v;
+
+-- case: drop type of a view only
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE VIEW v AS SELECT 'ok'::mood AS m;
+DROP TYPE mood;
+DROP TYPE mood CASCADE;
+SELECT * FROM v;
+
+-- case: drop type: what depends on it
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE t (id int PRIMARY KEY, m mood DEFAULT 'ok', ms mood[], c text CHECK (c::mood > 'sad'), g text GENERATED ALWAYS AS (c) STORED, x text);
+CREATE INDEX i ON t (id) WHERE m > 'sad';
+CREATE INDEX i3 ON t (m, id);
+CREATE VIEW v1 AS SELECT id, m FROM t;
+CREATE VIEW v2 AS SELECT id FROM t WHERE m = 'ok';
+CREATE VIEW v3 AS SELECT id FROM t WHERE x::mood = 'ok';
+CREATE VIEW v4 AS SELECT id FROM v2;
+CREATE VIEW v5 AS SELECT id FROM t;
+CREATE VIEW v6 AS SELECT id FROM t WHERE m IS NOT NULL;
+CREATE MATERIALIZED VIEW mv AS SELECT id, m, ms FROM t;
+CREATE TABLE u (x text DEFAULT 'ok'::mood, m mood UNIQUE CHECK (m <> 'sad'));
+DROP TYPE mood;
+DROP TYPE mood CASCADE;
+SELECT relname, relkind FROM pg_class WHERE relname IN ('t', 'i', 'i3', 'v1', 'v2', 'v3', 'v4', 'v5', 'v6', 'mv', 'u', 'u_m_key') ORDER BY 1;
+SELECT attname FROM pg_attribute WHERE attrelid IN ('t'::regclass, 'u'::regclass) AND attnum > 0 AND NOT attisdropped ORDER BY attrelid::regclass::text, attnum;
+SELECT conname FROM pg_constraint WHERE conrelid IN ('t'::regclass, 'u'::regclass) AND contype <> 'n' ORDER BY 1;
+SELECT count(*) FROM pg_type WHERE typname = 'mood';
+INSERT INTO u VALUES (DEFAULT) RETURNING *;
+
+-- case: drop type: several types, one dependent
+CREATE TYPE a AS ENUM ('x', 'y');
+CREATE TYPE b AS ENUM ('x', 'y');
+CREATE TYPE c AS ENUM ('x', 'y');
+CREATE TABLE t (id int, a a, b b);
+CREATE TABLE ab (id int, a a);
+INSERT INTO t VALUES (1, 'x', 'y');
+DROP TYPE a, b;
+DROP TYPE c, a;
+DROP TYPE IF EXISTS c, nope CASCADE;
+DROP TYPE a, b CASCADE;
+SELECT * FROM t;
+SELECT typname FROM pg_type WHERE typname IN ('a', 'b', 'c');
+CREATE TYPE a AS ENUM ('z');
+
+-- case: drop type: a key and a foreign key on it
+CREATE TYPE mood AS ENUM ('sad', 'ok', 'happy');
+CREATE TABLE p (m mood PRIMARY KEY, id int);
+CREATE TABLE f (id int, m mood REFERENCES p);
+INSERT INTO p VALUES ('ok', 1);
+INSERT INTO f VALUES (1, 'ok');
+DROP TYPE mood;
+DROP TYPE mood CASCADE;
+SELECT * FROM p;
+SELECT * FROM f;
+SELECT conname FROM pg_constraint WHERE conrelid IN ('p'::regclass, 'f'::regclass) ORDER BY 1;
+
+-- case: drop type: through a view, a list, a temporary table
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE TYPE "Odd" AS ENUM ('x');
+CREATE TABLE t (id int, m mood, o "Odd", n int CHECK (n > 0 OR m = 'ok'));
+CREATE VIEW v1 AS SELECT id, m FROM t;
+CREATE VIEW v2 AS SELECT id FROM v1 WHERE m IN ('ok', 'sad');
+CREATE VIEW v3 AS SELECT enum_range(NULL::mood) AS r;
+CREATE VIEW v4 AS SELECT '{ok}'::mood[] AS r;
+CREATE TEMP TABLE tt (id int, m mood);
+DROP TYPE "Odd";
+DROP TYPE mood, mood;
+DROP TYPE mood CASCADE;
+DROP TYPE "Odd" CASCADE;
+SELECT * FROM t;
+SELECT * FROM tt;
+SELECT conname FROM pg_constraint WHERE conrelid = 't'::regclass;
+DROP TYPE nope CASCADE;
+
+-- case: drop type: several columns of one table
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE TABLE p (m mood, n mood, id int, o mood, ms mood[], ns mood[]);
+DROP TYPE mood;
+DROP TYPE mood CASCADE;
+SELECT * FROM p;

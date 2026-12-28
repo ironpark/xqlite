@@ -44,6 +44,7 @@ const catalog = @import("../catalog/catalog.zig");
 const dialect = @import("../dialect/dialect.zig");
 const dconstraint = @import("../dialect/constraint.zig");
 const typing = @import("../sql/typing.zig");
+const view_dml = @import("../sql/view_dml.zig");
 
 const sequence = catalog.sequence;
 const Parse = int.Parse;
@@ -85,6 +86,8 @@ pub const Origins = struct {
     /// The term of a SrcList each FROM item was lowered to (by the
     /// address of the tree's item).
     from_items: std.AutoHashMapUnmanaged(*const tree.FromItem, FromTerm) = .empty,
+    /// The query itself (ddltype.zig's resolveApart()).
+    top: ?*IrSelect = null,
 
     pub const FromTerm = struct { list: *SrcList, i: usize };
 };
@@ -989,6 +992,11 @@ pub const Lowerer = struct {
             switch (item.source) {
                 .table => |q| {
                     if (alias_cols.len > 0) return l.fail(alias_cols[0].pos, "column aliases of a table are not supported", .{});
+                    if (item.view_rows) if (try l.findTable(q)) |t| {
+                        const v = view_dml.describe(p, t) catch |err| return ofView(err);
+                        list = try ir.from.appendTerm(p, list, null, null, alias, try view_dml.rows(p, v), &ou);
+                        continue;
+                    };
                     if (q.schema) |s| {
                         list = try ir.from.appendTerm(p, list, try l.nameTok(s), try l.nameTok(q.name), alias, null, &ou);
                     } else {
@@ -1168,6 +1176,26 @@ pub const Lowerer = struct {
         return build.findTable(l.p.db, q.name.text, if (q.schema) |s| s.text else null);
     }
 
+    /// An error of sql/view_dml.zig, which it left in the Parse.
+    fn ofView(err: view_dml.Error) Error {
+        return switch (err) {
+            error.OutOfMemory => |e| e,
+            error.ParseFailed => error.Failed,
+        };
+    }
+
+    /// RETURNING `list` (its columns `cols`) and WITH CHECK OPTION of a
+    /// statement that writes a view through its table.
+    fn throughView(l: *Lowerer, x: *const tree.Through, cols: []const tree.ResultCol, writes: bool) Error!void {
+        const p = l.p;
+        if (cols.len > 0) {
+            const list = try l.targets(cols);
+            try l.check();
+            ir.dml.addReturning(p, view_dml.returning(p, x.view, x.label.text, list) catch |err| return ofView(err));
+        }
+        if (writes) try view_dml.addChecks(p, x.checks);
+    }
+
     /// The columns an INSERT assigns, in order (null: not a column).
     fn insertColumns(l: *Lowerer, t: *int.Table, names: []const tree.Name) Error![]?*int.Column {
         var out: std.ArrayList(?*int.Column) = .empty;
@@ -1268,7 +1296,11 @@ pub const Lowerer = struct {
             }
             upsert = try ir.dml.upsertNew(p, tgt, tw, set, where, null);
         }
-        if (ins.returning.len > 0) ir.dml.addReturning(p, try l.returning(ins.returning, ins.table, ins.alias));
+        if (ins.through) |*x| {
+            try l.check();
+            if (upsert) |u| view_dml.upsert(p, x.view, x.label.text, u) catch |err| return ofView(err);
+            try l.throughView(x, ins.returning, true);
+        } else if (ins.returning.len > 0) ir.dml.addReturning(p, try l.returning(ins.returning, ins.table, ins.alias));
         try l.check();
         const tgt = try l.target(ins.table, ins.alias);
         ir.dml.insert(p, tgt, sel, cols, onError(ins.on_error), upsert);
@@ -1321,10 +1353,15 @@ pub const Lowerer = struct {
     fn update(l: *Lowerer, u: *const tree.Update) Error!void {
         const p = l.p;
         if (u.with) |w| _ = ir.with.push(p, try l.with(w));
-        const tab = try l.findTable(u.table);
+        const tab = try l.findTable(if (u.through) |x| x.table else u.table);
         const changes = try l.setList(u.sets, tab, true);
         const src = try l.fromClause(u.from);
         var where = if (u.where) |w| try l.expr(w) else null;
+        if (u.through) |*x| {
+            try l.check();
+            try l.throughView(x, u.returning, true);
+            return view_dml.update(p, x.view, x.label.text, changes.?, src, where, onError(u.on_error));
+        }
         where = try l.limitedWhere(u.table, u.alias, where, u.order_by, u.limit, u.pos);
         if (u.returning.len > 0) ir.dml.addReturning(p, try l.returning(u.returning, u.table, u.alias));
         try l.check();
@@ -1336,6 +1373,12 @@ pub const Lowerer = struct {
         const p = l.p;
         if (d.with) |w| _ = ir.with.push(p, try l.with(w));
         var where = if (d.where) |w| try l.expr(w) else null;
+        if (d.through) |*x| {
+            const src = try l.fromClause(d.using);
+            try l.check();
+            try l.throughView(x, d.returning, false);
+            return view_dml.delete(p, x.view, x.label.text, src, where) catch |err| return ofView(err);
+        }
         if (d.using.len > 0) {
             // DELETE FROM t USING u WHERE c: rowid IN (SELECT t.rowid FROM t, u WHERE c)
             const label: tree.Name = if (d.alias) |a| a else d.table.name;
@@ -1417,8 +1460,8 @@ pub const Lowerer = struct {
         try l.recordConstraintNames(schema, table, ct);
     }
 
-    /// The names the user gave the UNIQUE, PRIMARY KEY and FOREIGN KEY
-    /// constraints of a new table, which SQLite does not keep, for the
+    /// The names the user gave the UNIQUE, PRIMARY KEY, FOREIGN KEY and
+    /// NOT NULL constraints of a new table, which SQLite does not keep, for the
     /// dialect's errors (catalog.Key.constraint, dialect/constraint.zig).
     fn recordConstraintNames(l: *Lowerer, schema: []const u8, table: []const u8, ct: *const tree.CreateTable) Error!void {
         const p = l.p;
@@ -1429,6 +1472,7 @@ pub const Lowerer = struct {
                 .primary_key => .primary_key,
                 .unique => .unique,
                 .references => .foreign_key,
+                .not_null => .not_null,
                 else => continue,
             };
             catalog.codeSet(p, schema, table, "", try dconstraint.key(a, kind, &.{c.name.text}), name);
@@ -1500,6 +1544,7 @@ pub const Lowerer = struct {
         if (v.if_not_exists and exists) return;
         catalog.codeDeleteTable(p, schema, name);
         catalog.codeSet(p, schema, name, "", catalog.Key.dialect, l.dialectName());
+        if (v.entry) |e| catalog.codeSet(p, schema, name, "", e.key, e.value);
     }
 
     /// CREATE SEQUENCE (in main, as the sequence functions look there).
@@ -1565,6 +1610,12 @@ pub const Lowerer = struct {
         switch (d.kind) {
             .table, .view => {
                 const tab = build.findTable(p.db, name, db);
+                // The query of a materialized view goes with its table.
+                if (d.kind == .table) if (tab) |t| if (catalog.matview.companion(p.db, t)) |v| {
+                    const of: tree.QName = .{ .schema = .{ .text = catalog.schemaName(p.db, t) }, .name = .{ .text = v.name } };
+                    ir.ddl.dropTable(p, try l.target(of, null), true, false);
+                    try l.check();
+                };
                 ir.ddl.dropTable(p, try l.target(q, null), d.kind == .view, d.if_exists);
                 try l.check();
                 const t = tab orelse return;

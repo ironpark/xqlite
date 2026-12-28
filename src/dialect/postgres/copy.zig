@@ -94,6 +94,7 @@ pub fn statement(ps: *Parser) Error!void {
     }
     var x = try check(ps, &o, from);
     x.relation = q.name.text;
+    try @import("matview.zig").guardCopy(ps, table, from);
     if (table.isView()) return ps.failFields(null, .of("42809"), if (from) .{
         .message = try std.fmt.allocPrint(a, "cannot copy to view \"{s}\"", .{q.name.text}),
         .hint = "To enable copying to a view, provide an INSTEAD OF INSERT trigger.",

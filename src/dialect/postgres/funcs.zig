@@ -78,7 +78,7 @@ pub const functions = [_]int.FuncDef{
     dfunc.scalar("pi", 0, det, piFunc),
     dfunc.scalar("current_user", 0, det, currentUserFunc),
     dfunc.scalar("current_database", 0, det, currentDatabaseFunc),
-    dfunc.scalar("format_type", 2, det, formatTypeFunc),
+    dfunc.scalar("format_type", 2, det, @import("catalog_funcs.zig").formatTypeFunc),
     dfunc.scalar("md5", 1, det, md5Func),
     dfunc.scalar("sha224", 1, det, dfunc.bind(shaFunc, .{std.crypto.hash.sha2.Sha224})),
     dfunc.scalar("sha256", 1, det, dfunc.bind(shaFunc, .{std.crypto.hash.sha2.Sha256})),
@@ -517,20 +517,11 @@ fn currentDatabaseFunc(ctx: *Context, _: []*Mem) void {
     api.resultText(ctx, db.xq.postgres.get("xqlite.database") orelse "postgres", .transient);
 }
 
-/// format_type(oid, typmod): the name of the type of OID `oid` (those
-/// the server describes columns with, src/server/pg/values.zig), with the
-/// type modifier's arguments (`character varying(10)`, `numeric(10,2)`),
-/// or of another built-in type (pgcatalog.zig's typeInfo()); "???" for
-/// another OID, as PostgreSQL writes one it does not know.
-fn formatTypeFunc(ctx: *Context, argv: []*Mem) void {
-    if (isNull(argv[0])) return api.resultNull(ctx);
-    const mod: i64 = if (isNull(argv[1])) -1 else api.valueInt64(argv[1]);
-    var buf: [96]u8 = undefined;
-    api.resultText(ctx, typeName(&buf, api.valueInt64(argv[0]), mod) orelse "???", .transient);
-}
-
-/// The name of the type of OID `oid` with modifier `mod` (format_type()),
-/// in `buf`; null for an OID of no type known.
+/// The name of the type of OID `oid` (those the server describes columns
+/// with, src/server/pg/values.zig) with modifier `mod`'s arguments
+/// (`character varying(10)`, `numeric(10,2)`), or of another built-in type
+/// (pgcatalog.zig's typeInfo()), as format_type() (catalog_funcs.zig)
+/// writes it, in `buf`; null for an OID of no type known.
 pub fn typeName(buf: *[96]u8, oid_arg: i64, mod: i64) ?[]const u8 {
     var oid = oid_arg;
     // An array type: its element's, then [] (character varying(10)[]).

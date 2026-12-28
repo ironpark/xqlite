@@ -32,7 +32,8 @@
 //! public 2200, the pg_class relation 1259), and the system relations
 //! are in the catalogs as PostgreSQL 18 has them (system, syscatalog.zig).
 //! An object of a database is numbered by a hash of what names it (its
-//! database and SQLite name, a constraint's table and name ...) into
+//! database and SQLite name, a constraint's table and name, an enum type's
+//! name ...) into
 //! [16384, 100000), five digits as PostgreSQL's first OIDs: no catalog
 //! row is written for it, whoever made it (sqlite3, another dialect),
 //! and it keeps its number across connections, VACUUM (which renumbers
@@ -57,10 +58,13 @@ const vtab = @import("../../sql/vtab.zig");
 const ctypes = @import("../../sql/types.zig");
 const catalog = @import("../../catalog/catalog.zig");
 const dialect = @import("../dialect.zig");
+const naming = @import("names.zig");
 const nsp_mod = catalog.schemas;
 const state = @import("state.zig");
 const parser = @import("parser.zig");
 const deparse = @import("deparse.zig");
+const enums = @import("enums.zig");
+const enumcat = @import("enumcat.zig");
 
 const Allocator = std.mem.Allocator;
 const Sqlite3 = int.Sqlite3;
@@ -129,6 +133,9 @@ const base_types = [_]BuiltinType{
     .{ .oid = 701, .name = "float8", .fmt = "double precision", .len = 8, .byval = true, .cat = 'N', .@"align" = 'd', .io = "float8", .array = 1022, .preferred = true },
     .{ .oid = 705, .name = "unknown", .fmt = "unknown", .len = -2, .byval = false, .cat = 'X', .@"align" = 'c', .io = "unknown", .typtype = 'p' },
     .{ .oid = 790, .name = "money", .fmt = "money", .len = 8, .byval = true, .cat = 'N', .@"align" = 'd', .io = "cash_", .array = 791 },
+    .{ .oid = 650, .name = "cidr", .fmt = "cidr", .len = -1, .byval = false, .cat = 'I', .storage = 'm', .io = "cidr_", .array = 651 },
+    .{ .oid = 774, .name = "macaddr8", .fmt = "macaddr8", .len = 8, .byval = false, .cat = 'U', .io = "macaddr8_", .array = 775 },
+    .{ .oid = 829, .name = "macaddr", .fmt = "macaddr", .len = 6, .byval = false, .cat = 'U', .io = "macaddr_", .array = 1040 },
     .{ .oid = 869, .name = "inet", .fmt = "inet", .len = -1, .byval = false, .cat = 'I', .storage = 'm', .io = "inet_", .array = 1041, .preferred = true },
     .{ .oid = 1033, .name = "aclitem", .fmt = "aclitem", .len = 16, .byval = false, .cat = 'U', .@"align" = 'd', .io = "aclitem", .array = 1034 },
     .{ .oid = 1042, .name = "bpchar", .fmt = "character", .len = -1, .byval = false, .cat = 'S', .storage = 'x', .io = "bpchar", .array = 1014, .coll = oid_default_collation, .modin = "bpchartypmod" },
@@ -484,6 +491,11 @@ pub const system = struct {
         return find("rels", oid);
     }
 
+    /// (A system relation has no column of an enum.)
+    fn enumOf(_: u32) ?enumcat.Found {
+        return null;
+    }
+
     /// The relation of row type `oid`.
     fn relByRowtype(oid: u32) ?*const Rel {
         if (oid == 0) return null;
@@ -578,7 +590,7 @@ fn hashOid(cat: u8, key: []const u8, first: u32, span: u32) u32 {
 /// theirs in the large span in the order of their keys (on a collision
 /// there as well, the next free number), so only they depend on other
 /// keys.
-fn assign(a: Allocator, cat: u8, keys: []const []const u8) Oom![]u32 {
+pub fn assign(a: Allocator, cat: u8, keys: []const []const u8) Oom![]u32 {
     const out = try a.alloc(u32, keys.len);
     // A number taken: the key holding it.
     var used: std.AutoHashMapUnmanaged(u32, u32) = .empty;
@@ -642,7 +654,8 @@ pub const Rel = struct {
     /// PostgreSQL's name (without the schema).
     name: []const u8,
     nsp: u32,
-    /// 'r' table, 'v' view, 'i' index, 'S' sequence.
+    /// 'r' table, 'v' view, 'm' materialized view, 'i' index, 'S'
+    /// sequence.
     kind: u8,
     /// The database and the name there ("" for the index of an INTEGER
     /// PRIMARY KEY, which SQLite has not).
@@ -659,8 +672,13 @@ pub const Rel = struct {
     /// A system relation's (system): relisshared, relacl.
     shared: bool = false,
     acl: ?[]const u8 = null,
-    /// A view's SQLite text (CREATE VIEW ... AS <query>).
+    /// A view's options (viewdml.zig), reloptions.
+    options: ?[]const u8 = null,
+    /// A view's SQLite text (CREATE VIEW ... AS <query>; of a materialized
+    /// view, that of the view of its query: catalog/matview.zig).
     sql: ?[]const u8 = null,
+    /// Not of a materialized view WITH NO DATA.
+    populated: bool = true,
     seq: ?Seq = null,
 };
 
@@ -775,6 +793,8 @@ pub const Snapshot = struct {
     exprs: []Expr = &.{},
     /// The CREATE SCHEMA schemas (pgText()).
     registered: []const nsp_mod.Info = &.{},
+    /// The enum types (enumcat.zig).
+    enums: []enumcat.EnumType = &.{},
     /// The places in rels, cons and indexes by OID (find()), and in rels
     /// by row type.
     places: struct { rels: OidMap = .empty, cons: OidMap = .empty, indexes: OidMap = .empty } = .{},
@@ -876,6 +896,40 @@ pub const Snapshot = struct {
         return &s.rels[s.rowtypes.get(oid) orelse return null];
     }
 
+    /// The enum type of OID `oid`, or of its array.
+    pub fn enumOf(s: *const Snapshot, oid: u32) ?enumcat.Found {
+        return enumcat.byOid(s.enums, oid);
+    }
+
+    /// The OID and modifier of a column declared `decl` in `d`
+    /// (columnType()), an enum's its type's.
+    pub fn typeOfDecl(s: *const Snapshot, d: dialect.Dialect, decl: []const u8) struct { u32, i32 } {
+        const ty = columnType(d, decl);
+        if (d == .postgres and s.enums.len > 0 and (ty[0] == pg_types.oid.text or ty[0] == 1009)) {
+            if (enumcat.byDecl(s.enums, decl)) |f| return .{ if (f.array) f.t.array else f.t.oid, -1 };
+        }
+        return ty;
+    }
+
+    /// The name of enum type `f` as format_type() writes it: quoted if it
+    /// must be, with its schema unless search path `p` finds it.
+    pub fn enumText(s: *const Snapshot, a: Allocator, p: []const u32, f: enumcat.Found) Oom![]const u8 {
+        const name = try quoteIdent(a, f.t.name);
+        const end = if (f.array) "[]" else "";
+        if (s.enumVisible(p, f.t)) return std.mem.concat(a, u8, &.{ name, end });
+        const ns = if (s.nsp(f.t.nsp)) |x| x.name else "?";
+        return std.mem.concat(a, u8, &.{ try quoteIdent(a, ns), ".", name, end });
+    }
+
+    /// Whether enum type `t` is found by its name alone.
+    pub fn enumVisible(s: *const Snapshot, p: []const u32, t: *const enumcat.EnumType) bool {
+        for (p) |n| {
+            if (n == t.nsp) return true;
+            if (s.relByName(n, t.name)) |x| if (x.rowtype != 0) return false;
+        }
+        return false;
+    }
+
     pub fn nsp(s: *const Snapshot, oid: u32) ?*const Nsp {
         for (s.nsps) |*n| if (n.oid == oid) return n;
         return null;
@@ -955,19 +1009,35 @@ pub const Snapshot = struct {
         return null;
     }
 
-    /// Expression `i`, its texts made if they are not yet (kept in it).
+    /// Expression `i`, its texts made if they are not yet (kept in it):
+    /// those of the default search_path. exprIn() has another's.
     pub fn expr(s: *const Snapshot, i: u32) Oom!*const Expr {
         const e = &s.exprs[i];
         if (!e.done) {
-            try s.deparseExpr(e);
+            try s.deparseExpr(s.lazy.texts, e, &default_path);
             e.done = true;
         }
         return e;
     }
 
-    fn deparseExpr(s: *const Snapshot, e: *Expr) Oom!void {
-        const a = s.lazy.texts;
-        const own: deparse.Scope = .{ .items = &.{.{ .name = e.table, .attrs = s.attrs[e.attrs..][0..e.natts] }} };
+    /// Expression `i` with its names as search path `p` finds them: expr()
+    /// unless a type of the snapshot is written differently (in `a` then).
+    pub fn exprIn(s: *const Snapshot, a: Allocator, p: []const u32, i: u32) Oom!*const Expr {
+        const e = try s.expr(i);
+        for (s.enums) |*t| {
+            if (s.enumVisible(p, t) == s.enumVisible(&default_path, t)) continue;
+            const own = try a.create(Expr);
+            own.* = e.*;
+            try s.deparseExpr(a, own, p);
+            return own;
+        }
+        return e;
+    }
+
+    pub const default_path = [_]u32{ oid_pg_catalog, oid_public };
+
+    fn deparseExpr(s: *const Snapshot, a: Allocator, e: *Expr, p: []const u32) Oom!void {
+        const own: deparse.Scope = .{ .types = .{ .s = s, .path = p }, .items = &.{.{ .name = e.table, .attrs = s.attrs[e.attrs..][0..e.natts] }} };
         var as = own;
         as.as_type = e.type_oid;
         switch (e.kind) {
@@ -1235,6 +1305,10 @@ const Builder = struct {
         const noids = try assign(a, 'n', nsp_keys.items);
         for (extra.items, noids) |*n, o| n.oid = o;
         try b.nsps.appendSlice(a, extra.items);
+        const types = enumcat.read(b.db, a) catch |e| return mapErr(e);
+        for (types) |*t| t.name = try a.dupe(u8, t.name);
+        for (types) |*t| t.json = try a.dupe(u8, t.json);
+        b.s.enums = types;
 
         for (b.db.dbs.items, 0..) |d, i| {
             const n: ?*const Nsp = if (i == 0) &b.nsps.items[2] else for (b.nsps.items) |*x| {
@@ -1249,8 +1323,11 @@ const Builder = struct {
         for (b.rels.items, roids) |*r, o| r.oid = o;
         // The row type of each relation, then its array (`[]` after
         // its key), numbered together. An index has none, nor has a
-        // sequence (PostgreSQL's reltype 0).
+        // sequence (PostgreSQL's reltype 0). The enums' come before them
+        // (enumcat.zig).
         var type_keys: std.ArrayList([]const u8) = .empty;
+        try enumcat.keys(a, types, &type_keys);
+        const n_enum = type_keys.items.len;
         var typed: std.ArrayList(usize) = .empty;
         for (b.rels.items, 0..) |r, i| {
             if (r.kind == 'i' or r.kind == 'S') continue;
@@ -1259,7 +1336,9 @@ const Builder = struct {
         }
         const n_typed = typed.items.len;
         for (typed.items) |i| try type_keys.append(a, try std.mem.concat(a, u8, &.{ b.rel_keys.items[i], "[]" }));
-        const toids = try assign(a, 't', type_keys.items);
+        const all_toids = try assign(a, 't', type_keys.items);
+        enumcat.number(types, all_toids);
+        const toids = all_toids[n_enum..];
         for (typed.items, toids[0..n_typed], toids[n_typed..]) |i, o, ao| {
             b.rels.items[i].rowtype = o;
             b.rels.items[i].rowarray = ao;
@@ -1281,7 +1360,7 @@ const Builder = struct {
             const e = s.by_name.getOrPutAssumeCapacity(.{ .nsp = r.nsp, .name = r.name });
             if (!e.found_existing) e.value_ptr.* = @intCast(i);
             const kind: u8 = switch (r.kind) {
-                'r', 'v' => 'T',
+                'r', 'v', 'm' => 'T',
                 'S' => 'S',
                 else => continue,
             };
@@ -1399,7 +1478,7 @@ const Builder = struct {
 
     fn userName(name: []const u8) bool {
         if (std.ascii.startsWithIgnoreCase(name, "sqlite_")) return false;
-        return !eql(name, catalog.table_name) and !eql(name, catalog.sequence.table_name);
+        return !eql(name, catalog.table_name) and !eql(name, catalog.sequence.table_name) and !catalog.matview.isCompanionName(name);
     }
 
     /// The relations of database `i`.
@@ -1426,15 +1505,17 @@ const Builder = struct {
         }
         for (tabs.items) |t| {
             const where = b.place(i, t.name);
+            const query = catalog.matview.companion(b.db, t);
             const ri = b.rels.items.len;
             try b.rels.append(a, .{
                 .oid = 0,
                 .name = try a.dupe(u8, where[1]),
                 .nsp = where[0],
-                .kind = if (t.isView()) 'v' else 'r',
+                .kind = if (t.isView()) 'v' else if (query != null) 'm' else 'r',
                 .db = dname,
                 .sqlite_name = try a.dupe(u8, t.name),
                 .persistence = if (i == 1) 't' else 'p',
+                .options = if (t.isView()) try b.viewOptions(d.name, t.name) else null,
                 .sql = if (t.isView()) sql.get(t.name) else null,
             });
             try b.rel_keys.append(a, try std.fmt.allocPrint(a, "{s}\x00{s}", .{ dname, t.name }));
@@ -1448,7 +1529,7 @@ const Builder = struct {
             const bare = where[1];
             if (t.i_pkey >= 0 and t.hasRowid()) {
                 const col = t.cols[@intCast(t.i_pkey)].name();
-                const pname = recorded(m, "primary_key", &.{col}) orelse try std.fmt.allocPrint(a, "{s}_pkey", .{bare});
+                const pname = try naming.of(a, m, .primary_key, bare, &.{col});
                 w.ipk = b.rels.items.len;
                 try b.rels.append(a, .{ .oid = 0, .name = try a.dupe(u8, pname), .nsp = where[0], .kind = 'i', .db = dname, .sqlite_name = "", .persistence = if (i == 1) 't' else 'p' });
                 try b.rel_keys.append(a, try std.fmt.allocPrint(a, "{s}\x00{s}\x00pkey", .{ dname, t.name }));
@@ -1461,10 +1542,16 @@ const Builder = struct {
                 try b.rel_keys.append(a, try std.fmt.allocPrint(a, "{s}\x00{s}", .{ dname, x.name }));
             }
             w.indexes = idx_rels.items;
-            b.rels.items[ri].sql = sql.get(t.name);
+            b.rels.items[ri].sql = sql.get(if (query) |v| v.name else t.name);
+            if (query != null) b.rels.items[ri].populated = catalog.matview.populated(b.db, t);
             b.rels.items[ri].has_index = w.ipk != null or t.index != null;
             try b.tables.append(a, w);
         }
+    }
+
+    fn viewOptions(b: *Builder, db: []const u8, name: []const u8) Error!?[]const u8 {
+        const m = (catalog.meta(b.db, db, name) catch |e| return mapErr(e)) orelse return null;
+        return try b.a.dupe(u8, m.value("", @import("viewdml.zig").options_key) orelse return null);
     }
 
     /// PostgreSQL's name of index `x` of `t`: an index of a PRIMARY KEY or
@@ -1477,17 +1564,7 @@ const Builder = struct {
         }
         var cols: std.ArrayList([]const u8) = .empty;
         for (x.ai_column[0..x.n_key_col]) |c| try cols.append(a, if (c >= 0) t.cols[@intCast(c)].name() else if (c == int.XN_ROWID) "rowid" else "expr");
-        const kind = if (x.idx_type == .primarykey) "primary_key" else "unique";
-        if (recorded(m, kind, cols.items)) |n| return a.dupe(u8, n);
-        if (x.idx_type == .primarykey) return std.fmt.allocPrint(a, "{s}_pkey", .{bare});
-        var out: std.ArrayList(u8) = .empty;
-        try out.appendSlice(a, bare);
-        for (cols.items) |c| {
-            try out.append(a, '_');
-            try out.appendSlice(a, c);
-        }
-        try out.appendSlice(a, "_key");
-        return out.items;
+        return a.dupe(u8, try naming.of(a, m, if (x.idx_type == .primarykey) .primary_key else .unique, bare, cols.items));
     }
 
     fn sequences(b: *Builder) Error!void {
@@ -1547,7 +1624,7 @@ const Builder = struct {
         const d: dialect.Dialect = if (m) |x| x.dialect else .sqlite;
         r.natts = @intCast(t.cols.len);
         const key = b.rel_keys.items[w.rel];
-        var checks = try tableChecks(a, r.sql orelse "", r.name);
+        var checks: []Check = if (r.kind == 'm') &.{} else try namedChecks(a, t, r.sql orelse "", r.name);
         // The dialect's type checks are not constraints.
         var kept: std.ArrayList(Check) = .empty;
         for (checks) |c| if (dialect.checkState(c.name) == null) try kept.append(a, c);
@@ -1561,7 +1638,7 @@ const Builder = struct {
             const num: i16 = @intCast(ci + 1);
             const cm: ?*const catalog.ColumnMeta = if (m) |x| x.column(col.name()) else null;
             const decl: []const u8 = if (cm) |c| c.decl_type orelse build.columnType(col, "") else build.columnType(col, "");
-            const ty = columnType(if (cm != null and cm.?.decl_type != null) d else .sqlite, decl);
+            const ty = b.s.typeOfDecl(if (cm != null and cm.?.decl_type != null) d else .sqlite, decl);
             const generated = col.col_flags.intersects(int.COLFLAG.GENERATED);
             var at: Attr = .{
                 .rel = r.oid,
@@ -1606,7 +1683,7 @@ const Builder = struct {
             // primary key's columns): <table>_<column>_not_null.
             if (at.notnull) try b.addCon(key, .{
                 .oid = 0,
-                .name = try std.fmt.allocPrint(a, "{s}_{s}_not_null", .{ r.name, at.name }),
+                .name = try a.dupe(u8, try naming.of(a, m, .not_null, r.name, &.{at.name})),
                 .nsp = r.nsp,
                 .type = 'n',
                 .rel = r.oid,
@@ -1678,7 +1755,7 @@ const Builder = struct {
                     const src = stripParens(stripOrder(item));
                     // Its name is of its text: made now, once for its
                     // texts of both modes.
-                    const tscope: deparse.Scope = .{ .items = &.{.{ .name = r.sqlite_name, .attrs = b.attrs.items[first_attr..][0..t.cols.len] }} };
+                    const tscope: deparse.Scope = .{ .types = .{ .s = b.s, .path = &Snapshot.default_path }, .items = &.{.{ .name = r.sqlite_name, .attrs = b.attrs.items[first_attr..][0..t.cols.len] }} };
                     const tx = try deparse.indexTexts(a, src, tscope);
                     // The older text where deparse.zig has none.
                     const old = if (tx.expr.plain == null or tx.column.plain == null) try pgText(a, src, b.registered) else "";
@@ -1713,7 +1790,7 @@ const Builder = struct {
                 .exprs = if (exprs.items.len > 0) exprs.items else null,
                 .pred = pred,
             });
-            if (x.idx_type == .primarykey or x.idx_type == .unique) {
+            if (x.idx_type == .primarykey or x.idx_type == .unique or indexIsConstraint(m, t, x)) {
                 try b.addCon(key, .{ .oid = 0, .name = ir.name, .nsp = r.nsp, .type = if (x.idx_type == .primarykey) 'p' else 'u', .rel = r.oid, .index = ir.oid, .keys = try a.dupe(i16, keys) });
             }
         }
@@ -1743,7 +1820,7 @@ const Builder = struct {
                     }
                 }
             }
-            const name = recorded(m, "foreign_key", cols.items) orelse try @import("constraints.zig").fkeyName(a, r.name, cols.items);
+            const name = try naming.ofForeignKey(a, b.db, f);
             try b.addCon(key, .{
                 .oid = 0,
                 .name = try a.dupe(u8, name),
@@ -1812,7 +1889,9 @@ const Builder = struct {
             // The type the core gave the column, else its declared one.
             const decl: []const u8 = api.columnDecltype(v, i) orelse "";
             const known: ?ctypes.Type = if (i < v.xq_col_types.len and v.xq_col_types[i].logical != .unknown) v.xq_col_types[i] else null;
-            const ty = if (known) |k| .{ pg_types.ofType(k), pg_types.typeMod(k) } else if (decl.len == 0) .{ pg_types.oid.text, @as(i32, -1) } else columnType(.postgres, decl);
+            // (An array of an enum: of no known element.)
+            const of_enum = known != null and known.?.logical == .array and known.?.element == .unknown and decl.len > 0;
+            const ty = if (known != null and !of_enum) .{ pg_types.ofType(known.?), pg_types.typeMod(known.?) } else if (decl.len == 0) .{ pg_types.oid.text, @as(i32, -1) } else b.s.typeOfDecl(.postgres, decl);
             try b.attrs.append(a, .{ .rel = r.oid, .name = try a.dupe(u8, name), .num = @intCast(i + 1), .type_oid = ty[0], .typmod = ty[1], .collation = collationOf(ty[0], null) });
         }
     }
@@ -1847,7 +1926,7 @@ pub fn keyConstraint(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []cons
     if (t.i_pkey >= 0 and t.hasRowid()) {
         const col = t.cols[@intCast(t.i_pkey)].name();
         const cols = try a.dupe([]const u8, &.{col});
-        const pname = recorded(m, "primary_key", cols) orelse try std.fmt.allocPrint(a, "{s}_pkey", .{bare});
+        const pname = try naming.of(a, m, .primary_key, bare, cols);
         if (std.mem.eql(u8, pname, name)) return .{ .cols = cols, .index = null };
     }
     var ix = t.index;
@@ -1868,15 +1947,18 @@ pub fn keyConstraint(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []cons
 pub fn keyName(a: Allocator, db: *int.Sqlite3, t: *int.Table, bare: []const u8, x: *int.Index) Oom![]const u8 {
     var cols: std.ArrayList([]const u8) = .empty;
     for (x.ai_column[0..x.n_key_col]) |c| if (c >= 0) try cols.append(a, t.cols[@intCast(c)].name());
-    const primary = x.idx_type == .primarykey;
     const m = catalog.metaOf(db, t) catch null;
-    if (recorded(m, if (primary) "primary_key" else "unique", cols.items)) |n| return n;
-    if (primary) return std.fmt.allocPrint(a, "{s}_pkey", .{bare});
-    var out: std.ArrayList(u8) = .empty;
-    try out.appendSlice(a, bare);
-    for (cols.items) |c| try out.print(a, "_{s}", .{c});
-    try out.appendSlice(a, "_key");
-    return out.items;
+    return naming.of(a, m, if (x.idx_type == .primarykey) .primary_key else .unique, bare, cols.items);
+}
+
+/// Whether `x`, an index of CREATE UNIQUE INDEX, is that of a UNIQUE
+/// constraint: a second one on the same columns (alterkey.zig).
+pub fn indexIsConstraint(m: ?*const catalog.TableMeta, t: *const int.Table, x: *const int.Index) bool {
+    if (x.idx_type != .appdef or x.on_error == .None or x.n_key_col > 32) return false;
+    var cols: [32][]const u8 = undefined;
+    for (x.ai_column[0..x.n_key_col], cols[0..x.n_key_col]) |c, *z| z.* = if (c >= 0) t.cols[@intCast(c)].name() else return false;
+    const n = recorded(m, "unique_index", cols[0..x.n_key_col]) orelse return false;
+    return eql(n, dialect.Violation.bare(x.name));
 }
 
 /// The name of a constraint CREATE TABLE recorded (dialect/constraint.zig
@@ -2071,12 +2153,8 @@ pub fn pgText(a: Allocator, z: []const u8, registered: []const nsp_mod.Info) Oom
 /// The text of a default expression as pg_get_expr() shows it: now() for SQLite's rendering of it, a string
 /// constant cast to the column's type ('x'::text), a negative integer
 /// quoted ('-1'::integer), nextval()'s argument a regclass.
-pub fn defaultText(a: Allocator, text: []const u8, type_oid: u32, registered: []const nsp_mod.Info, col_type: ?ctypes.Type) Oom![]const u8 {
-    return (try defaultTexts(a, text, type_oid, registered, col_type, .{})).plain;
-}
-
-/// defaultText() of a column of the relation of `scope`, plain and
-/// pretty (an expression's texts: deparse.zig's, its text read once).
+/// The column is of the relation of `scope`; plain and pretty (an
+/// expression's texts: deparse.zig's, its text read once).
 pub const DefaultTexts = struct {
     plain: []const u8,
     pretty: []const u8,
@@ -2101,7 +2179,7 @@ pub fn defaultTexts(a: Allocator, text: []const u8, type_oid: u32, registered: [
     if (std.mem.startsWith(u8, z, "nextval('") and std.mem.endsWith(u8, z, "')")) {
         return one(try std.fmt.allocPrint(a, "{s}'::regclass)", .{z[0 .. z.len - 2]}));
     }
-    const tname: []const u8 = if (builtinType(type_oid)) |t| t.fmt else "text";
+    const tname = try deparse.typeName(a, scope, type_oid);
     if (z.len >= 2 and z[0] == '\'' and z[z.len - 1] == '\'') {
         // One string constant.
         var s = try Scanner.init(a, z);
@@ -2237,10 +2315,21 @@ const repr = @import("repr.zig");
 
 pub const Check = struct { name: []const u8, text: []const u8 };
 
+/// tableChecks() of `t`, whose text is `sql`, each with its name in
+/// pg_constraint (naming.checks()).
+pub fn namedChecks(a: Allocator, t: *const int.Table, sql: []const u8, table: []const u8) Oom![]Check {
+    const out = try tableChecks(a, sql, table);
+    const all = try naming.checks(a, t);
+    // (The text and the schema in memory have the same ones.)
+    if (all.len == out.len) for (out, all) |*c, z| {
+        c.name = try a.dupe(u8, z);
+    };
+    return out;
+}
+
 /// The CHECK constraints of CREATE TABLE text `sql` (table `table`): the
-/// name of each (CONSTRAINT x, else PostgreSQL's <table>_<column>_check
-/// for a column's, <table>_check for the table's) and its expression's
-/// text.
+/// name of each (CONSTRAINT x, else one of its table and column) and its
+/// expression's text.
 pub fn tableChecks(a: Allocator, sql: []const u8, table: []const u8) Oom![]Check {
     var out: std.ArrayList(Check) = .empty;
     var s = try Scanner.init(a, sql);
@@ -2327,7 +2416,7 @@ pub fn tableChecks(a: Allocator, sql: []const u8, table: []const u8) Oom![]Check
 }
 
 /// The items of the column list of CREATE INDEX text `sql`, as written.
-fn indexItems(a: Allocator, sql: []const u8) Oom![]const []const u8 {
+pub fn indexItems(a: Allocator, sql: []const u8) Oom![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     var s = try Scanner.init(a, sql);
     var seen_on = false;
@@ -2374,7 +2463,7 @@ fn whereOf(a: Allocator, sql: []const u8) Oom!?[]const u8 {
 }
 
 /// An index item without COLLATE and ASC/DESC after it.
-fn stripOrder(item: []const u8) []const u8 {
+pub fn stripOrder(item: []const u8) []const u8 {
     var z = std.mem.trim(u8, item, " ");
     inline for (.{ " DESC", " ASC", " desc", " asc" }) |w| {
         if (std.mem.endsWith(u8, z, w)) z = std.mem.trimEnd(u8, z[0 .. z.len - w.len], " ");
@@ -2383,7 +2472,7 @@ fn stripOrder(item: []const u8) []const u8 {
 }
 
 /// `z` without one pair of parentheses around all of it.
-fn stripParens(z: []const u8) []const u8 {
+pub fn stripParens(z: []const u8) []const u8 {
     if (z.len < 2 or z[0] != '(' or z[z.len - 1] != ')') return z;
     var depth: usize = 0;
     for (z, 0..) |c, i| {
@@ -2643,7 +2732,7 @@ fn fillNamespace(s: *const Snapshot, r: *Rows) Oom!void {
 
 fn relam(kind: u8) u32 {
     return switch (kind) {
-        'r' => 2,
+        'r', 'm' => 2,
         'i' => 403,
         else => 0,
     };
@@ -2662,9 +2751,9 @@ fn classRows(r: anytype, rels: []const Rel) !void {
 fn classRow(r: anytype, x: *const Rel) !void {
     const sys = x.oid < first_user_oid;
     try r.row(.{
-        x.oid,       x.name,   x.nsp,               x.rowtype,    0,       oid_superuser, relam(x.kind), x.oid,          0,     @as(i32, if (x.kind == 'i') 1 else 0), @as(f64, if (x.kind == 'i') 0 else -1), 0,    0,                                              0,
-        x.has_index, x.shared, char(x.persistence), char(x.kind), x.natts, x.checks,      false,         x.has_triggers, false, false,                                 false,                                  true, char(if (x.kind == 'r' and !sys) 'd' else 'n'), false,
-        0,           "0",      "1",                 x.acl,        null,    null,
+        x.oid,       x.name,   x.nsp,               x.rowtype,    0,         oid_superuser, relam(x.kind), x.oid,          0,     @as(i32, if (x.kind == 'i') 1 else 0), @as(f64, if (x.kind == 'i') 0 else -1), 0,           0,                                                                 0,
+        x.has_index, x.shared, char(x.persistence), char(x.kind), x.natts,   x.checks,      x.kind == 'm', x.has_triggers, false, false,                                 false,                                  x.populated, char(if (x.kind == 'm' or (x.kind == 'r' and !sys)) 'd' else 'n'), false,
+        0,           "0",      "1",                 x.acl,        x.options, null,
     });
 }
 
@@ -2676,17 +2765,17 @@ fn fillAttribute(s: *const Snapshot, r: *Rows) Oom!void {
 /// (Rows of a snapshot `cat`, or StaticRows of `system`).
 fn attributeRows(r: anytype, cat: anytype, attrs: []const Attr) !void {
     for (attrs, 0..) |x, i| {
-        try attrRow(r, x);
+        try attrRow(r, cat, x);
         // A table's system columns, after its own (attnum < 0).
         if (i + 1 < attrs.len and attrs[i + 1].rel == x.rel) continue;
         const rel = cat.rel(x.rel) orelse continue;
-        if (rel.kind == 'r') try systemColumnRows(r, x.rel);
+        if (rel.kind == 'r' or rel.kind == 'm') try systemColumnRows(r, x.rel);
     }
 }
 
 /// pg_attribute's row of `x` into `r` (Rows, or StaticRows).
-fn attrRow(r: anytype, x: Attr) !void {
-    const t = typeInfo(x.type_oid);
+fn attrRow(r: anytype, cat: anytype, x: Attr) !void {
+    const t: ?*const BuiltinType = typeInfo(x.type_oid) orelse if (cat.enumOf(x.type_oid)) |f| (if (f.array) null else &enum_info) else null;
     try r.row(.{
         x.rel,                                x.name,                              x.type_oid, if (t) |b| b.len else -1, x.num,    x.typmod, 0,                if (t) |b| b.byval else false,
         char(if (t) |b| b.@"align" else 'i'), char(if (t) |b| b.storage else 'x'), char(0),    x.notnull,                x.hasdef, false,    char(x.identity), char(x.generated),
@@ -2694,6 +2783,10 @@ fn attrRow(r: anytype, x: Attr) !void {
         null,
     });
 }
+
+/// The rows of a value of an enum (pg_type's typlen ...: the OID of its
+/// label, in PostgreSQL).
+const enum_info: BuiltinType = .{ .oid = 3500, .name = "anyenum", .fmt = "anyenum", .len = 4, .byval = true, .cat = 'E', .io = "enum_" };
 
 fn systemColumnRows(r: anytype, rel: u32) !void {
     for (system_columns) |c| try r.row(.{
@@ -2720,7 +2813,30 @@ fn procOf(r: anytype, stem: []const u8, suffix: []const u8) ![]const u8 {
 }
 
 fn fillType(s: *const Snapshot, r: *Rows) Oom!void {
+    for (s.enums) |t| {
+        try r.row(.{
+            t.oid,     t.name,     t.nsp,       oid_superuser, enum_info.len, enum_info.byval, "e", "E", false, true,  ",", 0,  "-", 0, t.array,
+            "enum_in", "enum_out", "enum_recv", "enum_send",   "-",           "-",             "-", "i", "p",   false, 0,   -1, 0,   0, null,
+            null,      null,
+        });
+        try r.row(.{
+            t.array,    try r.print("_{s}", .{t.name}), t.nsp,        oid_superuser, -1,  false, "b",                "A", false, true,  ",", 0,  "array_subscript_handler", t.oid, 0,
+            "array_in", "array_out",                    "array_recv", "array_send",  "-", "-",   "array_typanalyze", "i", "x",   false, 0,   -1, 0,                         0,     null,
+            null,       null,
+        });
+    }
     try rowtypeRows(r, s.rels);
+}
+
+/// pg_enum: a row for each label, in its order.
+fn fillEnum(s: *const Snapshot, r: *Rows) Oom!void {
+    var labels: std.ArrayList(struct { typ: u32, order: f64, label: []const u8 }) = .empty;
+    var keys: std.ArrayList([]const u8) = .empty;
+    for (s.enums) |t| for (try enums.parse(r.a, t.json), 1..) |l, i| {
+        try labels.append(r.a, .{ .typ = t.oid, .order = @floatFromInt(i), .label = l });
+        try keys.append(r.a, try std.mem.concat(r.a, u8, &.{ t.name, "\x00", l }));
+    };
+    for (labels.items, try assign(r.a, 'e', keys.items)) |l, oid| try r.row(.{ oid, l.typ, l.order, l.label });
 }
 
 /// A row of PostgreSQL's pg_type (systypes.zig).
@@ -2844,7 +2960,7 @@ fn indexRows(r: anytype, cat: anytype, xs: []const IndexRow) !void {
         }
 
         fn class(o: @This(), i: usize) i64 {
-            return if (o.cat.attr(o.x.rel, @intCast(i + 1))) |at| defaultOpclass(at.type_oid) else 0;
+            return if (o.cat.attr(o.x.rel, @intCast(i + 1))) |at| (if (o.cat.enumOf(at.type_oid)) |f| defaultOpclass(if (f.array) 2277 else enum_info.oid) else defaultOpclass(at.type_oid)) else 0;
         }
     };
     for (xs) |*x| {
@@ -2887,7 +3003,10 @@ fn fillAttrdef(s: *const Snapshot, r: *Rows) Oom!void {
 fn fillViewColumns(s: *const Snapshot, r: *Rows) Oom!void {
     for (s.rels) |v| {
         if (v.kind != 'v' or !eql(v.db, "main")) continue;
-        for (s.columnsOf(v.oid)) |at| try r.row(.{ v.sqlite_name, at.name, at.type_oid, at.typmod });
+        for (s.columnsOf(v.oid)) |at| {
+            const decl: ?[]const u8 = if (s.enumOf(at.type_oid)) |f| try r.print("{s}{s}", .{ f.t.name, if (f.array) "[]" else "" }) else null;
+            try r.row(.{ v.sqlite_name, at.name, at.type_oid, at.typmod, decl });
+        }
     }
 }
 
@@ -2896,6 +3015,14 @@ fn anyView(db: *Sqlite3) bool {
     var it = db.dbs.items[0].schema.tbl_hash.valueIterator();
     while (it.next()) |t| if (t.*.isView()) return true;
     return false;
+}
+
+/// Whether main has an enum type (else fillEnum() has no row).
+fn anyEnum(db: *Sqlite3) bool {
+    var arena: std.heap.ArenaAllocator = .init(db.gpa);
+    defer arena.deinit();
+    const types = enumcat.read(db, arena.allocator()) catch return true;
+    return types.len > 0;
 }
 
 fn fillSequence(s: *const Snapshot, r: *Rows) Oom!void {
@@ -2918,7 +3045,7 @@ fn fillProc(s: *const Snapshot, r: *Rows) Oom!void {
     _ = s;
     const a = r.a;
     var seen: std.StringHashMapUnmanaged(void) = .empty;
-    for (builtin_types) |t| {
+    for (builtin_types ++ .{enum_info}) |t| {
         for ([_][]const u8{ "in", "out", "recv", "send" }) |suffix| {
             const name = try procOf(r, t.io, suffix);
             if (seen.contains(name)) continue;
@@ -2942,7 +3069,7 @@ pub fn procOid(name: []const u8) u32 {
 /// The name of a built-in function by its OID, for regproc's output.
 pub fn procName(a: Allocator, oid: u32) Oom!?[]const u8 {
     var r: Rows = .{ .a = a, .ncol = 0 };
-    for (builtin_types) |t| {
+    for (builtin_types ++ .{enum_info}) |t| {
         for ([_][]const u8{ "in", "out", "recv", "send" }) |suffix| {
             const name = try procOf(&r, t.io, suffix);
             if (procOid(name) == oid) return name;
@@ -3110,7 +3237,10 @@ pub const relations = [_]Relation{
         .{ "objoid", .oid }, .{ "classoid", .oid }, .{ "objsubid", .int4 }, .{ "description", .text },
     } },
     .{ .name = "xq_pg_view_columns", .fill = fillViewColumns, .any = anyView, .cols = &.{
-        .{ "tbl", .text }, .{ "col", .text }, .{ "typid", .oid }, .{ "typmod", .int4 },
+        .{ "tbl", .text }, .{ "col", .text }, .{ "typid", .oid }, .{ "typmod", .int4 }, .{ "enumtype", .text },
+    } },
+    .{ .name = "xq_pg_enum", .fill = fillEnum, .any = anyEnum, .keys = &.{ oid_key, .{ .col = 1, .rows = 5 } }, .cols = &.{
+        .{ "oid", .oid }, .{ "enumtypid", .oid }, .{ "enumsortorder", .float4 }, .{ "enumlabel", .name },
     } },
     .{ .name = "xq_pg_proc", .fill = fillProc, .keys = &.{oid_key}, .cols = &.{
         .{ "oid", .oid },                  .{ "proname", .name },           .{ "pronamespace", .oid },       .{ "proowner", .oid },

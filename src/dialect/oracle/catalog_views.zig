@@ -48,7 +48,7 @@ fn bare(comptime n: []const u8, comptime x: []const u8) []const u8 {
 const objects = "(SELECT m.type AS type, " ++ ownerOf("s") ++ " AS owner, " ++ bare("s", "m.name") ++ " AS name, " ++
     ownerOf("u") ++ " AS tbl_owner, " ++ bare("u", "m.tbl_name") ++ " AS tbl_name, m.sql AS sql, m.name AS sqlname, m.tbl_name AS sqltbl" ++
     " FROM sqlite_schema m" ++ userJoin("s", "m.name") ++ userJoin("u", "m.tbl_name") ++
-    " WHERE m.tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND m.tbl_name" ++ catalog.not_catalog_table ++ ")";
+    " WHERE m.tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND m.tbl_name" ++ catalog.not_catalog_table ++ " AND m.tbl_name" ++ catalog.matview.not_companion ++ ")";
 
 const tables =
     \\SELECT {owner} o.name AS table_name, 'USERS' AS tablespace_name, 'VALID' AS status,

@@ -71,6 +71,8 @@ const Quoted = @import("../dialect/dialect.zig").Quoted;
 pub const sequence = @import("sequence.zig");
 /// Named schemas (namespaces) inside main: schema.zig.
 pub const schemas = @import("schema.zig");
+/// Materialized views: matview.zig.
+pub const matview = @import("matview.zig");
 /// The catalog in memory: meta.zig.
 const meta_mod = @import("meta.zig");
 pub const TableMeta = meta_mod.TableMeta;
@@ -85,6 +87,8 @@ pub const metaOf = meta_mod.of;
 pub const metaCached = meta_mod.cached;
 /// An entry of a database itself, if in memory: meta.ownCached().
 pub const ownCached = meta_mod.ownCached;
+/// Whether a materialized view has no rows to read: meta.anyUnpopulated().
+pub const anyUnpopulated = meta_mod.anyUnpopulated;
 /// Read the catalog of every database into memory: meta.readAll().
 pub const readAll = meta_mod.readAll;
 
@@ -430,5 +434,6 @@ pub const Query = struct {
 test {
     _ = sequence;
     _ = schemas;
+    _ = matview;
     _ = meta_mod;
 }

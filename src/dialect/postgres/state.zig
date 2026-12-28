@@ -93,6 +93,9 @@ pub const State = struct {
     version: u32 = 0,
     /// SET CONSTRAINTS of the open transaction (setconstraints.zig).
     constraints: @import("setconstraints.zig").Modes = .{},
+    /// The errors of the violations deferred, in order
+    /// (setconstraints.note()).
+    deferred_errors: std.ArrayList([:0]u8) = .empty,
 
     /// Forget the parameters set (RESET ALL).
     pub fn resetParams(s: *State, gpa: std.mem.Allocator) void {
@@ -141,6 +144,8 @@ pub const State = struct {
         if (s.prepared) |p| if (s.prepared_free) |f| f(gpa, p);
         if (s.dml_rows) |p| if (s.dml_rows_free) |f| f(gpa, p);
         s.constraints.deinit(gpa);
+        for (s.deferred_errors.items) |z| gpa.free(z);
+        s.deferred_errors.deinit(gpa);
         s.* = .{};
     }
 

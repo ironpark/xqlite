@@ -63,9 +63,9 @@ const callback = @import("../../sql/callback.zig");
 const Quoted = @import("../dialect.zig").Quoted('"');
 const parser = @import("parser.zig");
 const rows = @import("rows.zig");
-const catalog_funcs = @import("catalog_funcs.zig");
-const Violation = @import("../dialect.zig").Violation;
-const Desugar = @import("../../ir/desugar.zig").Desugar;
+const viewdml = @import("viewdml.zig");
+const view_dml = @import("../../sql/view_dml.zig");
+const View = view_dml.View;
 
 const Parser = parser.Parser;
 const Error = parser.Error;
@@ -107,7 +107,7 @@ pub const Clause = struct {
         update: []const u8,
         insert: Insert,
     },
-    /// The SET list read (an UPDATE into a view: View).
+    /// The SET list read (the columns of a view: viewChecks()).
     sets: []tree.SetItem = &.{},
     pos: u32,
 };
@@ -200,30 +200,31 @@ const Target = struct {
     tab: *int.Table,
     i_db: usize,
     cols: []rows.Col,
-    /// MERGE into a view: the view's columns are `cols`.
-    view: ?*View = null,
+    /// A view (viewdml.zig), whose columns are `cols`; `i_db` is its
+    /// table's.
+    view: ?*const View = null,
 };
 
-/// The target `q` of a data-modifying statement; a view only for MERGE
-/// (`view_ok`).
-fn target(ps: *Parser, q: tree.QName, view_ok: bool) Error!Target {
+/// The target `q` of a data-modifying statement.
+fn target(ps: *Parser, q: tree.QName) Error!Target {
     const p = ps.p.?;
     const a = ps.arena;
     try ps.readSchema();
     const t = build.findTable(p.db, q.name.text, if (q.schema) |s| s.text else null) orelse
         return ps.c.failState(q.name.pos, .of("42P01"), "relation \"{s}\" does not exist", .{q.name.text});
-    if (t.isView() and view_ok) {
-        const i = prepare.schemaToIndex(p.db, t.schema);
-        const i_db: usize = if (i < 0) 0 else @intCast(i);
+    if (t.isView()) {
+        inline for (.{ .insert, .update, .delete }) |op| if (viewdml.hasTrigger(p, t, op)) return ps.unsupported(q.name.pos, "MERGE or a data-modifying WITH of a view with INSTEAD OF triggers");
         // The view's columns as a query reads them.
         const star = try a.alloc(tree.ResultCol, 1);
         star[0] = .{ .star = q.name.pos };
         const from = try a.alloc(tree.FromItem, 1);
         from[0] = .{ .source = .{ .table = q } };
         const cols = try probe(ps, try selectOf(a, star, from, q.name.pos));
-        return .{ .tab = t, .i_db = i_db, .cols = cols, .view = try viewOf(ps, t, i_db, q.name.pos) };
+        const v = try viewdml.describe(ps, t);
+        const i = prepare.schemaToIndex(p.db, if (v.blocked() == null) v.root.schema else t.schema);
+        return .{ .tab = t, .i_db = if (i < 0) 0 else @intCast(i), .cols = cols, .view = v };
     }
-    if (t.isView() or t.isVirtual()) return ps.unsupported(q.name.pos, "MERGE or a data-modifying WITH of a view");
+    if (t.isVirtual()) return ps.unsupported(q.name.pos, "MERGE or a data-modifying WITH of a virtual table");
     const m = catalog.metaOf(p.db, t) catch null;
     const cols = try a.alloc(rows.Col, t.cols.len);
     for (t.cols, cols) |*c, *rc| {
@@ -237,241 +238,9 @@ fn target(ps: *Parser, q: tree.QName, view_ok: bool) Error!Target {
     return .{ .tab = t, .i_db = if (i < 0) 0 else @intCast(i), .cols = cols };
 }
 
-/// A view MERGE writes, as PostgreSQL's automatically updatable views
-/// are written: its rows are rows of one table (`base`), each column of
-/// the view that is a column of that table is that column. Read from
-/// its query as pg_get_viewdef() prints it.
-const View = struct {
-    /// The view's name, as PostgreSQL's errors name it.
-    name: []const u8,
-    /// Why it is not automatically updatable, else null.
-    why: ?NotUpdatable = null,
-    /// The table, as the view's query names it, and the name its columns
-    /// are qualified with there (quoted).
-    base_text: []const u8 = "",
-    qual: []const u8 = "",
-    /// The view's query with the table's rowid first, as "xq_rid".
-    rows_sql: []const u8 = "",
-    /// Of each column of the view, the column of the table it is (null:
-    /// not updatable), and its expression in the view's query.
-    base_cols: []?[]const u8 = &.{},
-    exprs: [][]const u8 = &.{},
-
-    fn updatable(v: *const View) bool {
-        for (v.base_cols) |c| if (c != null) return true;
-        return false;
-    }
-};
-
-/// Why a view is not automatically updatable (PostgreSQL's
-/// view_query_is_auto_updatable()); its DETAIL is detail().
-const NotUpdatable = enum {
-    compound,
-    not_single,
-    distinct,
-    group_by,
-    having,
-    with,
-    limit,
-    aggregate,
-    window,
-    no_columns,
-
-    fn detail(why: NotUpdatable) []const u8 {
-        return switch (why) {
-            .compound => "Views containing UNION, INTERSECT, or EXCEPT are not automatically updatable.",
-            .not_single => "Views that do not select from a single table or view are not automatically updatable.",
-            .distinct => "Views containing DISTINCT are not automatically updatable.",
-            .group_by => "Views containing GROUP BY are not automatically updatable.",
-            .having => "Views containing HAVING are not automatically updatable.",
-            .with => "Views containing WITH are not automatically updatable.",
-            .limit => "Views containing LIMIT or OFFSET are not automatically updatable.",
-            .aggregate => "Views that return aggregate functions are not automatically updatable.",
-            .window => "Views that return window functions are not automatically updatable.",
-            .no_columns => "Views that have no updatable columns are not automatically updatable.",
-        };
-    }
-};
-
-fn viewOf(ps: *Parser, t: *int.Table, i_db: usize, pos: u32) Error!*View {
-    const p = ps.p.?;
-    const db = p.db;
-    const a = ps.arena;
-    const v = try a.create(View);
-    v.* = .{ .name = Violation.bare(t.name) };
-    const text = (try catalog_funcs.viewText(db, a, db.dbs.items[i_db].name, t.name)) orelse {
-        // A query deparse.zig does not print: why it is not updatable,
-        // from the query SQLite keeps.
-        v.why = storedWhy(db, t) orelse return ps.unsupported(pos, "MERGE into this view");
-        return v;
-    };
-    const z = try a.dupeSentinel(u8, std.mem.trim(u8, text, " \t\r\n;"), 0);
-    var sub = Parser.init(a, z, 0, null, .{}) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        else => return ps.unsupported(pos, "MERGE into this view"),
-    };
-    sub.p = p;
-    sub.schema_read = true;
-    const sel = sub.select() catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        else => {
-            if (sub.err_in_parse) {
-                ps.err_in_parse = true;
-                return error.ParseFailed;
-            }
-            return ps.unsupported(pos, "MERGE into this view");
-        },
-    };
-    // view_query_is_auto_updatable(), in its order.
-    const core = switch (sel.body.*) {
-        .core => |c| c,
-        .compound => {
-            v.why = .compound;
-            return v;
-        },
-        else => {
-            v.why = .not_single;
-            return v;
-        },
-    };
-    v.why = if (core.distinct or core.distinct_on.len > 0)
-        .distinct
-    else if (core.group_by.len > 0 or core.grouping_sets != null)
-        .group_by
-    else if (core.having != null)
-        .having
-    else if (sel.with != null)
-        .with
-    else if (sel.limit != null or sel.offset != null)
-        .limit
-    else if (callsIn(p, core.cols, Desugar.aggregateCall))
-        .aggregate
-    else if (callsIn(p, core.cols, Desugar.windowCall))
-        .window
-    else if (core.from.len != 1 or core.from[0].source != .table)
-        .not_single
-    else
-        null;
-    if (v.why != null) return v;
-    const item = core.from[0];
-    const bq = item.source.table;
-    const base = build.findTable(db, bq.name.text, if (bq.schema) |s| s.text else null) orelse
-        return ps.unsupported(pos, "MERGE into this view");
-    if (base.isView()) return ps.unsupported(pos, "MERGE into a view of a view");
-    if (base.isVirtual()) {
-        v.why = .not_single;
-        return v;
-    }
-    if (core.cols.len != t.cols.len) return ps.unsupported(pos, "MERGE into this view");
-    // The text of each result column (without its alias) and of the
-    // table ([schema.]table), as the query has them.
-    v.exprs = try a.alloc([]const u8, core.cols.len);
-    v.base_cols = try a.alloc(?[]const u8, core.cols.len);
-    @memset(v.base_cols, null);
-    for (core.cols, v.exprs) |rc, *x| {
-        if (rc != .expr) return ps.unsupported(pos, "MERGE into this view");
-        const e = rc.expr.e;
-        if (e.end <= e.pos or e.end > z.len) return ps.unsupported(pos, "MERGE into this view");
-        x.* = z[e.pos..e.end];
-    }
-    // Which column of the table each one is, as the core resolves the
-    // query (`t.x`, `x` and `"X"` alike; an expression is none), read
-    // again: lowering changes the tree.
-    {
-        var again = Parser.init(a, z, 0, null, .{}) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            else => return ps.unsupported(pos, "MERGE into this view"),
-        };
-        again.p = p;
-        again.schema_read = true;
-        const s2 = again.select() catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            else => return ps.unsupported(pos, "MERGE into this view"),
-        };
-        _ = probeOf(&again, s2, .{ .base = base, .out = v.base_cols }) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            else => {
-                ps.err_in_parse = again.err_in_parse;
-                return error.ParseFailed;
-            },
-        };
-    }
-    const toks = sub.c.src.toks;
-    // The table's name token (its last part) and the text from its
-    // first part: [schema .] name (a PostgreSQL schema's table is named
-    // by its last part, the schema folded into its name).
-    const k = for (toks, 0..) |tk, i| {
-        if (tk.start == bq.name.pos) break i;
-    } else return ps.unsupported(pos, "MERGE into this view");
-    const first = if (bq.schema) |sc| sc.pos else if (k >= 2 and toks[k - 1].kind == .dot) toks[k - 2].start else bq.name.pos;
-    v.base_text = z[first..toks[k].end];
-    v.qual = try quoted(a, if (item.alias) |al| al.name.text else sub.val(toks[k]));
-    v.rows_sql = try std.fmt.allocPrint(a, "SELECT {s}.rowid AS \"xq_rid\", {s}", .{ v.qual, z[toks[1].start..] });
-    return v;
-}
-
-/// Why view `t` is not automatically updatable, from the query SQLite
-/// keeps of it (unresolved), in viewOf()'s order; null where it does not
-/// tell.
-fn storedWhy(db: *int.Sqlite3, t: *int.Table) ?NotUpdatable {
-    const sel = t.u.view.select orelse return null;
-    if (sel.prior != null) return .compound;
-    if (sel.sel_flags.Distinct) return .distinct;
-    if (sel.group_by != null) return .group_by;
-    if (sel.having != null) return .having;
-    if (sel.with != null) return .with;
-    if (sel.limit != null) return .limit;
-    if (sel.e_list) |list| {
-        for (list.slice()) |item| if (item.expr) |e| if (storedCall(db, e, .aggregate)) return .aggregate;
-        for (list.slice()) |item| if (item.expr) |e| if (storedCall(db, e, .window)) return .window;
-    }
-    // One table or view: not a join, a subquery or a table-valued
-    // function (a virtual table, not one PostgreSQL's views select from).
-    const src = sel.src orelse return .not_single;
-    if (src.len() != 1) return .not_single;
-    const item = src.at(0);
-    if (item.fg.is_subquery or item.fg.is_tab_func or item.fg.is_nested_from) return .not_single;
-    const name = item.name orelse return .not_single;
-    const schema: ?[]const u8 = if (item.fg.fixed_schema) null else item.u4.database;
-    if (build.findTable(db, name, schema)) |base| if (base.isVirtual()) return .not_single;
-    return null;
-}
-
-/// Whether `e` calls an aggregate (as the resolver finds the function:
-/// SQLite's name, its number of arguments) or a window function, not in
-/// its subqueries.
-fn storedCall(db: *int.Sqlite3, e: *const int.Expr, comptime kind: enum { aggregate, window }) bool {
-    if (e.op == int.TK.FUNCTION) {
-        if (e.isWindowFunc()) {
-            if (kind == .window) return true;
-        } else if (kind == .aggregate) {
-            const n: i32 = if (e.x.list) |l| @intCast(l.len()) else 0;
-            if (callback.findFunction(db, e.token(), n, db.enc, false)) |def| if (def.x_finalize != null) return true;
-        }
-    }
-    if (e.left) |x| if (storedCall(db, x, kind)) return true;
-    if (e.right) |x| if (storedCall(db, x, kind)) return true;
-    if (e.useXList()) if (e.x.list) |l| for (l.slice()) |item| if (item.expr) |x| if (storedCall(db, x, kind)) return true;
-    return false;
-}
-
-/// Whether a column of `cols` calls a function `pred` says yes to (not
-/// in their subqueries).
-fn callsIn(p: *int.Parse, cols: []const tree.ResultCol, comptime pred: fn (*int.Parse, *const tree.Func) bool) bool {
-    for (cols) |rc| if (rc == .expr and Desugar.callIn(p, rc.expr.e, pred)) return true;
-    return false;
-}
-
 /// The names and types of the result columns of `s`, lowered and
 /// resolved in a Parse of its own (its error the statement's).
-fn probe(ps: *Parser, s: *tree.Select) Error![]rows.Col {
-    return probeOf(ps, s, null);
-}
-
-/// probe(), and with `origins` (one for each result column), of each
-/// result column that is a column of table `base` (as the core resolves
-/// it, not by its name), that column's name; null for another.
-fn probeOf(ps: *Parser, s: *tree.Select, origins: ?struct { base: *const int.Table, out: []?[]const u8 }) Error![]rows.Col {
+pub fn probe(ps: *Parser, s: *tree.Select) Error![]rows.Col {
     const outer = ps.p.?;
     const db = outer.db;
     const a = ps.arena;
@@ -505,22 +274,23 @@ fn probeOf(ps: *Parser, s: *tree.Select, origins: ?struct { base: *const int.Tab
         if (outer.xq_param_types.items.len <= i) try outer.xq_param_types.appendNTimes(outer.arena, 0, i + 1 - outer.xq_param_types.items.len);
         if (outer.xq_param_types.items[i] == 0) outer.xq_param_types.items[i] = ty;
     }
-    const list = x.?.e_list orelse return &.{};
-    if (origins) |o| for (o.out, 0..) |*bc, i| {
-        bc.* = null;
-        if (i >= list.len()) continue;
-        const e = list.at(i).expr orelse continue;
-        if (e.op != int.TK.COLUMN or e.y.tab != o.base) continue;
-        const k: i32 = if (e.i_column >= 0) e.i_column else o.base.i_pkey;
-        if (k >= 0) bc.* = o.base.cols[@intCast(k)].name();
-    };
+    // (Of UNION ... the first query names the columns.)
+    var first = x.?;
+    while (first.prior) |prior| first = prior;
+    const list = first.e_list orelse return &.{};
     const out = try a.alloc(rows.Col, list.len());
-    for (list.slice(), out) |*item, *c| {
+    for (list.slice(), out, 0..) |*item, *c, i| {
         c.* = .{ .name = if (item.e_name) |n| try a.dupe(u8, n) else "?column?" };
         const e = item.expr orelse continue;
-        if (typing.spelling(db, e.xq_type)) |sp| {
+        // (A plain column has no name of its own.)
+        if (item.e_name == null and e.op == int.TK.COLUMN) if (e.y.tab) |t| {
+            const k: i32 = if (e.i_column >= 0) e.i_column else t.i_pkey;
+            if (k >= 0) c.name = try a.dupe(u8, t.cols[@intCast(k)].name());
+        };
+        const ty = if (first == x.?) e.xq_type else try typing.columnOf(&q, x.?, i);
+        if (typing.spelling(db, ty)) |sp| {
             c.spelling = try a.dupe(u8, sp);
-            c.type = typing.typeOf(db, e.xq_type);
+            c.type = typing.typeOf(db, ty);
         }
     }
     return out;
@@ -674,7 +444,10 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
     const db = p.db;
     const a = ps.arena;
     const pos = m.pos;
-    const tgt = try target(ps, m.target, true);
+    const saved_merge = ps.in_merge;
+    ps.in_merge = true;
+    defer ps.in_merge = saved_merge;
+    const tgt = try target(ps, m.target);
     plan.write_mask |= @as(u32, 1) << @intCast(tgt.i_db);
 
     // The source's columns.
@@ -709,22 +482,19 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
     const salias = try quoted(a, salias_name);
     if (tgt.view) |vw| try viewChecks(ps, m, tgt, vw);
 
-    // The target as the join reads it and its rows' rowid there; as the
-    // statements of the actions write it, the name its columns have
-    // there and its rowid. A view is read as its query with its table's
-    // rowid (View.rows_sql); its table is written.
-    var tfrom = try std.fmt.allocPrint(a, "{s} AS {s}", .{ m.target_text, talias });
-    var trid = try std.fmt.allocPrint(a, "{s}.rowid", .{talias});
-    var ttext = m.target_text;
-    var tname = talias;
-    if (tgt.view) |vw| {
+    // The target as the join reads it, and its rows' rowid there and in
+    // the statements of the actions. A view is written by statements of
+    // its own (viewdml.zig), which name its table's rowid xq_rid.
+    const rid = if (tgt.view != null) "\"" ++ view_dml.rid ++ "\"" else "rowid";
+    const trid = try std.fmt.allocPrint(a, "{s}.{s}", .{ talias, rid });
+    const tfrom = if (tgt.view) |vw|
         // Not automatically updatable (DO NOTHING only): no rowid.
-        const q = if (vw.why == null) vw.rows_sql else try std.fmt.allocPrint(a, "SELECT *, 0 AS \"xq_rid\" FROM {s}", .{m.target_text});
-        tfrom = try std.fmt.allocPrint(a, "({s}) AS {s}", .{ q, talias });
-        trid = try std.fmt.allocPrint(a, "{s}.\"xq_rid\"", .{talias});
-        ttext = vw.base_text;
-        tname = vw.qual;
-    }
+        if (vw.blocked() != null)
+            try std.fmt.allocPrint(a, "(SELECT *, 0 AS {s} FROM {s}) AS {s}", .{ rid, m.target_text, talias })
+        else
+            try std.fmt.allocPrint(a, "\"{s}\" {s} AS {s}", .{ parser.view_rows_marker, m.target_text, talias })
+    else
+        try std.fmt.allocPrint(a, "{s} AS {s}", .{ m.target_text, talias });
 
     // 1. The join.
     var has_not_matched = false;
@@ -782,15 +552,9 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
     var returning: []const u8 = "";
     var upd_returning: []const u8 = "";
     if (ret_slot != null) {
-        // A view's columns of the table's row: its query's expressions,
-        // over the table named as there.
-        const cols = if (tgt.view) |vw| blk: {
-            const uses = usesOldNew(m.returning);
-            if (uses[0] or uses[1]) return ps.unsupported(m.returning_pos, "RETURNING OLD or NEW of MERGE into a view");
-            break :blk try std.mem.join(a, ", ", vw.exprs);
-        } else try capture(a, tgt.cols);
-        returning = try std.fmt.allocPrint(a, " RETURNING {s}, rowid", .{cols});
-        upd_returning = try std.fmt.allocPrint(a, " RETURNING {s}, old.rowid", .{cols});
+        const cols = try capture(a, tgt.cols);
+        returning = try std.fmt.allocPrint(a, " RETURNING {s}, {s}", .{ cols, rid });
+        upd_returning = try std.fmt.allocPrint(a, " RETURNING {s}, old.{s}", .{ cols, rid });
     }
     const join_rows = try rows.moduleName(a, src_cols);
     const join_from = try std.fmt.allocPrint(a, "{f}({d}) AS {s}", .{ Quoted{ .z = join_rows }, join_slot, salias });
@@ -798,28 +562,16 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
         var step: rows.Step = .{ .kind = .action, .a = join_slot, .b = @intCast(n), .c = if (ret_slot) |r| r else -1 };
         switch (c.action) {
             .nothing => continue,
-            .update => |set| if (tgt.view) |vw| {
+            .update => |set| {
                 step.d = 2;
-                step.sql = try viewUpdate(ps, m, c, n, tgt, vw, plan, .{
-                    .with_text = with_text,
-                    .join_slot = join_slot,
-                    .join_from = join_from,
-                    .src_cols = src_cols,
-                    .salias = salias,
-                    .salias_name = salias_name,
-                    .talias = talias,
-                    .returning = upd_returning,
-                });
-            } else {
-                step.d = 2;
-                step.sql = try std.fmt.allocPrint(a, "{s}UPDATE {s} AS {s} SET {s} FROM {s} WHERE {s}.xq_tag = {d} AND {s}.rowid = {s}.xq_target{s}", .{
-                    with_text, m.target_text, talias, set, join_from, salias, n, talias, salias, upd_returning,
+                step.sql = try std.fmt.allocPrint(a, "{s}UPDATE {s} AS {s} SET {s} FROM {s} WHERE {s}.xq_tag = {d} AND {s} = {s}.xq_target{s}", .{
+                    with_text, m.target_text, talias, set, join_from, salias, n, trid, salias, upd_returning,
                 });
             },
             .delete => {
                 step.d = 3;
-                step.sql = try std.fmt.allocPrint(a, "{s}DELETE FROM {s} AS {s} WHERE {s}.rowid IN (SELECT xq_target FROM {f}({d}) WHERE xq_tag = {d}){s}", .{
-                    with_text, ttext, tname, tname, Quoted{ .z = join_rows }, join_slot, n, returning,
+                step.sql = try std.fmt.allocPrint(a, "{s}DELETE FROM {s} AS {s} WHERE {s} IN (SELECT xq_target FROM {f}({d}) WHERE xq_tag = {d}){s}", .{
+                    with_text, m.target_text, talias, trid, Quoted{ .z = join_rows }, join_slot, n, returning,
                 });
             },
             .insert => |ins| {
@@ -837,12 +589,6 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
                     } else for (tgt.tab.cols) |*tc| {
                         if (!tc.col_flags.intersects(int.COLFLAG.NOINSERT)) try names.append(a, tc.name());
                     }
-                    // A view's columns are its table's (viewChecks()).
-                    if (tgt.view) |vw| for (names.items) |*x| {
-                        if (viewCol(tgt, x.*)) |k| if (vw.base_cols[k]) |bc| {
-                            x.* = bc;
-                        };
-                    };
                     if (values.len > names.items.len) {
                         return ps.c.failState(c.pos, .of("42601"), "INSERT has more expressions than target columns", .{});
                     }
@@ -859,13 +605,12 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
                         try vals.appendSlice(a, v.text);
                     }
                 }
-                const into = if (tgt.view != null) try std.fmt.allocPrint(a, "{s} AS {s}", .{ ttext, tname }) else m.target_text;
                 if (cols.items.len == 0) {
                     step.e = 1;
-                    step.sql = try std.fmt.allocPrint(a, "{s}INSERT INTO {s} {s} DEFAULT VALUES{s}", .{ with_text, into, ins.overriding, returning });
+                    step.sql = try std.fmt.allocPrint(a, "{s}INSERT INTO {s} {s} DEFAULT VALUES{s}", .{ with_text, m.target_text, ins.overriding, returning });
                 } else {
                     step.sql = try std.fmt.allocPrint(a, "{s}INSERT INTO {s} ({s}) {s} SELECT {s} FROM {s} WHERE {s}.xq_tag = {d} ORDER BY {s}.rowid{s}", .{
-                        with_text, into, cols.items, ins.overriding, vals.items, join_from, salias, n, salias, returning,
+                        with_text, m.target_text, cols.items, ins.overriding, vals.items, join_from, salias, n, salias, returning,
                     });
                 }
             },
@@ -930,61 +675,56 @@ fn viewCol(tgt: Target, name: []const u8) ?usize {
 }
 
 /// PostgreSQL's errors of a MERGE a view cannot take, in its order: the
-/// columns it has not (parse analysis), then those of rewriteTargetView():
-/// a view not automatically updatable (the first action's), one of no
-/// updatable columns (the first INSERT's or UPDATE's), the columns an
-/// INSERT assigns, then those an UPDATE does, that are not the table's.
+/// columns it has not (parse analysis), then those of rewriteTargetView()
+/// of the view and of those it reads: a view not automatically updatable
+/// (the first action's), one of no updatable columns (the first INSERT's
+/// or UPDATE's), the columns an INSERT assigns, then those an UPDATE does,
+/// that are not the table's.
 fn viewChecks(ps: *Parser, m: *const Merge, tgt: Target, vw: *const View) Error!void {
     const a = ps.arena;
     const n_cols = tgt.cols.len;
-    const ins_cols = try a.alloc(bool, n_cols);
-    const upd_cols = try a.alloc(bool, n_cols);
+    var ins_cols = try a.alloc(bool, n_cols);
+    var upd_cols = try a.alloc(bool, n_cols);
     @memset(ins_cols, false);
     @memset(upd_cols, false);
+    var first: ?viewdml.Op = null;
+    var first_write: ?viewdml.Op = null;
     for (m.clauses) |c| switch (c.action) {
-        .update => for (c.sets) |si| for (si.cols) |col| {
-            upd_cols[viewCol(tgt, col.text) orelse return noViewColumn(ps, col, vw.name)] = true;
+        .update => {
+            for (try viewdml.targets(ps, vw, c.sets)) |i| upd_cols[i] = true;
+            if (first == null) first = .update;
+            if (first_write == null) first_write = .update;
         },
         .insert => |ins| {
-            for (ins.cols) |col| ins_cols[viewCol(tgt, col.text) orelse return noViewColumn(ps, col, vw.name)] = true;
+            if (first == null) first = .insert;
+            if (first_write == null) first_write = .insert;
+            for (ins.cols) |col| ins_cols[vw.column(col.text) orelse return viewdml.noColumn(ps, col, vw)] = true;
             const vals = ins.values orelse continue;
             if (ins.cols.len == 0) {
                 if (vals.len > n_cols) return ps.c.failState(c.pos, .of("42601"), "INSERT has more expressions than target columns", .{});
                 for (ins_cols[0..vals.len]) |*x| x.* = true;
             }
         },
-        else => {},
+        .delete => if (first == null) {
+            first = .delete;
+        },
+        .nothing => {},
     };
-    if (vw.why) |why| {
-        for (m.clauses) |c| if (c.action != .nothing) return notUpdatable(ps, c, vw.name, why);
-        return;
+    const op = first orelse return;
+    var level: ?*const View = vw;
+    while (level) |v| : (level = v.parent) {
+        if (v.why) |why| return viewdml.refuse(ps, v, op, try viewdml.reason(ps, v, why));
+        if (first_write) |w| if (!v.updatable()) return viewdml.refuse(ps, v, w, .no_columns);
+        for ([_]*[]bool{ &ins_cols, &upd_cols }) |set| {
+            const under = try a.alloc(bool, v.base.cols.len);
+            @memset(under, false);
+            for (set.*, 0..) |used, i| if (used) {
+                under[v.cols[i].base orelse return viewdml.refuseColumn(ps, v, i, "merge into")] = true;
+            };
+            set.* = under;
+        }
     }
-    for (m.clauses) |c| if ((c.action == .insert or c.action == .update) and !vw.updatable())
-        return notUpdatable(ps, c, vw.name, .no_columns);
-    for ([_][]const bool{ ins_cols, upd_cols }) |set| for (set, vw.base_cols, tgt.cols) |used, bc, col| {
-        if (used and bc == null) return ps.failFields(null, .of("0A000"), .{
-            .message = try std.fmt.allocPrint(a, "cannot merge into column \"{s}\" of view \"{s}\"", .{ col.name, vw.name }),
-            .detail = "View columns that are not columns of their base relation are not updatable.",
-        });
-    };
-}
-
-fn noViewColumn(ps: *Parser, col: Name, view: []const u8) Error {
-    return ps.c.failState(col.pos, .of("42703"), "column \"{s}\" of relation \"{s}\" does not exist", .{ col.text, view });
-}
-
-fn notUpdatable(ps: *Parser, c: Clause, view: []const u8, why: NotUpdatable) Error {
-    const a = ps.arena;
-    const verb, const ing = switch (c.action) {
-        .insert => .{ "insert into", "inserting into" },
-        .update => .{ "update", "updating" },
-        else => .{ "delete from", "deleting from" },
-    };
-    return ps.failFields(null, .of("55000"), .{
-        .message = try std.fmt.allocPrint(a, "cannot {s} view \"{s}\"", .{ verb, view }),
-        .detail = why.detail(),
-        .hint = try std.fmt.allocPrint(a, "To enable {s} the view using MERGE, provide an INSTEAD OF {s} trigger.", .{ ing, actionWord(c.action) }),
-    });
+    if (!view_dml.hasRowid(vw)) return ps.unsupported(m.target.name.pos, "MERGE into a view of a table without a rowid");
 }
 
 /// The keyword of the statement an action (a MERGE clause's, a
@@ -995,101 +735,6 @@ fn actionWord(action: anytype) []const u8 {
         .update => "UPDATE",
         else => "DELETE",
     };
-}
-
-/// What viewUpdate() takes of mergeIn().
-const JoinInfo = struct {
-    with_text: []const u8,
-    join_slot: u32,
-    join_from: []const u8,
-    src_cols: []const rows.Col,
-    salias: []const u8,
-    salias_name: []const u8,
-    talias: []const u8,
-    returning: []const u8,
-};
-
-/// WHEN clause `n` (`c`, an UPDATE) of a MERGE into view `vw`: a step
-/// computing the new values of the rows of the join that take it (the
-/// SET list's expressions, which read the view's columns and the
-/// source's, as PostgreSQL's do), kept in a slot of their own; the
-/// statement returned updates the table's rows from them.
-fn viewUpdate(ps: *Parser, m: *const Merge, c: Clause, n: usize, tgt: Target, vw: *const View, plan: *Plan, j: JoinInfo) Error![]const u8 {
-    const a = ps.arena;
-    const db = ps.p.?.db;
-    var vcols: std.ArrayList(rows.Col) = .empty;
-    try vcols.append(a, .{ .name = "xq_rid" });
-    var exprs: std.ArrayList(*tree.Expr) = .empty;
-    var select: std.ArrayList(u8) = .empty;
-    var assigns: std.ArrayList(u8) = .empty;
-    for (c.sets) |si| {
-        const one = try a.alloc(*tree.Expr, 1);
-        one[0] = si.value;
-        const values: []*tree.Expr = if (!si.multi) one else switch (si.value.kind) {
-            .row => |r| r,
-            else => return ps.unsupported(si.value.pos, "assigning a subquery to columns of a view"),
-        };
-        if (values.len != si.cols.len) return ps.c.failState(si.value.pos, .of("42601"), "number of columns does not match number of values", .{});
-        for (si.cols, values) |col, e| {
-            const bc = vw.base_cols[viewCol(tgt, col.text).?].?;
-            if (assigns.items.len > 0) try assigns.appendSlice(a, ", ");
-            if (e.kind == .default) {
-                // The view's column has no default (PostgreSQL's
-                // rewriteTargetListIU() for an UPDATE).
-                try assigns.print(a, "{f} = NULL", .{Quoted{ .z = bc }});
-                continue;
-            }
-            // col[i] = v (parser.zig's setList(): no text of its own).
-            if (e.pos < col.pos + col.text.len) return ps.unsupported(col.pos, "assigning to an element of a column of a view");
-            try select.print(a, ", ({s})", .{ps.c.sql[e.pos..e.end]});
-            try assigns.print(a, "{f} = \"xq_u\".\"xq_v{d}\"", .{ Quoted{ .z = bc }, vcols.items.len });
-            try vcols.append(a, .{ .name = try std.fmt.allocPrint(a, "xq_v{d}", .{vcols.items.len}) });
-            try exprs.append(a, e);
-        }
-    }
-    // The types of the values: those of the expressions where they have
-    // one (an UPDATE checks them as its own). A value of none (a literal,
-    // a parameter, NULL, an expression the core does not type) is text
-    // in the slot: the UPDATE stores a value of a type known as it would
-    // store that value (typing.Store.pick(): text and no type go through
-    // the same conversion, a literal's), where one of no type would go
-    // through what a value of any type does (Store.untyped(): into a
-    // text column, a numeric's text_store, which reads 'abc' as a
-    // number).
-    if (exprs.items.len > 0) {
-        const list = try a.alloc(tree.ResultCol, exprs.items.len);
-        for (exprs.items, list) |e, *rc| rc.* = .{ .expr = .{ .e = e } };
-        const from = try a.alloc(tree.FromItem, 2);
-        from[0] = try rowsItem(a, j.src_cols, j.join_slot, j.salias_name, m.pos);
-        from[1] = .{ .join = .comma, .source = .{ .table = m.target }, .alias = .{ .name = .{ .text = m.alias, .pos = m.pos } } };
-        const literal = try a.alloc(bool, exprs.items.len);
-        for (exprs.items, literal) |e, *l| l.* = switch (e.kind) {
-            .string, .param, .null => true,
-            else => false,
-        };
-        const probed = try probe(ps, try selectOf(a, list, from, m.pos));
-        for (probed, vcols.items[1..], literal) |t, *vc, lit| {
-            if (lit or t.spelling.len == 0 or t.type.logical == .unknown or std.mem.eql(u8, t.spelling, "unknown")) {
-                vc.spelling = "text";
-                vc.type = .{ .logical = .text };
-                continue;
-            }
-            vc.spelling = t.spelling;
-            vc.type = t.type;
-        }
-    }
-    const vslot = try plan.slot(a, db);
-    try plan.steps.append(a, .{
-        .kind = .run,
-        .a = vslot,
-        .sql = try std.fmt.allocPrint(a, "{s}SELECT {s}.xq_target{s} FROM {s} JOIN ({s}) AS {s} ON {s}.\"xq_rid\" = {s}.xq_target WHERE {s}.xq_tag = {d}", .{
-            j.with_text, j.salias, select.items, j.join_from, vw.rows_sql, j.talias, j.talias, j.salias, j.salias, n,
-        }),
-        .label = try std.fmt.allocPrint(a, "MERGE: WHEN clause {d}: new values", .{n}),
-    });
-    return std.fmt.allocPrint(a, "{s}UPDATE {s} AS {s} SET {s} FROM {f}({d}) AS \"xq_u\" WHERE {s}.rowid = \"xq_u\".\"xq_rid\"{s}", .{
-        j.with_text, vw.base_text, vw.qual, assigns.items, Quoted{ .z = try rows.moduleName(a, vcols.items) }, vslot, vw.qual, j.returning,
-    });
 }
 
 // ======================================================== WITH ... DML
@@ -1179,12 +824,12 @@ pub fn with(ps: *Parser, w: *tree.With, plan: *Plan) Error!void {
             continue;
         }
         const q, const alias, const returning: []const tree.ResultCol, const ret_pos = switch (d.*) {
-            .insert => |x| .{ x.table, x.alias, x.returning, x.returning_pos },
+            .insert => |x| if (x.through) |v| .{ v.name, v.label, x.returning, x.returning_pos } else .{ x.table, x.alias, x.returning, x.returning_pos },
             .update => |x| .{ x.table, x.alias, x.returning, x.returning_pos },
             .delete => |x| .{ x.table, x.alias, x.returning, x.returning_pos },
             else => unreachable,
         };
-        const tgt = try target(ps, q, false);
+        const tgt = try target(ps, q);
         plan.write_mask |= @as(u32, 1) << @intCast(tgt.i_db);
         const name = if (alias) |n| n.text else q.name.text;
         const pos = cte.name.pos;
@@ -1277,8 +922,10 @@ test "pg: MERGE into a view" {
     try c.exec("CREATE VIEW vd AS SELECT DISTINCT id FROM t");
     try c.expectError("MERGE INTO vd USING (VALUES (1)) AS s(k) ON vd.id = s.k WHEN MATCHED THEN DELETE", "cannot delete from view \"vd\"\nDETAIL:  Views containing DISTINCT are not automatically updatable.\nHINT:  To enable deleting from the view using MERGE, provide an INSTEAD OF DELETE trigger.");
     try c.exec("MERGE INTO vd USING (VALUES (1)) AS s(k) ON vd.id = s.k WHEN MATCHED THEN DO NOTHING");
-    try c.exec("CREATE VIEW vv AS SELECT k FROM v");
-    try c.expectError("MERGE INTO vv USING (VALUES (1)) AS s(k) ON vv.k = s.k WHEN MATCHED THEN DELETE", "MERGE into a view of a view is not supported");
+    // A view of a view, OLD and NEW, and WITH CHECK OPTION.
+    try c.exec("CREATE VIEW vv AS SELECT k, x + x1 AS s, x FROM v WHERE k < 50 WITH LOCAL CHECK OPTION");
+    try c.expectRows("MERGE INTO vv USING (VALUES (1)) AS s(k) ON vv.k = s.k WHEN MATCHED THEN UPDATE SET x = vv.s RETURNING vv.*, old.x, new.s", "1|67|33|16|67\n");
+    try c.expectError("MERGE INTO vv USING (VALUES (1)) AS s(k) ON vv.k = s.k WHEN MATCHED THEN UPDATE SET k = 60", "new row violates check option for view \"vv\"\nDETAIL:  Failing row contains (60, 33, n).");
 }
 
 test "pg: EXPLAIN MERGE and of a data-modifying WITH" {
@@ -1293,7 +940,7 @@ test "pg: EXPLAIN MERGE and of a data-modifying WITH" {
     );
     const cases = [_]struct { []const u8, []const []const u8 }{
         .{ "EXPLAIN MERGE INTO t USING (VALUES (1, 2)) AS s(id, a) ON t.id = s.id WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.a)", &.{ "MERGE: join of the target and the source", "MERGE: WHEN clause 1: DELETE", "MERGE: WHEN clause 2: INSERT" } },
-        .{ "EXPLAIN MERGE INTO v USING (VALUES (1, 2)) AS s(id, a) ON v.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a RETURNING *", &.{ "MERGE: WHEN clause 1: new values", "MERGE: WHEN clause 1: UPDATE" } },
+        .{ "EXPLAIN MERGE INTO v USING (VALUES (1, 2)) AS s(id, a) ON v.id = s.id WHEN MATCHED THEN UPDATE SET a = s.a RETURNING *", &.{"MERGE: WHEN clause 1: UPDATE"} },
         .{ "EXPLAIN WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d", &.{"WITH d: DELETE"} },
     };
     for (cases) |x| {

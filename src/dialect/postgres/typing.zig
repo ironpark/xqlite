@@ -54,6 +54,7 @@ pub const rules: typing.Rules = .{
     .overload = overload.overload,
     .unify = overload.unify,
     .order_collation = overload.orderCollation,
+    .assigned = enums.assigned,
     .group_key = repr.groupKey,
     .order_key = repr.orderKey,
     .no_function = noFunction,
@@ -77,9 +78,11 @@ fn noFunction(c: *Ctx, e: *const Expr) typing.Error {
 }
 
 /// The name of the type of argument `x` in PostgreSQL's errors.
-fn argTypeName(c: *const Ctx, x: *const Expr) []const u8 {
+pub fn argTypeName(c: *const Ctx, x: *const Expr) []const u8 {
     if (x.op == TK.STRING or x.op == TK.NULL) return "unknown";
     const t = typing.typeOf(c.p.db, x.xq_type);
+    if (enums.ofType(c.p.db, x.xq_type)) |en| return en.name;
+    if (enums.ofArray(c.p.db, x.xq_type) != null) return typing.spelling(c.p.db, x.xq_type).?;
     if (t.logical == .unknown) return "unknown";
     const pgc = @import("pgcatalog.zig");
     const bt = pgc.builtinType(@import("../../sql/pg_types.zig").ofType(t)) orelse return "unknown";
@@ -98,7 +101,7 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
     // A boolean into a column of text: 'true', 'false' (its cast).
     if (t.logical == .text or t.logical == .varchar or t.logical == .char) {
         if (s == null) s = .{};
-        s.?.also = .{ .types = .initOne(.boolean), .conv = .{ .def = &funcs.bool_text } };
+        s.?.also = &text_cases;
     }
     // A float column: a string or a parameter read as float8in() or
     // float4in() reads it; into a real, any other number rounded to
@@ -119,6 +122,13 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
     return s;
 }
 
+/// What values of other types into a column of text go through besides
+/// storeOf()'s: their cast to text.
+const text_cases = [_]typing.Store.Case{
+    .{ .types = .initOne(.boolean), .conv = .{ .def = &funcs.bool_text } },
+    .{ .types = .initMany(&.{ .inet, .cidr }), .conv = .{ .def = &inet.to_text } },
+};
+
 const moments: std.EnumSet(Logical) = .initMany(&.{ .date, .time, .time_tz, .timestamp, .timestamp_tz });
 
 fn storeOf(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
@@ -133,13 +143,14 @@ fn storeOf(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
             .n_consts = 1,
         },
     };
-    // inet, cidr: their input, written canonical (inet.zig).
-    if (std.mem.eql(u8, decl, "inet")) return .of(.{ .def = &inet.cast_inet });
-    if (std.mem.eql(u8, decl, "cidr")) return .of(.{ .def = &inet.cast_cidr });
+    // Network addresses: their input, written canonical; of another of
+    // these types, its cast.
+    if (netops.storeColumn(t)) |s| return s;
     return repr.storeColumn(t, decl, storage);
 }
 
 const inet = @import("inet.zig");
+const netops = @import("netops.zig");
 
 const integer = @import("integer.zig");
 
@@ -314,6 +325,9 @@ fn literal(c: *Ctx, e: *const int.Expr) Oom!TypeId {
 fn operator(c: *Ctx, op: u8, a_arg: Operand, b_arg: ?Operand) Oom!TypeId {
     if (op == TK.CONCAT) return typing.plain(.text);
     var a = a_arg;
+    // Network addresses: the rows of operators.zig, calls by now, and no
+    // others.
+    if (netops.isNetwork(a.logical())) return unknown;
     var b = b_arg orelse {
         // -x, ~x.
         if (op == TK.BITNOT) return if (typing.intWidth(a.logical()) != null) a.id else unknown;
@@ -476,8 +490,32 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "host", Ret{ .named = "text" } },
     .{ "masklen", Ret{ .named = "integer" } },
     .{ "family", Ret{ .named = "integer" } },
+    // inet.zig, macaddr.zig (the operators: by operators.zig).
+    .{ "abbrev", Ret{ .named = "text" } },
+    .{ "broadcast", Ret{ .named = "inet" } },
+    .{ "hostmask", Ret{ .named = "inet" } },
+    .{ "netmask", Ret{ .named = "inet" } },
+    .{ "network", Ret{ .named = "cidr" } },
+    .{ "set_masklen", Ret{ .named = "inet" } },
+    .{ "inet_merge", Ret{ .named = "cidr" } },
+    .{ "inet_same_family", Ret{ .named = "boolean" } },
     .{ "xq_pg_inet", Ret{ .named = "inet" } },
     .{ "xq_pg_cidr", Ret{ .named = "cidr" } },
+    .{ "xq_pg_inet_in", Ret{ .named = "inet" } },
+    .{ "xq_pg_cidr_in", Ret{ .named = "cidr" } },
+    .{ "xq_pg_inet_to_cidr", Ret{ .named = "cidr" } },
+    .{ "xq_pg_inet_text", Ret{ .named = "text" } },
+    .{ "xq_pg_cidr_key", Ret{ .named = "cidr" } },
+    .{ "xq_pg_inet_greatest", Ret{ .common = 0 } },
+    .{ "xq_pg_inet_least", Ret{ .common = 0 } },
+    .{ "xq_pg_cidr_abbrev", Ret{ .named = "text" } },
+    .{ "xq_pg_cidr_set_masklen", Ret{ .named = "cidr" } },
+    .{ "xq_pg_macaddr", Ret{ .named = "macaddr" } },
+    .{ "xq_pg_macaddr8", Ret{ .named = "macaddr8" } },
+    .{ "xq_pg_macaddr8_to_macaddr", Ret{ .named = "macaddr" } },
+    .{ "xq_pg_macaddr_trunc", Ret{ .named = "macaddr" } },
+    .{ "xq_pg_macaddr8_trunc", Ret{ .named = "macaddr8" } },
+    .{ "macaddr8_set7bit", Ret{ .named = "macaddr8" } },
     .{ "decode", Ret{ .named = "bytea" } },
     .{ "format", Ret{ .named = "text" } },
     .{ "starts_with", Ret{ .named = "boolean" } },
@@ -582,6 +620,8 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "pg_statistics_obj_is_visible", Ret{ .named = "boolean" } },
     .{ "pg_ts_config_is_visible", Ret{ .named = "boolean" } },
     .{ "pg_relation_is_publishable", Ret{ .named = "boolean" } },
+    .{ "pg_relation_is_updatable", Ret{ .named = "integer" } },
+    .{ "pg_column_is_updatable", Ret{ .named = "boolean" } },
     .{ "pg_is_in_recovery", Ret{ .named = "boolean" } },
     .{ "has_table_privilege", Ret{ .named = "boolean" } },
     .{ "has_schema_privilege", Ret{ .named = "boolean" } },
@@ -726,6 +766,12 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "xq_pg_text_array", Ret{ .named = "text[]" } },
     .{ "xq_pg_array", Ret{ .rule = arrayOfArgs } },
     .{ "xq_pg_array_nested", Ret{ .common = 0 } },
+    // enums.zig's, whose last argument is the type.
+    .{ "xq_pg_enum_in", Ret{ .rule = enumNamed("") } },
+    .{ enums.array_in, Ret{ .rule = enumNamed("[]") } },
+    .{ enums.first_name, Ret{ .rule = enumNamed("") } },
+    .{ enums.last_name, Ret{ .rule = enumNamed("") } },
+    .{ enums.range_name, Ret{ .rule = enumNamed("[]") } },
     .{ "xq_pg_elem", Ret{ .arg = 0 } },
     .{ "xq_pg_any", Ret{ .named = "boolean" } },
     .{ "xq_pg_array_valid", Ret{ .named = "boolean" } },
@@ -823,9 +869,28 @@ fn elementOf(comptime i: usize) *const fn (c: *Ctx, args: []const Operand) Oom!T
     return struct {
         fn f(c: *Ctx, args: []const Operand) Oom!TypeId {
             if (i >= args.len) return unknown;
-            const t = args[i].type;
-            if (t.logical != .array or t.element == .unknown) return unknown;
-            return c.make(t.elementType());
+            return elementId(c, args[i].id);
+        }
+    }.f;
+}
+
+/// The type of the elements of array type `id`: an enum's array is known
+/// by its name only (mood[]).
+pub fn elementId(c: *Ctx, id: TypeId) Oom!TypeId {
+    const t = typing.typeOf(c.p.db, id);
+    if (t.logical != .array) return unknown;
+    if (t.element != .unknown) return c.make(t.elementType());
+    const en = enums.ofArray(c.p.db, id) orelse return unknown;
+    return c.named(en.name);
+}
+
+const enums = @import("enums.zig");
+
+fn enumNamed(comptime suffix: []const u8) *const fn (c: *Ctx, args: []const Operand) Oom!TypeId {
+    return struct {
+        fn f(c: *Ctx, args: []const Operand) Oom!TypeId {
+            if (args.len < 3 or args[args.len - 1].e.op != TK.STRING) return unknown;
+            return c.named(try std.mem.concat(c.p.arena, u8, &.{ args[args.len - 1].e.token(), suffix }));
         }
     }.f;
 }
@@ -895,6 +960,7 @@ fn arrayOfArgs(c: *Ctx, args: []const Operand) Oom!TypeId {
     }
     const t = typing.typeOf(c.p.db, id);
     if (t.logical == .array) return id;
+    if (enums.ofType(c.p.db, id)) |en| return c.named(try std.mem.concat(c.p.arena, u8, &.{ en.name, "[]" }));
     return c.make(t.arrayOf());
 }
 

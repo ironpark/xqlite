@@ -823,7 +823,15 @@ pub const Returning = struct {
     i_ret_reg: Reg = .none,
     /// The trigger's name: "sqlite_returning_%p".
     name_buf: [40]u8 = undefined,
+    /// xqlite: WITH CHECK OPTION of the views the statement writes
+    /// through (view_dml.zig), asked of each row written. With them alone
+    /// there is no list (`return_el` null) and nothing is returned.
+    xq_checks: []const ViewCheck = &.{},
 };
+
+/// xqlite: the WHERE of `view` as an expression over a row of the table
+/// a statement writes, true of the rows the view shows.
+pub const ViewCheck = struct { view: []const u8, expr: *Expr };
 
 // ================================================================= schema
 
@@ -1140,6 +1148,9 @@ pub const FKey = struct {
     a_action: [2]OE = .{ .None, .None },
     trigger: [2]?*Trigger = .{ null, null },
     cols: []FKeyCol = &.{},
+    /// xqlite: its name (CONSTRAINT x), which SQLite does not keep, for
+    /// the errors and the catalog of the other dialects.
+    name: ?[:0]const u8 = null,
 };
 
 pub const FKeyCol = struct {
@@ -2100,6 +2111,9 @@ pub const Parse = struct {
     /// known type (sql/typing.zig); unknown (0) for the others. Up to
     /// the highest typed number. Vdbe.xq_param_types at makeReady().
     xq_param_types: std.ArrayList(u16) = .empty,
+    /// xqlite: those of xq_param_types a client declared, which the
+    /// statement starts with. Vdbe.xq_declared at makeReady().
+    xq_declared: []const u16 = &.{},
     /// xqlite: the typing rules chose a function of PostgreSQL's exact
     /// numerics (xq_dec_*) for an expression (typing.Ctx.call()): the
     /// statement computes numbers as the dialect types them, not as
@@ -2127,6 +2141,12 @@ pub const Parse = struct {
     /// xqlite: the notices of the statement (util.notice()), in the
     /// arena; Vdbe.xq_notices at makeReady().
     xq_notices: std.ArrayList(Notice) = .empty,
+    /// xqlite: the statement makes the rows of a table anew (REFRESH
+    /// MATERIALIZED VIEW: dialect.Violation.rebuild).
+    xq_rebuild: bool = false,
+    /// xqlite: the text of the CREATE INDEX whose index is being filled,
+    /// for the error of a duplicate key.
+    xq_index_sql: ?[]const u8 = null,
     /// xqlite: nonzero while names of SQL the schema keeps are resolved (a
     /// view's query, a trigger's program): text that means what it says
     /// in every dialect, which the typing rules type but make no choices

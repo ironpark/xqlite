@@ -1,0 +1,103 @@
+-- Differential cases of bytea: the string literals of no type that a bytea
+-- column or context reads (byteain(): hex and escape), and its errors
+-- (src/dialect/postgres/bytea.zig, pkg/pgtext/src/bytea.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-bytea-cases.txt
+
+-- case: literals stored
+CREATE TABLE t (id int PRIMARY KEY, y bytea, n text);
+INSERT INTO t (id, y) VALUES (1, '\x01'), (2, 'abc\\000'), (3, 'abc\000\377'), (4, ''), (5, '\xAb Cd'), (6, NULL), (7, 'é');
+INSERT INTO t VALUES (8, E'\\xff', 'x');
+INSERT INTO t (y, id) SELECT '\x09', 9;
+INSERT INTO t (id, y) VALUES (10, '\x0a'::bytea), (11, 'a'::bytea);
+SELECT id, y::text, length(y) FROM t ORDER BY id;
+UPDATE t SET y = '\x02' WHERE id = 1;
+UPDATE t SET (y, n) = ('\x03', '\x03') WHERE id = 2 RETURNING y::text, n;
+INSERT INTO t (id, y) VALUES (1, 'q') ON CONFLICT (id) DO UPDATE SET y = '\xee' RETURNING y::text;
+SELECT id, y::text FROM t WHERE id < 3 ORDER BY id;
+
+-- case: bad input
+CREATE TABLE t (id int PRIMARY KEY, y bytea);
+INSERT INTO t VALUES (1, '\xzz');
+INSERT INTO t VALUES (1, '\x0');
+INSERT INTO t VALUES (1, '\x0g');
+INSERT INTO t VALUES (1, 'a\q');
+INSERT INTO t VALUES (1, 'a\');
+INSERT INTO t VALUES (1, '\400');
+INSERT INTO t VALUES (1, '\x01'), (2, '\x1');
+UPDATE t SET y = '\x1';
+SELECT * FROM t WHERE y = '\x1';
+SELECT '\x1'::bytea;
+SELECT coalesce(y, '\xg0') FROM t;
+SELECT count(*) FROM t;
+
+-- case: compared
+CREATE TABLE t (id int PRIMARY KEY, y bytea UNIQUE);
+INSERT INTO t VALUES (1, '\x01'), (2, '\x02'), (3, 'abc'), (4, NULL);
+SELECT id FROM t WHERE y = '\x01';
+SELECT id FROM t WHERE '\x02' = y;
+SELECT id FROM t WHERE y <> '\x01' ORDER BY id;
+SELECT id FROM t WHERE y > '\x01' ORDER BY id;
+SELECT id FROM t WHERE y IN ('\x01', 'abc') ORDER BY id;
+SELECT id FROM t WHERE y NOT IN ('\x01', 'abc') ORDER BY id;
+SELECT id FROM t WHERE y BETWEEN '\x01' AND '\x02' ORDER BY id;
+SELECT id FROM t WHERE (id, y) = (1, '\x01');
+SELECT id FROM t WHERE y = ANY ('{"\\x01",abc}') ORDER BY id;
+SELECT id FROM t WHERE y = ANY (ARRAY['\x01', 'abc']::bytea[]) ORDER BY id;
+SELECT id FROM t WHERE y IS DISTINCT FROM '\x01' ORDER BY id;
+SELECT id FROM t WHERE y LIKE 'a%';
+DELETE FROM t WHERE y = '\x02' RETURNING id, y::text;
+
+-- case: one type of several
+CREATE TABLE t (id int PRIMARY KEY, y bytea);
+INSERT INTO t VALUES (1, '\x01'), (2, NULL);
+SELECT coalesce(y, '\xff')::text FROM t ORDER BY id;
+SELECT CASE WHEN id = 1 THEN y ELSE '\xee' END::text FROM t ORDER BY id;
+SELECT CASE y WHEN '\x01' THEN 'one' ELSE 'other' END FROM t ORDER BY id;
+SELECT nullif(y, '\x01')::text FROM t ORDER BY id;
+SELECT greatest(y, '\x00')::text, least(y, '\x00')::text FROM t ORDER BY id;
+SELECT (y || '\x02')::text, ('\x03' || y)::text FROM t ORDER BY id;
+SELECT encode(y, 'hex') FROM (SELECT y FROM t WHERE id = 1 UNION ALL SELECT '\x05') s;
+SELECT y::text, encode('\x0102', 'hex'), sha256('\x00')::text FROM t ORDER BY id;
+SELECT string_agg(y, '\x2c')::text FROM t;
+
+-- case: defaults, checks and generated columns
+CREATE TABLE t (id int PRIMARY KEY, y bytea DEFAULT '\xAB' CHECK (y <> '\x00'), g bytea GENERATED ALWAYS AS (y || '\x01') STORED);
+INSERT INTO t (id) VALUES (1);
+INSERT INTO t VALUES (2, 'abc');
+INSERT INTO t VALUES (3, '\x00');
+SELECT id, y::text, g::text FROM t ORDER BY id;
+ALTER TABLE t ADD COLUMN z bytea NOT NULL DEFAULT 'q\001';
+SELECT id, z::text FROM t ORDER BY id;
+SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 't'::regclass ORDER BY adnum;
+ALTER TABLE t ALTER COLUMN y SET DEFAULT '\x7';
+CREATE TABLE u (y bytea DEFAULT '\x0g');
+CREATE INDEX t_y ON t (y) WHERE y > '\x01';
+SELECT id FROM t WHERE y > '\x01' ORDER BY y;
+CREATE VIEW v AS SELECT id FROM t WHERE y = '\xab';
+SELECT * FROM v;
+
+-- case: arrays
+CREATE TABLE a (id int PRIMARY KEY, y bytea[] DEFAULT '{abc}');
+INSERT INTO a VALUES (1, '{"\\x01",abc,NULL}'), (2, ARRAY['\x02', 'q']::bytea[]);
+INSERT INTO a (id) VALUES (3);
+INSERT INTO a VALUES (4, '{"\\x1"}');
+SELECT id, y, y[1]::text FROM a ORDER BY id;
+SELECT id FROM a WHERE y[1] = '\x01';
+SELECT id FROM a WHERE '\x02' = ANY (y);
+SELECT x::text FROM a, unnest(y) x WHERE id = 1 AND x = 'abc';
+
+-- case: a text is not a bytea
+CREATE TABLE t (id int PRIMARY KEY, y bytea, n text);
+INSERT INTO t VALUES (1, '\x01', '\x01');
+INSERT INTO t (id, y) VALUES (2, 'a'::text);
+INSERT INTO t (id, y) VALUES (2, 5);
+UPDATE t SET y = n;
+UPDATE t SET y = n::bytea || '\x02' RETURNING y::text;
+SELECT ('\x616'::text::bytea)::text;
+
+-- case: an index of a digest
+CREATE TABLE t (id int, url text);
+CREATE UNIQUE INDEX t_url ON t (id, sha256(url::bytea));
+INSERT INTO t VALUES (1, 'a') ON CONFLICT (id, sha256(url::bytea)) DO NOTHING;
+INSERT INTO t VALUES (1, 'a'), (1, 'b') ON CONFLICT (id, sha256(url::bytea)) DO NOTHING;
+SELECT url FROM t WHERE id = 1 AND sha256(url::bytea) = sha256('b');

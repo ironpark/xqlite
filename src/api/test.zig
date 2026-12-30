@@ -1465,7 +1465,7 @@ test "zig api: types of literals, operators and functions in each dialect" {
         .{ "SELECT sum(b) FROM t", "2", "numeric" },
         .{ "SELECT sum(n) FROM t", "1.50", "numeric" },
         .{ "SELECT avg(a) FROM t", "1.00000000000000000000", "numeric" },
-        .{ "SELECT max(n) FROM t", "1.50", "numeric(6,2)" },
+        .{ "SELECT max(n) FROM t", "1.50", "numeric" },
         .{ "SELECT length(x) FROM t", "1", "integer" },
         .{ "SELECT upper(x) FROM t", "X", "text" },
         .{ "SELECT round(n, 1) FROM t", "1.5", "numeric" },

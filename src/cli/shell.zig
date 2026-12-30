@@ -196,6 +196,14 @@ pub const Shell = struct {
         try p.out.print(fmt, args);
     }
 
+    /// lineIsComplete() in the connection's dialect.
+    fn isComplete(p: *Shell, z: []const u8) Allocator.Error!bool {
+        if (sql.main.getDialect(p.db) != .postgres) return lineIsComplete(p.gpa, z);
+        const masked = try withoutDollarStrings(p.gpa, z) orelse return false;
+        defer p.gpa.free(masked);
+        return lineIsComplete(p.gpa, masked);
+    }
+
     /// Writes to standard error. Standard output is flushed first only
     /// on a terminal, as with the buffering of C stdio.
     fn eprint(p: *Shell, comptime fmt: []const u8, args: anytype) Error!void {
@@ -689,6 +697,41 @@ fn isGoLine(z: []const u8) bool {
     return t.len == 2 or t[2] == ' ' or t[2] == '\t';
 }
 
+/// xqlite: `z` with the text of PostgreSQL's dollar-quoted strings ($$...$$,
+/// $tag$...$tag$) blank, whose semicolons, quotes and comments end
+/// nothing; null if one is open.
+fn withoutDollarStrings(gpa: Allocator, z: []const u8) Allocator.Error!?[]u8 {
+    const out = try gpa.dupe(u8, z);
+    errdefer gpa.free(out);
+    var i: usize = 0;
+    while (i < z.len) switch (z[i]) {
+        '\'', '"' => |q| i = (std.mem.indexOfScalarPos(u8, z, i + 1, q) orelse break) + 1,
+        '-' => i = if (std.mem.startsWith(u8, z[i..], "--")) std.mem.indexOfScalarPos(u8, z, i, '\n') orelse break else i + 1,
+        '/' => i = if (std.mem.startsWith(u8, z[i..], "/*")) (std.mem.indexOfPos(u8, z, i + 2, "*/") orelse break) + 2 else i + 1,
+        '$' => {
+            var k = i + 1;
+            while (k < z.len and (std.ascii.isAlphanumeric(z[k]) or z[k] == '_' or z[k] >= 0x80)) k += 1;
+            if (k >= z.len or z[k] != '$' or std.ascii.isDigit(z[i + 1])) {
+                i += 1;
+                continue;
+            }
+            const tag = z[i .. k + 1];
+            const end = std.mem.indexOfPos(u8, z, k + 1, tag) orelse {
+                gpa.free(out);
+                return null;
+            };
+            @memset(out[i .. end + tag.len], 'x');
+            i = end + tag.len;
+        },
+        // (A `$` in a name is of the name.)
+        'a'...'z', 'A'...'Z', '_', 0x80...0xff => while (i < z.len and (std.ascii.isAlphanumeric(z[i]) or z[i] == '_' or z[i] == '$' or z[i] >= 0x80)) {
+            i += 1;
+        },
+        else => i += 1,
+    };
+    return out;
+}
+
 /// Port of line_is_complete(): `z` is complete SQL, possibly followed by
 /// white space or a "--" comment.
 fn lineIsComplete(gpa: Allocator, z: []const u8) Allocator.Error!bool {
@@ -796,7 +839,7 @@ fn processInput(p: *Shell, in: ?*Io.Reader, src: []const u8) Error!u32 {
             try text.append(p.gpa, '\n');
             try text.appendSlice(p.gpa, z);
         }
-        if (text.items.len > 0 and has_semi and try lineIsComplete(p.gpa, text.items)) {
+        if (text.items.len > 0 and has_semi and try p.isComplete(text.items)) {
             try echoGroupInput(p, text.items);
             err_cnt += try runOneSqlLine(p, text.items, p.in_file, startline);
             text.clearRetainingCapacity();
@@ -2228,6 +2271,21 @@ test "appendCompletion" {
     s.clearRetainingCapacity();
     try appendCompletion(gpa, &s, "CREATE TABLE t(a)", false, false);
     try std.testing.expectEqualStrings("", s.items);
+}
+
+test "withoutDollarStrings" {
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "DO $$ a; $$;", "DO xxxxxxxx;" },
+        .{ "DO $a$ $$ ' $a$;", "DO xxxxxxxxxxxx;" },
+        .{ "DO $$ a;", null },
+        .{ "SELECT '$$', a$b$, $1; -- $$", "SELECT '$$', a$b$, $1; -- $$" },
+    };
+    for (cases) |c| {
+        const z = try withoutDollarStrings(gpa, c[0]);
+        defer if (z) |x| gpa.free(x);
+        if (c[1]) |want| try std.testing.expectEqualStrings(want, z.?) else try std.testing.expect(z == null);
+    }
 }
 
 test "lineIsComplete" {

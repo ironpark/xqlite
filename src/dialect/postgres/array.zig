@@ -169,16 +169,19 @@ const n_elems = std.enums.values(Elem).len;
 
 /// What an engine function is told of the elements, as an integer
 /// argument: the element type, the scale of a numeric (+1, 0 for none)
-/// << 8, and 1 << 16 if the values are arrays themselves (an array of
-/// arrays: a dimension more).
+/// << 8, 1 << 16 if the values are arrays themselves (an array of
+/// arrays: a dimension more), and 1 << 17 where a bytea taken from an
+/// array is its bytes, not its text (xq_pg_subscript_k(): a schema
+/// written before has no such bit, and an engine before ignores it).
 pub const Code = struct {
     elem: Elem = .unknown,
     scale: ?u8 = null,
     nested: bool = false,
+    blob: bool = false,
 
     pub fn encode(c: Code) i64 {
         const s: i64 = if (c.scale) |x| @as(i64, x) + 1 else 0;
-        return @as(i64, @backingInt(c.elem)) | s << 8 | @as(i64, @intFromBool(c.nested)) << 16;
+        return @as(i64, @backingInt(c.elem)) | s << 8 | @as(i64, @intFromBool(c.nested)) << 16 | @as(i64, @intFromBool(c.blob)) << 17;
     }
 
     pub fn decode(v: i64) Code {
@@ -188,6 +191,7 @@ pub const Code = struct {
             .elem = if (e < n_elems) @fromBackingInt(@intCast(e)) else .unknown,
             .scale = if (s > 0) @intCast(s - 1) else null,
             .nested = (v >> 16) & 1 != 0,
+            .blob = (v >> 17) & 1 != 0,
         };
     }
 
@@ -240,6 +244,24 @@ pub fn restyleIntervals(gpa: Allocator, z: []const u8, style: datetime.IntervalS
         const iv = datetime.parseInterval(t) catch return null;
         var buf: datetime.Buf = undefined;
         e.* = try a.dupe(u8, datetime.formatIntervalStyle(iv, style, &buf));
+    };
+    return try gpa.dupe(u8, try write(a, &x));
+}
+
+/// The text of timestamptz[] `z` (its elements in UTC without an offset,
+/// as stored) with its elements as timestamptz_out() writes them in
+/// `zone` (null: UTC), in `gpa`; null if `z` is no array of them.
+pub fn rezone(gpa: Allocator, z: []const u8, zone: ?*const @import("datetime").tz.Zone) error{OutOfMemory}!?[]u8 {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var x = parse(a, z, false) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => return null,
+    };
+    for (x.elems) |*e| if (e.*) |t| {
+        var buf: [@import("../valuetext.zig").max_len]u8 = undefined;
+        if (@import("../valuetext.zig").tzText(zone, t, &buf)) |s| e.* = try a.dupe(u8, s);
     };
     return try gpa.dupe(u8, try write(a, &x));
 }
@@ -333,10 +355,16 @@ pub fn elemIn(a: Allocator, e: Elem, z: []const u8, fail: *Fail) ElemError![]con
         .date, .time, .timestamp, .timestamptz, .interval => {
             var buf: datetime.Buf = undefined;
             const out = dateIn(e, t, &buf) catch |err| {
-                fail.state = if (err == error.Syntax) "22007" else "22008";
+                fail.state = switch (err) {
+                    error.Syntax => "22007",
+                    error.ZoneRange => "22009",
+                    else => "22008",
+                };
                 fail.detail = null;
                 fail.msg = if (err == error.Syntax)
                     try std.fmt.allocPrint(a, "invalid input syntax for type {s}: \"{s}\"", .{ e.typeName(), z })
+                else if (err == error.ZoneRange)
+                    try std.fmt.allocPrint(a, "time zone displacement out of range: \"{s}\"", .{z})
                 else
                     try std.fmt.allocPrint(a, "date/time field value out of range: \"{s}\"", .{z});
                 return error.Invalid;
@@ -817,14 +845,15 @@ fn offsetOf(x: *const Array, subs: []const i64) ?usize {
 /// a[i][j]; NULL out of range or with fewer subscripts than dimensions.
 fn subscriptFunc(c: *Call, argv: []*Mem, comptime typed: bool) void {
     const n = if (typed) argv.len - 1 else argv.len;
-    const e: Elem = if (typed) codeArg(argv[argv.len - 1]).elem else .unknown;
+    const code: Code = if (typed) codeArg(argv[argv.len - 1]) else .{};
     for (argv[0..n]) |m| if (isNull(m)) return api.resultNull(c.ctx);
     const x = c.array(argv[0]) orelse return;
     var subs: [max_dims]i64 = undefined;
     if (n - 1 > max_dims) return api.resultErrorState(c.ctx, .of("54000"), "number of array dimensions exceeds the maximum allowed (6)");
     for (argv[1..n], 0..) |m, i| subs[i] = api.valueInt64(m);
     const off = offsetOf(&x, subs[0 .. n - 1]) orelse return api.resultNull(c.ctx);
-    resultElem(c.ctx, e, x.elems[off]);
+    if (code.blob) return @import("bytea.zig").resultText(c.ctx, x.elems[off] orelse return api.resultNull(c.ctx));
+    resultElem(c.ctx, code.elem, x.elems[off]);
 }
 
 /// xq_pg_slice(a, lo, hi, ...): a[lo:hi][lo:hi], each NULL bound the

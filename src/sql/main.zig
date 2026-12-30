@@ -614,15 +614,53 @@ fn autovacPages(db: *Sqlite3, bt: *btree.BtShared, n_orig: u32, n_free: u32, pag
 }
 
 fn pagerBusy(db: *Sqlite3) bool {
-    return invokeBusyHandler(&db.busy_handler);
+    return waitBusy(db);
 }
+
+/// The busy handler asked whether to try again for a lock; in PostgreSQL's
+/// dialect the timeouts it sets, and a cancel request, end the wait
+/// (dialect/postgres/timeout.zig). A handler of the application's own is
+/// asked first, and decides unless one of them did. Meanwhile the session
+/// waits for the file, which a deadlock with an advisory lock is seen by.
+pub fn waitBusy(db: *Sqlite3) bool {
+    if (db.busy_handler.n_busy < 0) return false;
+    const dialect = @import("../dialect/dialect.zig");
+    dialect.fileWait(db, true);
+    const again = askBusy(db);
+    if (!again) dialect.fileWait(db, false);
+    return again;
+}
+
+fn askBusy(db: *Sqlite3) bool {
+    const h = &db.busy_handler;
+    if (db.xq.lang.dialect != .postgres or !timeout.built) return invokeBusyHandler(h);
+    if (h.n_busy < 0) return false;
+    if (db.is_interrupted.load(.monotonic) or (db.xq.deadline != 0 and timeout.expired(db))) {
+        h.n_busy = -1;
+        return false;
+    }
+    const ours = h.func == null or db.busy_timeout > 0;
+    const ms: i32 = timeout.lockWait(db) orelse return invokeBusyHandler(h);
+    if (!ours) return invokeBusyHandler(h);
+    if (sleepBusy(db, h.n_busy, ms) == 0) {
+        h.n_busy = -1;
+        return false;
+    }
+    h.n_busy += 1;
+    return true;
+}
+
+const timeout = @import("../dialect/postgres/timeout.zig");
 
 /// Port of sqliteDefaultBusyCallback(): sleep a little longer each time,
 /// until `busy_timeout` milliseconds have passed.
 fn defaultBusyCallback(db: *Sqlite3, count: i32) i32 {
+    return sleepBusy(db, count, db.busy_timeout);
+}
+
+fn sleepBusy(db: *Sqlite3, count: i32, tmout: i32) i32 {
     const delays = [_]u8{ 1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100 };
     const totals = [_]u8{ 0, 1, 3, 8, 18, 33, 53, 78, 103, 128, 178, 228 };
-    const tmout = db.busy_timeout;
     std.debug.assert(count >= 0);
     var delay: i32 = undefined;
     var prior: i32 = undefined;
@@ -637,7 +675,10 @@ fn defaultBusyCallback(db: *Sqlite3, count: i32) i32 {
         delay = tmout - prior;
         if (delay <= 0) return 0;
     }
-    if (db.vfs) |v| _ = v.sleep(@intCast(delay * 1000));
+    var us: i64 = delay * 1000;
+    // xqlite: not past the end of the statement's time.
+    if (db.xq.deadline != 0) us = @max(1, @min(us, timeout.left(db)));
+    if (db.vfs) |v| _ = v.sleep(@intCast(us));
     return 1;
 }
 

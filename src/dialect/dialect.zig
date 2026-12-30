@@ -117,6 +117,9 @@ pub const Dialect = enum(u8) {
 /// The SQLite frontend's run() is sqlite3RunParser() itself.
 pub const Frontend = struct {
     run: *const fn (p: *Parse, sql: [:0]const u8) (int.Oom || int.ParseError)!void,
+    /// It has a VACUUM and a REINDEX of its own (and passes on what of
+    /// them is SQLite's).
+    maintenance: bool = false,
 };
 
 /// The engine-side behaviour of a dialect. Every field defaults to what
@@ -171,7 +174,7 @@ pub const Arith = struct {
 };
 
 /// An error a dialect raises: its message and what it is.
-pub const Failure = struct { msg: []const u8, state: int.ErrorState };
+pub const Failure = struct { msg: []const u8, state: int.ErrorState, names: int.ErrorNames = .{} };
 
 /// What a failed constraint says (Hooks.constraint), decided when the
 /// statement is compiled (src/dialect/constraint.zig): the message goes
@@ -353,6 +356,9 @@ pub const Hooks = struct {
     /// The types the database defines (PostgreSQL's enums), for a protocol
     /// (userTypes()).
     user_types: ?*const fn (db: *Sqlite3, a: std.mem.Allocator) int.Error![]const UserType = null,
+    /// The number of a table or view in the dialect's catalog
+    /// (PostgreSQL's pg_class.oid), for a protocol (relationOid()).
+    relation_oid: ?*const fn (db: *Sqlite3, database: []const u8, table: []const u8) int.Error!?u32 = null,
     /// Engine functions: functions a frontend lowers or renders a
     /// semantic node of the IR tree to (xq_like(), xq_pg_bool(),
     /// xq_coerce() ...). Unlike `functions` they are visible in every
@@ -590,13 +596,37 @@ pub const ConnState = struct {
     /// rolling it back, or part of it, drops the catalog read into
     /// memory, as SQLite's DBFLAG_SchemaChange does the schema.
     catalog_written: bool = false,
+    /// The objects the connection's last error that has any is about.
+    error_names: int.ErrorNames.Store = .{},
     /// The program whose nested statements (OP_SqlExec's 0x0004) run now:
     /// their notices are its own (aux.addNotices()).
     notices_to: ?*@import("../vdbe/vdbe_int.zig").Vdbe = null,
+    /// The open transaction ran a query, or any statement but those that
+    /// begin, end and configure it (starting()): PostgreSQL's
+    /// characteristics are fixed then, and the snapshot of an isolation
+    /// level that keeps one (keepsSnapshot()).
+    queried: bool = false,
+    /// The open transaction is the wire server's implicit block, not the
+    /// client's (Db.setImplicit()).
+    implicit: bool = false,
+    /// The outermost statement running under statement_timeout: when it
+    /// began (or went on), and when it is to end (platform.monotonicUs();
+    /// 0: no such statement); and the timeout that ended it
+    /// (postgres/timeout.zig).
+    entered: i64 = 0,
+    deadline: i64 = 0,
+    timed_out: @import("postgres/timeout.zig").TimedOut = .no,
+    /// SAVEPOINT, RELEASE and ROLLBACK TO only in a transaction the client
+    /// began, as in PostgreSQL (the wire server's connections); else
+    /// SAVEPOINT may begin one, as in SQLite.
+    strict_savepoints: bool = false,
     /// The types of expressions beyond the plain ones (Expr.xq_type,
     /// sql/typing.zig): kept as long as the connection, since Exprs of
     /// the schema may hold their ids.
     types: @import("../sql/typing.zig").Interner = .{},
+    /// The statement whose steps run now (txn.zig's execDialect()): the
+    /// parameters of a step are its (exec()).
+    steps_of: ?*@import("../vdbe/vdbe_int.zig").Vdbe = null,
     /// The types a client declared of the parameters (by number - 1; 0:
     /// not declared) of the statement being prepared (engine.prepare()).
     declared: []const u16 = &.{},
@@ -615,6 +645,7 @@ pub const ConnState = struct {
         s.currval.deinit(gpa);
         if (s.last_sequence) |z| gpa.free(z);
         s.types.deinit(gpa);
+        s.error_names.deinit(gpa);
         s.mariadb.deinit(gpa);
         s.mssql.deinit(gpa);
         s.postgres.deinit(gpa);
@@ -641,21 +672,87 @@ pub fn swapLang(db: *Sqlite3, lang: Lang) Lang {
 /// session state that lasts as long as a transaction, PostgreSQL's
 /// cursors without HOLD. Nothing for a connection that has none.
 pub fn transactionEnded(db: *Sqlite3, committed: bool) void {
+    db.xq.queried = false;
+    db.xq.implicit = false;
+    if (comptime Dialect.mariadb.built()) @import("mariadb/txn.zig").ended(db);
     if (comptime Dialect.postgres.built()) {
         @import("postgres/cursor.zig").ended(db, committed);
         @import("postgres/session.zig").transactionEnded(db, committed);
         @import("postgres/setconstraints.zig").transactionEnded(db);
+        @import("postgres/peers.zig").transactionEnded(db, committed);
     }
+}
+
+/// The last statement running ended, `ok` or in error, outside a
+/// transaction block (vdbeHalt(), once its transaction, if it had one,
+/// has ended): PostgreSQL's advisory locks and notifications of a
+/// statement that is a transaction of its own though SQLite began none.
+pub fn statementEnded(db: *Sqlite3, ok: bool) void {
+    if (comptime Dialect.postgres.built()) @import("postgres/peers.zig").statementEnded(db, ok);
+}
+
+/// The connection waits for a lock of a database's file, and tries it
+/// again after a while, or gives up (the busy handler): the sessions of a
+/// PostgreSQL server see a deadlock of that and an advisory lock.
+pub fn fileWait(db: *Sqlite3, waits: bool) void {
+    if (comptime Dialect.postgres.built()) if (db.xq.postgres.peers.peers) |p| p.vtable.fileWait(p.ctx, waits);
 }
 
 /// A RELEASE or ROLLBACK TO of a savepoint ran (OP_Savepoint): what
 /// PostgreSQL's cursors declared after the savepoint do, and its SET
-/// CONSTRAINTS.
-pub fn savepointEnded(db: *Sqlite3, rolled_back: bool) void {
+/// CONSTRAINTS and SET. `read_only`: int.Savepoint.xq_read_only.
+pub fn savepointEnded(db: *Sqlite3, rolled_back: bool, read_only: bool) void {
     if (comptime Dialect.postgres.built()) {
+        @import("postgres/txn.zig").savepointEnded(db, read_only);
+        @import("postgres/session.zig").savepointEnded(db, rolled_back);
         @import("postgres/cursor.zig").savepointEnded(db, rolled_back);
         @import("postgres/setconstraints.zig").savepointEnded(db, rolled_back);
+        @import("postgres/peers.zig").savepointEnded(db, rolled_back);
     }
+}
+
+/// A statement starts (vdbe/api.zig): false, its error set, if the
+/// transaction does not let it (READ ONLY). The statements a
+/// running one runs, and the engine's own, are no statements of the
+/// client's.
+pub fn starting(v: *@import("../vdbe/vdbe_int.zig").Vdbe) bool {
+    const db = v.db;
+    if (v.xq_lang.dialect == .sqlite or db.n_vdbe_exec != 0) return true;
+    if (comptime Dialect.postgres.built()) {
+        if (v.xq_lang.dialect == .postgres and !@import("postgres/txn.zig").starting(v)) return false;
+    }
+    if (comptime Dialect.mariadb.built()) {
+        if (v.xq_lang.dialect == .mariadb and !@import("mariadb/txn.zig").starting(v)) return false;
+    }
+    switch (v.xq_command.verb) {
+        .begin, .commit, .rollback, .savepoint, .release, .set, .reset, .show, .use, .lock, .fetch, .move, .close, .other => {},
+        else => if (!db.auto_commit) {
+            db.xq.queried = true;
+        },
+    }
+    return true;
+}
+
+/// Whether the open transaction goes on reading the snapshot it has
+/// (sql/txnwait.zig): by PostgreSQL's isolation level, else once it has
+/// read.
+pub fn keepsSnapshot(db: *const Sqlite3) bool {
+    if (comptime Dialect.postgres.built()) if (db.xq.lang.dialect == .postgres) return @import("postgres/txn.zig").keepsSnapshot(db);
+    return db.xq.queried;
+}
+
+/// Whether the transaction is READ ONLY: its statements take no lock to
+/// write.
+pub fn refusesWrites(db: *const Sqlite3) bool {
+    if (comptime Dialect.postgres.built()) if (db.xq.lang.dialect == .postgres) return @import("postgres/txn.zig").current(db).read_only;
+    return db.xq.lang.dialect == .mariadb and db.xq.mariadb.tx_read_only;
+}
+
+/// Whether nextval() or setval() of statement `v` may not advance a
+/// sequence (READ ONLY).
+pub fn refusesSequence(v: *const @import("../vdbe/vdbe_int.zig").Vdbe) bool {
+    if (comptime Dialect.postgres.built()) if (v.xq_lang.dialect == .postgres) return @import("postgres/txn.zig").refusesSequence(v);
+    return v.xq_lang.dialect == .mariadb and v.db.xq.mariadb.tx_read_only;
 }
 
 /// Whether foreign key `fk` counts its violations as deferred in the
@@ -747,7 +844,7 @@ pub fn runParser(p: *Parse, sql: [:0]const u8) (int.Oom || int.ParseError)!void 
     const sqlite_frontend = spec(.sqlite).frontend;
     applyForeignKeys(p);
     const f = if (db.init.busy) sqlite_frontend else db.xq.lang.frontend;
-    if (f == sqlite_frontend or isSqliteCommand(sql)) return sqlite_frontend.run(p, sql);
+    if (f == sqlite_frontend or isSqliteCommand(sql, f.maintenance)) return sqlite_frontend.run(p, sql);
 
     // What sqlite3RunParser() does around its parser.
     if (db.n_vdbe_active == 0) db.is_interrupted.store(false, .monotonic);
@@ -761,10 +858,14 @@ pub fn runParser(p: *Parse, sql: [:0]const u8) (int.Oom || int.ParseError)!void 
     // functions and catalog read text as UTF-8. The encoding may become
     // known only as the statement reads the schema, so the test comes
     // before and after.
-    if (db.enc == 1) f.run(p, sql) catch |err| switch (err) {
-        error.OutOfMemory => |e| return e,
-        error.ParseFailed => failed = true,
-    };
+    if (db.enc == 1) {
+        const held = holdSchema(db);
+        defer releaseSchema(db, held);
+        f.run(p, sql) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            error.ParseFailed => failed = true,
+        };
+    }
     if (!failed and db.enc != 1) {
         utf16Unsupported(p);
         failed = true;
@@ -775,6 +876,13 @@ pub fn runParser(p: *Parse, sql: [:0]const u8) (int.Oom || int.ParseError)!void 
     }
     if (failed or p.n_err > 0 or p.err_msg != null or (p.rc != int.RC.OK and p.rc != int.RC.DONE)) {
         if (p.rc == int.RC.OK or p.rc == int.RC.DONE) p.rc = int.RC.ERROR;
+        // A query of the catalog interrupted: the statement is.
+        if (p.rc == int.RC.ERROR and db.is_interrupted.load(.monotonic)) {
+            p.rc = int.RC.INTERRUPT;
+            p.err_msg = null;
+            p.err_state = null;
+            db.err_byte_offset = -1;
+        }
         if (p.err_msg == null) p.err_msg = try p.arena.dupeSentinel(u8, @import("../sql/util.zig").errStr(p.rc), 0);
         failed = true;
     }
@@ -785,6 +893,41 @@ pub fn runParser(p: *Parse, sql: [:0]const u8) (int.Oom || int.ParseError)!void 
     if (failed) return error.ParseFailed;
 }
 
+/// The databases holdSchema() began to read (a bit each).
+const Held = std.StaticBitSet(@import("../sql/sqlite_int.zig").MAX_DB);
+
+/// Begin to read each database that is not being read, for as long as a
+/// statement of a dialect is compiled: its frontend queries the catalog
+/// while it holds objects of the schema, which another connection's
+/// change would free (the schema is read again at the next query). What
+/// changed before goes now.
+fn holdSchema(db: *Sqlite3) Held {
+    const build = @import("../sql/build.zig");
+    var held: Held = .empty;
+    for (db.dbs.items, 0..) |d, i| {
+        const bt = d.bt orelse continue;
+        if (bt.txnState() != .none) continue;
+        bt.beginTrans(.read, 0) catch continue;
+        held.set(i);
+        const cookie: i32 = @bitCast(bt.getMeta(.schema_version));
+        if (d.schema.schema_flags.SchemaLoaded and cookie != d.schema.schema_cookie) build.resetOneSchema(db, i);
+    }
+    // (The end of a query ends the read transaction, but for that of
+    // another reader.)
+    db.n_vdbe_read += 1;
+    return held;
+}
+
+fn releaseSchema(db: *Sqlite3, held: Held) void {
+    db.n_vdbe_read -= 1;
+    // The statement running reads on.
+    if (db.n_vdbe_active > 0) return;
+    for (db.dbs.items, 0..) |d, i| if (i < Held.bit_length and held.isSet(i)) {
+        const bt = d.bt orelse continue;
+        if (bt.txnState() == .read) bt.commit() catch {};
+    };
+}
+
 /// The error of a dialect other than SQLite's on a UTF-16 database.
 fn utf16Unsupported(p: *Parse) void {
     @import("../sql/util.zig").errorMsg(p, "the {s} dialect does not support UTF-16 databases", .{@tagName(p.db.xq.lang.dialect)});
@@ -793,9 +936,10 @@ fn utf16Unsupported(p: *Parse) void {
 /// Whether the first statement of `sql` is one of SQLite's commands that
 /// every dialect passes to SQLite's grammar as written (xqlite extensions
 /// of the dialects): PRAGMA, so that `PRAGMA xq_dialect = 'sqlite'`
-/// switches back, ATTACH, DETACH, VACUUM and REINDEX. Spaces, comments
-/// and semicolons before it are SQLite's.
-fn isSqliteCommand(sql: [:0]const u8) bool {
+/// switches back, ATTACH, DETACH, and VACUUM and REINDEX unless they are
+/// the dialect's (`maintenance`). Spaces, comments and semicolons before
+/// it are SQLite's.
+fn isSqliteCommand(sql: [:0]const u8, maintenance: bool) bool {
     const getToken = @import("sqlite/lexer.zig").getToken;
     const TK = int.TK;
     var pos: usize = 0;
@@ -803,7 +947,8 @@ fn isSqliteCommand(sql: [:0]const u8) bool {
         const t = getToken(sql, pos);
         switch (t.tk) {
             TK.SPACE, TK.COMMENT, TK.SEMI => pos += t.len,
-            TK.PRAGMA, TK.ATTACH, TK.DETACH, TK.VACUUM, TK.REINDEX => return true,
+            TK.PRAGMA, TK.ATTACH, TK.DETACH => return true,
+            TK.VACUUM, TK.REINDEX => return !maintenance,
             else => return false,
         }
     }
@@ -959,6 +1104,12 @@ pub const UserType = struct {
 pub fn userTypes(db: *Sqlite3, a: std.mem.Allocator) int.Error![]const UserType {
     const f = hooks(db).user_types orelse return &.{};
     return f(db, a);
+}
+
+/// The number of `table` of `database` (Hooks.relation_oid).
+pub fn relationOid(db: *Sqlite3, database: []const u8, table: []const u8) int.Error!?u32 {
+    const f = hooks(db).relation_oid orelse return null;
+    return f(db, database, table);
 }
 
 /// A family of collations (Hooks.collation_families): those whose name

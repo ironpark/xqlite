@@ -1,0 +1,234 @@
+-- Differential cases of what schema tools read back: DEFAULT texts of
+-- pg_get_expr() and information_schema, defaults through ALTER TABLE,
+-- identity and generated columns, the options of indexes, casts of jsonb.
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-orm-catalog-cases.txt
+
+-- case: DEFAULT texts
+create type mood as enum ('a','b');
+create table d(
+ a1 timestamptz default current_timestamp, a2 timestamptz default now(), a3 timestamp default current_timestamp, a4 timestamp default localtimestamp, a5 date default current_date, a6 time default localtime, a7 timestamptz default CURRENT_TIMESTAMP(3), a8 timestamp(3) default CURRENT_TIMESTAMP(3), a9 timestamp default (now() at time zone 'utc'), a10 time with time zone default current_time, a11 timestamp default now(), a12 date default now(),
+ a13 timestamptz(3) default now(), a14 timestamptz default clock_timestamp(), a15 timestamptz default transaction_timestamp(), a16 timestamptz default statement_timestamp());
+create table n(
+ n1 numeric default '0', n2 numeric default 0, n3 numeric(10,2) default '1.50', n4 numeric(10,2) default 1.50, n5 numeric default 0.0, n6 int default '5', n7 int default 5, n8 int default -5, n9 bigint default '7', n10 bigint default 7, n11 smallint default 3, n12 float8 default 1.5, n13 float8 default '1.5', n14 real default 0, n15 numeric default -1.5, n16 numeric(5,1) default '-3', n17 int default (1+2), n18 int default '-3', n19 float8 default 0, n20 bigint default 10000000000, n21 numeric default 1e3, n22 int default null, n23 smallint default '3');
+create table s(
+ s1 text default 'x', s2 varchar(10) default 'x', s3 varchar default '', s4 char(3) default 'a', s5 text default 'it''s', s6 text default 'a'||'b', s7 boolean default true, s8 boolean default 'f', s9 boolean default false, s10 jsonb default '{}', s11 json default '[]', s12 jsonb default '{"a": 1}'::jsonb, s13 uuid default gen_random_uuid(), s14 uuid default '00000000-0000-0000-0000-000000000000', s15 mood default 'a', s16 text[] default '{}', s17 int[] default '{1,2}', s18 int[] default array[1,2], s19 bytea default '\x00', s20 date default '2020-01-01', s21 timestamp default '2020-01-01 10:00:00', s22 timestamptz default '2020-01-01 10:00:00+00', s23 interval default '1 day', s24 text default null, s25 text default null::text, s26 text default upper('a'), s27 varchar(10) default upper('a'), s28 text default current_user, s29 inet default '1.2.3.4', s30 text default 5, s31 varchar(5) default 'x'::text, s32 text default 'x'::varchar, s33 mood default 'b'::mood, s34 boolean default null, s35 time default '10:00', s36 text[] default array[]::text[], s37 interval default interval '1 day', s38 boolean default (1=1), s39 text default 'back\slash', s40 text default E'nl\n', s41 text default (now())::text, s42 jsonb default '[]'::json, s43 text default md5(random()::text), s44 text default session_user, s45 text default lower('A'::text) );
+select c.relname, a.attname, pg_get_expr(ad.adbin, ad.adrelid) from pg_attrdef ad join pg_attribute a on a.attrelid=ad.adrelid and a.attnum=ad.adnum join pg_class c on c.oid=ad.adrelid order by ad.adrelid::regclass::text, a.attnum;
+select column_name, column_default from information_schema.columns where table_name='d' order by ordinal_position;
+create table al(id int);
+alter table al add column x timestamptz default current_timestamp;
+alter table al add column y numeric default '0';
+alter table al alter column id set default '3';
+alter table al alter column x set default now();
+alter table al alter column x drop default;
+alter table al alter column y type text;
+alter table n rename column n1 to nn;
+alter table n rename to n_2;
+select column_default from information_schema.columns where table_name='n_2' and column_name='nn';
+create table lk (like s including defaults);
+select column_name, column_default from information_schema.columns where table_name='lk' and column_name in ('s1','s2','s10','s42') order by ordinal_position;
+
+-- case: defaults through ALTER TABLE
+create table t(a numeric default '0', b int default 5, c varchar(10) default 'x', d timestamptz default current_timestamp, e boolean default true, f text default '1', g jsonb default '{"a":1}', h uuid default gen_random_uuid(), i bigserial, j date default current_date, k int default 7, l double precision default 1.5, m text[] default array[]::text[], n int default null, o timestamp default (now() at time zone 'utc') );
+insert into t(f) values ('1');
+alter table t alter a type text;
+alter table t alter a type numeric(10,2) using a::numeric(10,2);
+alter table t alter b type bigint;
+alter table t alter c type varchar(50);
+alter table t alter c type text;
+alter table t alter d type timestamp;
+alter table t alter d type date;
+alter table t alter e type text;
+alter table t alter f type int using f::int;
+alter table t alter f drop default, alter f type int using f::int, alter f set default 3;
+alter table t alter g type json;
+alter table t alter h type text;
+alter table t alter i type int;
+alter table t alter j type timestamptz;
+alter table t alter k type text;
+alter table t alter k type numeric(6,2) using k::numeric;
+alter table t alter l type numeric;
+alter table t alter l type real;
+insert into t(n) values (1);
+select a,b,c,d=current_date dd,e,f,g,length(h),i,k,l,m,n from t order by n nulls first;
+alter table t alter column b set default null;
+alter table t alter column c drop default;
+alter table t alter column n set default 1;
+alter table t alter column n drop default;
+alter table t alter column n set default '2';
+select column_name, column_default from information_schema.columns where table_name='t' order by ordinal_position;
+create table t2(a timestamptz(3) default now() + interval '1 day', b text default timezone('utc', now()), d text default (now())::text, e bigint default 0::bigint, f timestamptz(6) default ('now'::text)::timestamptz, g time(0) default localtime(0), h timetz(3), i text default user, j int default -(5), k numeric(10,2) default 0.00::numeric(10,2), l bigint default extract(epoch from now()), m bigint default (extract(epoch from now()) * 1000)::bigint, n text default ('a'::text || 'b'), o varchar(3) default 'a'::varchar(3), p date default now()::date, q bigint default 1e3, r int default 2147483648, s bigint default -2147483648, u timestamptz default '2020-01-01 00:00:00+05');
+select pg_get_expr(adbin, adrelid), pg_get_expr(adbin, adrelid, true) from pg_attrdef where adrelid='t2'::regclass order by adnum;
+
+-- case: jsonb casts and paths
+create table jp(jb jsonb, j json);
+insert into jp values ('[1]','[1]'),('[null]','[2]');
+select jsonb_path_query_first(jb, '$[0]')::int from jp;
+prepare a as select jsonb_path_query_first(jb, $1)::int from jp;
+execute a('$[0]');
+prepare b as select (jb->$1)::int from jp;
+prepare c as select count(*) from jp where jsonb_path_query_first(jb, $1)::int = $2;
+execute c('$[0]', 1);
+select jsonb_typeof(jb->0), (jb->0)::int, (jb->0)::numeric, (jb->0)::boolean from jp;
+insert into jp values ('["a",1.5,true,123456789012345678901,[1],{"a":1},null,2.5]','1');
+select (jb->1)::int, (jb->7)::int, (jb->1)::numeric, (jb->1)::float8, (jb->1)::float4, (jb->2)::bool, (jb->6)::int,(jb->6)::bool,(jb->3)::numeric, (jb->1)::numeric(5,1) from jp where j::text='1';
+select (jb->0)::int from jp where j::text='1';
+select (jb->4)::int8 from jp where j::text='1';
+select (jb->5)::numeric from jp where j::text='1';
+select (jb->2)::float8 from jp where j::text='1';
+select (jb->3)::int8 from jp where j::text='1';
+select (jb->3)::int2 from jp where j::text='1';
+select (jb->1)::bool from jp where j::text='1';
+select 'null'::jsonb::int, '1'::jsonb::int, '"a"'::jsonb::int;
+create table jg(a jsonb, b int generated always as ((a->'n')::int) stored, c numeric(6,2) generated always as ((a->'n')::numeric(6,2)) stored, check ((a->'n')::int > 0));
+create index jgi on jg(((a->'n')::bigint));
+create view jgv as select (a->'n')::int x, (a->'n')::float8 y, (a->'t')::bool z from jg;
+insert into jg values ('{"n":3.7,"t":true}');
+insert into jg values ('{"n":-3}');
+select * from jg;
+select * from jgv;
+select '"integer"'::regtype;
+select 'public."int4"'::regtype;
+create table sn("id" integer PRIMARY KEY GENERATED ALWAYS AS IDENTITY (sequence name "sn_x" INCREMENT BY 5 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1), b int);
+insert into sn(b) values (1),(2);
+select * from sn;
+select pg_get_serial_sequence('sn','id');
+create table sn2(id int GENERATED ALWAYS AS IDENTITY (sequence name sn_x));
+create schema zz;
+create table zz.t(id int GENERATED by default AS IDENTITY (sequence name zz.s2));
+insert into zz.t values (default);
+select * from zz.t;
+select nextval('zz.s2');
+create table zz.t3(id int GENERATED by default AS IDENTITY (sequence name s3));
+drop table sn;
+select nextval('sn_x');
+
+-- case: default expressions not shown as constants
+create table q(c text collate "C", d text unique collate "C");
+create table q2 (like q);
+select attname, attcollation from pg_attribute where attrelid='q2'::regclass and attnum>0 order by attnum;
+create sequence sq;
+create table n2(id int default nextval('sq'), b bigint default nextval('public.sq'), c int default nextval('sq'::regclass) + 1);
+
+-- case: identity and generated columns
+create type m as enum('x');
+create table t(a int generated always as identity (start 5 increment 2 cycle), b int generated by default as identity, c serial, d int generated always as (b*2+1) stored, e text generated always as (upper(f)) stored, f text collate "C" default 'q', g m default 'x', h int[] default '{1}', i text collate "default");
+select column_name, column_default, is_identity, identity_generation, identity_start, identity_increment, identity_maximum, identity_minimum, identity_cycle, is_generated, generation_expression from information_schema.columns where table_name='t' order by ordinal_position;
+create view v as select * from t;
+select column_name, column_default, is_identity, is_generated, generation_expression from information_schema.columns where table_name='v' order by ordinal_position;
+select '_int4'::regtype, '"_int4"'::regtype, '"pg_catalog"."_text"'::regtype, '_m'::regtype, '"public"."_m"'::regtype;
+
+-- case: types, sequence names and ALTER TYPE RENAME TO
+create type mood as enum('sad','ok','happy');
+create type taken as enum('a');
+create table t(id int primary key, m mood default 'ok', ms mood[] default '{sad}', c text, i1 interval, i2 interval(3), i3 interval year to month, i4 interval day to second(2), check (m <> 'sad' or c is null));
+create index ti on t(m) where m > 'sad';
+create view v as select m, m > 'ok' as gt from t where m in ('ok','happy') order by m;
+insert into t(id,m) values (1,'ok'),(2,'happy'),(3,'sad');
+alter type mood rename to taken;
+alter type mood rename to t;
+alter type nope rename to x;
+alter type mood rename to "Mood X";
+insert into t(id) values (4);
+select id, m, ms from t order by m desc, id;
+select * from v;
+select pg_typeof(m), pg_typeof(ms) from t limit 1;
+insert into t(id,m) values (9,'bad');
+insert into t(id,ms) values (9,'{bad}');
+select 'ok'::mood;
+select 'ok'::"Mood X" < 'happy';
+select column_name, column_default, udt_name, data_type, datetime_precision, interval_type from information_schema.columns where table_name='t' order by ordinal_position;
+create type mood as enum('sad','ok','happy','new');
+alter table t alter column m drop default;
+drop view v;
+drop index ti;
+alter table t drop constraint t_check;
+alter table t alter column m type mood using m::text::mood;
+alter table t alter column m set default 'new';
+alter table t alter column ms drop default, alter column ms type mood[] using ms::text::mood[];
+drop type "Mood X";
+insert into t(id) values(5);
+select id,m,ms from t order by m,id;
+alter type mood rename value 'new' to 'fresh';
+alter type mood add value 'x';
+select id, m from t where id=5;
+select attname, attndims from pg_attribute where attrelid='t'::regclass and attnum>0;
+create view vv as select ms from t;
+select attname, attndims from pg_attribute where attrelid='vv'::regclass and attnum>0;
+begin;
+alter type mood rename to z;
+select 'ok'::z;
+rollback;
+select 'ok'::mood;
+select 'ok'::z;
+
+-- case: index options
+create table t(a int, b text, j json, jb jsonb, v varchar(20), ar text[]);
+create index i1 on t(a desc nulls last, b);
+create index i2 on t(a nulls first, b desc);
+create index i3 on t(a desc nulls first, b asc nulls last);
+create index i4 on t using gin(jb);
+create index i5 on t using gin(jb jsonb_path_ops) where a > 1;
+create index i6 on t using gin(ar, jb jsonb_ops);
+create index i7 on t using hash(b);
+create index i8 on t (v varchar_pattern_ops, b "text_pattern_ops" desc nulls last);
+create index i9 on t (lower(b) text_pattern_ops, v text_ops);
+create index i9b on t (b collate "C", (a+1) desc nulls last);
+create index i10 on t(j);
+create index i11 on t using gin(b);
+create index i12 on t using gin(b gin_trgm_ops);
+create index i13 on t using gin(jb desc);
+create unique index i14 on t using hash(a);
+create index i15 on t using hash(a,b);
+create index i16 on t using gin(b jsonb_ops);
+create index i17 on t using gin(jb nulls first);
+select c.relname, indoption, relam, indclass, indcollation from pg_index i join pg_class c on c.oid=indexrelid where indrelid='t'::regclass order by 1;
+select indexname, indexdef from pg_indexes where tablename='t' order by 1;
+insert into t(a,b,jb) values(1,'x','{"a":1}'),(null,'y','[1]'),(2,'z','1');
+select a from t order by a desc nulls last;
+select a from t order by a desc;
+select a, b from t where b = 'y';
+alter table t rename column jb to jb2;
+alter table t rename to t2;
+alter index i5 rename to i55;
+alter table t2 drop column v;
+select indexname, indexdef from pg_indexes where tablename='t2' order by 1;
+select relname, amname from pg_class c join pg_am a on a.oid=relam where relname like 'i%' order by 1;
+
+-- case: with a temporary table
+create sequence z;
+create temp table tt(id int, v varchar(3));
+create sequence "Idq";
+create table "Cu"(x int default nextval('"Idq"'), i int generated always as identity, v varchar(7), e bigint);
+select table_name, column_default, column_name, data_type, character_maximum_length, is_identity from information_schema.columns where table_schema='public' order by 1,3;
+
+-- case: UPDATE and DELETE FROM functions
+create table t(id int, name text);
+insert into t values(1,'ab'),(2,'cd');
+create table u(id int, v text);
+insert into u values(1,'x'),(2,'y');
+update t set name = u.v from u where u.id=t.id returning t.id, name, u.v;
+update t set name = s.v from (select 1 as id, 'q' as v) s where s.id=t.id returning t.id, name, s.v;
+delete from t using u where u.id=t.id returning t.id, u.v;
+delete from t using u where u.id=t.id returning *;
+insert into t values(1,'ab'),(2,'cd'),(3,'zz');
+insert into u values (1,'x2'),(3,null);
+select * from t order by id;
+update t set name = u.v from u where u.id=t.id and u.v is not null returning *;
+update t as a set name = a.name || b.v from u as b where b.id=a.id and b.id = 2 returning a.id, b.v || '!' as x, a.*, b.*;
+update t set name = 'n' from u returning u.id is not null;
+update t set name = v from u where u.id = t.id and t.id = 2 returning name, v, old.name, new.name;
+with w as (select 2 as k, 'w' as z) update t set name = w.z from w where t.id = w.k returning t.id, w.z;
+with x as (update t set name = 'cte' from u where u.id = t.id and u.id = 2 returning t.id, u.v) select * from x;
+with x as (delete from t using u where u.id = t.id and u.id = 2 returning t.id, u.v) select count(*) from x;
+update t set name = 'x' from u where u.id = t.id returning t.id, name;
+update t set name = 'x' from u where u.id = t.id returning nosuch;
+delete from t a using u where a.id = u.id and u.id = 1 returning a.name, v;
+select * from t order by id;
+prepare p1(int, text) as update t set name = $2 from u where u.id = t.id and t.id = $1 returning t.name, u.id;
+execute p1(3, 'par');
+create view vt as select id, name from t;
+update vt set name = 'vv' from u where u.id = vt.id returning vt.id, name, u.v;
+delete from vt using u where u.id = vt.id returning *;
+select r from upper('abc') r;
+select * from user;
+select user, current_user;

@@ -29,6 +29,7 @@ const dfunc = @import("../func.zig");
 const api = @import("../../vdbe/api.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
 const pgc = @import("pgcatalog.zig");
+const textformat = @import("textformat.zig");
 const state = @import("state.zig");
 const build = @import("../../sql/build.zig");
 const view_dml = @import("../../sql/view_dml.zig");
@@ -107,6 +108,7 @@ pub const functions = [_]int.FuncDef{
     dfunc.scalar("quote_ident", 1, det, quoteIdentFunc),
     dfunc.scalar("quote_literal", 1, det, dfunc.bind(quoteLiteralFunc, .{false})),
     dfunc.scalar("quote_nullable", 1, det, dfunc.bind(quoteLiteralFunc, .{true})),
+    dfunc.scalar("format", -1, det, textformat.formatFunc),
 } ++ privileges;
 
 /// has_table_privilege() and its kin, with and without the role.
@@ -247,9 +249,14 @@ fn firstArgFunc(ctx: *Context, argv: []*Mem) void {
 }
 
 fn backendPidFunc(ctx: *Context, _: []*Mem) void {
-    const db = api.contextDbHandle(ctx);
-    // A number of the connection's own, stable while it lives.
-    api.resultInt64(ctx, @intCast(1000 + (@intFromPtr(db) >> 4) % 30000));
+    api.resultInt64(ctx, backendPid(api.contextDbHandle(ctx)));
+}
+
+/// The session's number: the server's (BackendKeyData), or for a
+/// connection of none a number of its own, stable while it lives.
+pub fn backendPid(db: *const int.Sqlite3) u32 {
+    if (db.xq.postgres.peers.peers) |p| return p.pid;
+    return @intCast(1000 + (@intFromPtr(db) >> 4) % 30000);
 }
 
 fn userByIdFunc(ctx: *Context, argv: []*Mem) void {
@@ -317,16 +324,7 @@ fn quoteLiteralFunc(ctx: *Context, argv: []*Mem, nullable: bool) void {
     const z = dfunc.text(ctx, argv[0]) orelse return;
     var c: Call = .init(ctx);
     defer c.deinit();
-    var out: std.ArrayList(u8) = .empty;
-    const a = c.a();
-    if (std.mem.indexOfScalar(u8, z, '\\') != null) out.append(a, 'E') catch return c.oom();
-    out.append(a, '\'') catch return c.oom();
-    for (z) |ch| {
-        if (ch == '\'' or ch == '\\') out.append(a, ch) catch return c.oom();
-        out.append(a, ch) catch return c.oom();
-    }
-    out.append(a, '\'') catch return c.oom();
-    c.text(out.items);
+    c.text(textformat.quoteLiteral(c.a(), z) catch return c.oom());
 }
 
 /// xq_pg_array_position(array, v): the 1-based place of `v` in the array
@@ -533,7 +531,7 @@ pub fn indexDef(a: Allocator, s: *const Snapshot, x: *const pgc.IndexRow, pretty
     const tr = s.rel(x.table) orelse return "";
     var out: std.ArrayList(u8) = .empty;
     const table = if (pretty_mode) try relText(a, s, path, tr) else try relQualified(a, s, tr);
-    try out.print(a, "CREATE {s}INDEX {s} ON {s} USING btree (", .{ if (x.unique) "UNIQUE " else "", try pgc.quoteIdent(a, ir.name), table });
+    try out.print(a, "CREATE {s}INDEX {s} ON {s} USING {s} (", .{ if (x.unique) "UNIQUE " else "", try pgc.quoteIdent(a, ir.name), table, @tagName(x.options.method) });
     const defs = if (pretty_mode) x.coldefs_pretty orelse x.coldefs else x.coldefs;
     for (defs, 0..) |d, i| {
         if (i > 0) try out.appendSlice(a, ", ");
@@ -738,6 +736,7 @@ fn viewQuery(a: Allocator, s: *const Snapshot, sql: []const u8) error{OutOfMemor
 fn columnDefaultFunc(ctx: *Context, argv: []*Mem) void {
     if (isNull(argv[0])) return api.resultNull(ctx);
     const z = dfunc.text(ctx, argv[0]) orelse return;
+    if (@import("defaults.zig").isNull(z)) return api.resultNull(ctx);
     const decl: []const u8 = if (isNull(argv[1])) "" else dfunc.text(ctx, argv[1]) orelse return;
     var c: Call = .init(ctx);
     defer c.deinit();
@@ -793,7 +792,8 @@ fn serialSequenceFunc(ctx: *Context, argv: []*Mem) void {
     const oid = (resolveClass(c.a(), s, p, tname) catch return c.oom()) orelse {
         return relationError(ctx, tname);
     };
-    const cname = (parseName(c.a(), col) catch return c.oom())[0];
+    // (Of the column the name itself, not an identifier.)
+    const cname = col;
     var num: i16 = 0;
     for (s.attrsOf(oid)) |at| if (eql(at.name, cname)) {
         num = at.num;
@@ -809,13 +809,47 @@ fn serialSequenceFunc(ctx: *Context, argv: []*Mem) void {
     api.resultNull(ctx);
 }
 
+const sequence = @import("../../catalog/sequence.zig");
+
+/// The sequence functions with a name that is not a literal (which the
+/// parser resolves: Parser.sequenceArg()): what pg_get_serial_sequence()
+/// returned, or an OID. A name of a sequence as it is kept is taken as
+/// it is, as the DEFAULTs of the schema write it.
+pub const sequence_functions = sequence.functionsNamed(sequenceNamed);
+
+fn sequenceNamed(ctx: *Context, argv: []*Mem, comptime func: sequence.Named) void {
+    const db = api.contextDbHandle(ctx);
+    const given = dfunc.text(ctx, argv[0]) orelse return;
+    // (A temporary one by its own name: Parser.sequenceArg().)
+    if (!eql(sequence.schemaOf(given), "main")) return func(ctx, given, argv);
+    const known = sequence.read(db, "main", given) catch null;
+    if (known != null) return func(ctx, given, argv);
+    var c: Call = .init(ctx);
+    defer c.deinit();
+    const s = c.get() orelse return;
+    const p = c.path(s) orelse return;
+    const oid = if (api.valueType(argv[0]) == vi.SQLITE_INTEGER)
+        std.math.cast(u32, api.valueInt64(argv[0]))
+    else
+        resolveClass(c.a(), s, p, given) catch return c.oom();
+    // Of no relation: the function's own error.
+    const r = s.rel(oid orelse 0) orelse return func(ctx, given, argv);
+    if (r.kind != 'S') {
+        const msg = std.fmt.allocPrint(c.a(), "cannot open relation \"{s}\"", .{r.name}) catch return c.oom();
+        return api.resultErrorState(ctx, .of("42809"), msg);
+    }
+    if (eql(r.db, "temp")) return func(ctx, std.mem.concat(c.a(), u8, &.{ sequence.temp_prefix, r.name }) catch return c.oom(), argv);
+    if (!eql(r.db, "main")) return func(ctx, given, argv);
+    func(ctx, r.sqlite_name, argv);
+}
+
 // ============================================================ reg* types
 
 const Reg = enum { class, type, namespace, role };
 
 /// The parts of a possibly qualified name: unquoted parts folded to lower
 /// case, "x" kept (PostgreSQL's stringToQualifiedNameList()).
-fn parseName(a: Allocator, z: []const u8) error{OutOfMemory}![]const []const u8 {
+pub fn parseName(a: Allocator, z: []const u8) error{OutOfMemory}![]const []const u8 {
     var parts: std.ArrayList([]const u8) = .empty;
     var cur: std.ArrayList(u8) = .empty;
     var i: usize = 0;
@@ -857,14 +891,22 @@ pub fn resolveClass(a: Allocator, s: *const Snapshot, p: []const u32, z: []const
     const name = parts[0];
     if (parts.len > 1) {
         const ns = parts[1];
-        const n = s.nspByName(ns) orelse return null;
-        return if (s.relByName(n.oid, name)) |r| r.oid else null;
+        const n = s.nspByName(ns) orelse s.nspByName(cutName(ns)) orelse return null;
+        return if (s.relByName(n.oid, name) orelse s.relByName(n.oid, cutName(name))) |r| r.oid else null;
     }
-    for (p) |n| {
-        if (s.relByName(n, name)) |r| return r.oid;
-    }
+    for ([_][]const u8{ name, cutName(name) }) |z1| for (p) |n| {
+        if (s.relByName(n, z1)) |r| return r.oid;
+    };
     return null;
 }
+
+/// A name longer than 63 bytes as PostgreSQL reads it (longname.zig: one
+/// kept whole by an older xqlite is looked for first).
+fn cutName(z: []const u8) []const u8 {
+    return longname.clip(z, longname.max_len);
+}
+
+const longname = @import("longname.zig");
 
 /// The OID of type name `z` (format_type()'s spelling, the internal name
 /// or a common alias, `[]` for its array); a relation's row type.
@@ -902,6 +944,14 @@ fn resolveType(a: Allocator, s: *const Snapshot, p: []const u32, z0: []const u8)
         n = x[1];
         break;
     };
+    // Quoted, pg_catalog's names as they are: "pg_catalog"."int4" but
+    // not "integer".
+    // _int4: int4's array.
+    if (std.mem.indexOfScalar(u8, z, '"') != null) {
+        const parts = try parseName(a, z);
+        if (parts.len == 1 or (parts.len == 2 and eql(parts[1], "pg_catalog"))) n = parts[0];
+    }
+    if (!array and n.len > 1 and n[0] == '_') for (pgc.builtin_types) |t| if (t.array != 0 and eql(t.name, n[1..])) return t.array;
     for (pgc.builtin_types) |t| if (t.cat != 'A' or t.elem == 0 or t.oid == 22 or t.oid == 30) if (eql(t.name, n)) {
         return if (array) t.array else t.oid;
     };
@@ -952,6 +1002,14 @@ pub fn formatTypeFunc(ctx: *Context, argv: []*Mem) void {
     c.text(z orelse "???");
 }
 
+/// format_type(oid, typmod) as text, for a statement written from the
+/// catalog.
+pub fn columnType(a: Allocator, s: *const Snapshot, p: []const u32, oid: u32, typmod: i32) error{OutOfMemory}![]const u8 {
+    var buf: [96]u8 = undefined;
+    if (@import("funcs.zig").typeName(&buf, oid, typmod)) |z| return a.dupe(u8, z);
+    return try typeText(a, s, p, oid) orelse "text";
+}
+
 fn relationError(ctx: *Context, z: []const u8) void {
     var buf: [256]u8 = undefined;
     api.resultErrorState(ctx, .of("42P01"), std.fmt.bufPrint(&buf, "relation \"{s}\" does not exist", .{z[0..@min(z.len, 200)]}) catch "relation does not exist");
@@ -1000,7 +1058,7 @@ fn regIn(ctx: *Context, argv: []*Mem, comptime reg: Reg, comptime soft: bool) vo
         },
         .namespace => {
             const n = (parseName(c.a(), z) catch return c.oom())[0];
-            if (s.nspByName(n)) |x| return api.resultInt64(ctx, x.oid);
+            if (s.nspByName(n) orelse s.nspByName(cutName(n))) |x| return api.resultInt64(ctx, x.oid);
             if (soft) return api.resultNull(ctx);
             api.resultErrorState(ctx, .of("3F000"), std.fmt.bufPrint(&buf, "schema \"{s}\" does not exist", .{n[0..@min(n.len, 100)]}) catch "schema does not exist");
         },

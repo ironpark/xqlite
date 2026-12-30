@@ -616,11 +616,42 @@ pub fn noticeLevel(db: *const Db) Stmt.Notice.Level {
     return engine.noticeLevel(db.conn.h);
 }
 
+/// Let the next statement of the open transaction see what other
+/// connections committed, if its isolation level does (PostgreSQL's READ
+/// COMMITTED); a transaction that has written keeps its lock. What a wire
+/// server does before it prepares a statement and before it runs one: a
+/// transaction that holds an old snapshot cannot wait for a lock
+/// (Stmt.acquireLocks()). Not while a statement runs.
+pub fn refreshSnapshot(db: *Db) void {
+    engine.refreshSnapshot(db.conn.h);
+}
+
+/// The transaction open is not one the client began (a wire server's
+/// implicit block of a script): PostgreSQL's BEGIN makes it the client's,
+/// COMMIT warns, and SAVEPOINT fails.
+pub fn setImplicit(db: *Db, implicit: bool) void {
+    db.conn.h.xq.implicit = implicit;
+}
+
+/// SAVEPOINT, RELEASE and ROLLBACK TO fail outside a transaction block, as
+/// PostgreSQL's (in its dialect).
+pub fn setStrictSavepoints(db: *Db) void {
+    db.conn.h.xq.strict_savepoints = true;
+}
+
 /// The types of the database (PostgreSQL's CREATE TYPE ... AS ENUM), as the
 /// connection's dialect numbers them (pg_type): what a protocol describes
 /// a column of one with. Allocated in `a`.
 pub fn userTypes(db: *const Db, a: std.mem.Allocator) Error![]const engine.UserType {
     return db.conn.check(engine.userTypes(db.conn.h, a));
+}
+
+/// The OID of table or view `table` of database `database` ("main",
+/// "temp", an attached one), as pg_class has it, in PostgreSQL's dialect;
+/// null in another, or for one it does not have. With a
+/// Stmt.columnSource(), what a RowDescription tells of a column.
+pub fn relationOid(db: *const Db, database: []const u8, table: []const u8) Error!?u32 {
+    return db.conn.check(engine.relationOid(db.conn.h, database, table));
 }
 
 /// Stop the statements running on this connection at their next check
@@ -673,6 +704,14 @@ pub fn lastError(db: *const Db) ?errors.ErrorInfo {
     return db.conn.lastError();
 }
 
+/// Whether a statement the caller runs as many (the wire server's COPY
+/// FROM STDIN) is past PostgreSQL's statement_timeout: called with 0 when
+/// it begins, then with what that returned; null: past it.
+pub fn statementTime(db: *const Db, deadline: i64) ?i64 {
+    if (deadline == 0) return engine.statementDeadline(db.conn.h);
+    return if (engine.monotonicUs() < deadline) deadline else null;
+}
+
 /// Change the busy timeout (see OpenOptions.busy_timeout_ms).
 pub fn setBusyTimeout(db: *Db, ms: u31) void {
     engine.busyTimeout(db.conn.h, ms);
@@ -699,10 +738,57 @@ pub fn carryCopies(db: *Db) void {
     db.conn.h.xq.postgres.carries_copies = true;
 }
 
+/// The connection is a session of a PostgreSQL server, whose others it
+/// shares advisory locks and notifications with (LISTEN, NOTIFY,
+/// pg_advisory_lock()), as the wire server's are: `peers` is its place
+/// there. Null leaves it: what the open transaction has pending is
+/// dropped, and the connection holds no lock. See
+/// src/dialect/postgres/peers.zig.
+pub fn setPeers(db: *Db, peers: ?pg_peers.Peers) void {
+    const s = &db.conn.h.xq.postgres.peers;
+    s.deinit(db.conn.h.gpa);
+    s.peers = peers;
+}
+
+pub const pg_peers = @import("../dialect/postgres/peers.zig");
+
+/// Whether interrupt() was called, and no statement started since: for
+/// who waits on the connection's behalf (pg_peers.Peers).
+pub fn interrupted(db: *const Db) bool {
+    return db.conn.h.is_interrupted.load(.monotonic);
+}
+
+/// A statement failed in the open transaction, and the caller lets it run
+/// nothing but ROLLBACK (PostgreSQL's aborted transaction): what the
+/// innermost savepoint, or the transaction, locked and has pending is
+/// given up now (pg_peers).
+pub fn transactionFailed(db: *Db) void {
+    if (comptime Dialect.postgres.built()) pg_peers.transactionFailed(db.conn.h);
+}
+
 /// What the connection's session changes in the text of values
 /// (display.text()): PostgreSQL's IntervalStyle as `SET` left it.
 pub fn displaySettings(db: *const Db) @import("display.zig").Settings {
     return .of(db.conn.h);
+}
+
+/// The error of readMoment().
+pub const BadMoment = struct { state: [5]u8, message: []const u8 };
+
+/// Text `z` of a parameter of type `t`, a date, a time or a timestamp
+/// (or a timestamptz[]), as PostgreSQL's input reads it in the session
+/// (its time zone, 'now'), in `a`: a timestamptz with its offset, so
+/// that it means the same wherever the statement reads it. Null for
+/// another type; error.Bad for text that is none, `bad` saying why.
+pub fn readMoment(db: *const Db, a: Allocator, t: @import("../sql/types.zig").Type, z: []const u8, bad: *BadMoment) error{ OutOfMemory, Bad }!?[]const u8 {
+    if (comptime !Dialect.postgres.built()) return null;
+    const dttz = @import("../dialect/postgres/dttz.zig");
+    var why: dttz.Bad = .{};
+    return dttz.readParameter(db.conn.h, a, t, z, &why) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        bad.* = .{ .state = why.state, .message = try a.dupe(u8, why.msg) };
+        return error.Bad;
+    };
 }
 
 /// PostgreSQL's settings of the session a client is told the value of,

@@ -209,6 +209,12 @@ pub const State = struct {
     /// SET autocommit went from off to on with a transaction open, which
     /// it commits (session.zig's set()).
     commit_due: bool = false,
+    /// @@transaction_read_only: what a transaction begins with, and
+    /// whether the open one, or the next, is READ ONLY (txn.zig);
+    /// `tx_begun`: it began, so that its end resets `tx_read_only`.
+    read_only: bool = false,
+    tx_read_only: bool = false,
+    tx_begun: bool = false,
 
     pub const stored_max = 8;
 

@@ -40,7 +40,51 @@ pub const Saved = struct {
     }
 };
 
+/// The OIDs of tables and views by "database\x00name" (owned), of the
+/// schemas of `stamp`.
+pub const RelationOids = struct {
+    stamp: u64 = 0,
+    map: std.StringHashMapUnmanaged(u32) = .empty,
+
+    pub fn clear(r: *RelationOids, gpa: std.mem.Allocator) void {
+        var it = r.map.keyIterator();
+        while (it.next()) |k| gpa.free(k.*);
+        r.map.clearRetainingCapacity();
+    }
+};
+
+/// The characteristics of a transaction (txn.zig).
+pub const Tx = struct {
+    isolation: @import("../../sql/command.zig").Command.Isolation = .read_committed,
+    read_only: bool = false,
+    deferrable: bool = false,
+    /// LOCK TABLE ... IN SHARE MODE: what it read stays as it is.
+    pinned: bool = false,
+};
+
+/// A parameter before a change in a savepoint, which ROLLBACK TO gives
+/// back: its value then and the one a commit would leave (Saved.commit).
+const Undo = struct {
+    /// The savepoints open at the change.
+    depth: u32,
+    name: []u8,
+    now: ?[]u8,
+    commit: ?[]u8,
+
+    pub fn deinit(u: *Undo, gpa: std.mem.Allocator) void {
+        gpa.free(u.name);
+        if (u.now) |z| gpa.free(z);
+        if (u.commit) |z| gpa.free(z);
+    }
+};
+
+const timeout = @import("timeout.zig");
+
 pub const State = struct {
+    /// The open transaction's characteristics; null outside one.
+    tx: ?Tx = null,
+    /// The changes of parameters in the open savepoints, in order.
+    undo: std.ArrayList(Undo) = .empty,
     /// Parameters set in this session, by name (lower case), as SHOW
     /// prints them; a parameter not here has its default.
     params: std.StringHashMapUnmanaged([]u8) = .empty,
@@ -51,6 +95,8 @@ pub const State = struct {
     /// *pgcatalog.Snapshot), and what releases it.
     catalog: ?*anyopaque = null,
     catalog_free: ?*const fn (gpa: std.mem.Allocator, p: *anyopaque) void = null,
+    /// The OIDs of the tables described last (pgcatalog.relationOid()).
+    relation_oids: RelationOids = .{},
     /// The regular expressions compiled last (a *regexp.Cache: the
     /// patterns that are no constant), and what releases them.
     regex_cache: ?*anyopaque = null,
@@ -69,6 +115,12 @@ pub const State = struct {
     /// while they run (a *rows.Store), and what releases them.
     dml_rows: ?*anyopaque = null,
     dml_rows_free: ?*const fn (gpa: std.mem.Allocator, p: *anyopaque) void = null,
+    /// The temporary functions (tempfunc.zig), and the DETAIL of the
+    /// unique violation the last call of one caught.
+    functions: std.StringHashMapUnmanaged([]u8) = .empty,
+    caught: ?[]u8 = null,
+    /// The DO blocks running, one in another (plpgsql.zig).
+    do_depth: u32 = 0,
     /// uuidv7()'s clock (pkg/uuid's Clock: each time is later than the
     /// last, so the session's uuids are in order).
     uuidv7_clock: @import("uuid").Clock = .{},
@@ -83,8 +135,20 @@ pub const State = struct {
     /// standard_conforming_strings: off, '...' strings take backslash
     /// escapes (the lexer's: driver.Options).
     standard_strings: bool = true,
+    /// TimeZone: what a timestamptz is read and shown in, null for UTC
+    /// (timezone.zig; one of `zones`).
+    zone: ?*const @import("datetime").tz.Zone = null,
+    /// The time zones looked up (timezone.zig), and what releases them.
+    zones: ?*anyopaque = null,
+    zones_free: ?*const fn (gpa: std.mem.Allocator, p: *anyopaque) void = null,
     /// client_min_messages: the lowest level of notice the client is sent.
     notice_level: NoticeLevel = .notice,
+    /// default_transaction_*: what a transaction begins with.
+    tx_defaults: Tx = .{},
+    /// statement_timeout and lock_timeout in milliseconds, 0: none
+    /// (timeout.zig).
+    statement_ms: u31 = 0,
+    lock_ms: u31 = 0,
     /// The parameters SET or SET LOCAL changed in the open transaction,
     /// by name, and the values they go back to when it ends (Saved).
     tx_saved: std.StringHashMapUnmanaged(Saved) = .empty,
@@ -96,19 +160,32 @@ pub const State = struct {
     /// The errors of the violations deferred, in order
     /// (setconstraints.note()).
     deferred_errors: std.ArrayList([:0]u8) = .empty,
+    /// The advisory locks held and the notifications pending, and the
+    /// server they are of (peers.zig).
+    peers: @import("peers.zig").State = .{},
 
     /// Forget the parameters set (RESET ALL).
     pub fn resetParams(s: *State, gpa: std.mem.Allocator) void {
         freeMap(gpa, &s.params);
-        s.refresh();
+        s.refresh(gpa);
     }
 
     /// The values of the parameters the dialect reads, from their text.
-    fn refresh(s: *State) void {
+    fn refresh(s: *State, gpa: std.mem.Allocator) void {
         s.version +%= 1;
         s.interval_style = IntervalStyle.parse(s.get("intervalstyle") orelse "") orelse .postgres;
         s.standard_strings = !std.mem.eql(u8, s.get("standard_conforming_strings") orelse "on", "off");
         s.notice_level = noticeLevel(s.get("client_min_messages") orelse "notice");
+        s.tx_defaults = @import("txn.zig").defaults(s);
+        s.statement_ms = @intCast(timeout.milliseconds(s.get("statement_timeout") orelse "0") orelse 0);
+        s.lock_ms = @intCast(timeout.milliseconds(s.get("lock_timeout") orelse "0") orelse 0);
+        if (comptime Dialect.postgres.built()) s.zone = zone: {
+            const name = s.get("timezone") orelse break :zone null;
+            if (std.mem.eql(u8, name, "UTC")) break :zone null;
+            // (session.zig looked it up before it stored the name, so it
+            // is in `zones`: nothing is allocated, nothing fails.)
+            break :zone @import("timezone.zig").find(gpa, s, name) catch null;
+        };
     }
 
     /// Whether intervals are read in IntervalStyle sql_standard (its
@@ -136,9 +213,15 @@ pub const State = struct {
 
     pub fn deinit(s: *State, gpa: std.mem.Allocator) void {
         s.clearSaved(gpa);
+        s.clearUndo(gpa);
         s.resetParams(gpa);
         freeMap(gpa, &s.reset_values);
+        if (s.zones) |p| if (s.zones_free) |f| f(gpa, p);
+        freeMap(gpa, &s.functions);
+        if (s.caught) |z| gpa.free(z);
         if (s.catalog) |p| if (s.catalog_free) |f| f(gpa, p);
+        s.relation_oids.clear(gpa);
+        s.relation_oids.map.deinit(gpa);
         if (s.regex_cache) |p| if (s.regex_cache_free) |f| f(gpa, p);
         if (s.cursors) |p| if (s.cursors_free) |f| f(gpa, p);
         if (s.prepared) |p| if (s.prepared_free) |f| f(gpa, p);
@@ -146,7 +229,13 @@ pub const State = struct {
         s.constraints.deinit(gpa);
         for (s.deferred_errors.items) |z| gpa.free(z);
         s.deferred_errors.deinit(gpa);
+        s.peers.deinit(gpa);
         s.* = .{};
+    }
+
+    /// Keep temporary function `name` (tempfunc.zig).
+    pub fn putFunction(s: *State, gpa: std.mem.Allocator, name: []const u8, def: []const u8) error{OutOfMemory}!void {
+        try put(gpa, &s.functions, name, def);
     }
 
     /// The value of parameter `name` set in this session (or given at
@@ -162,11 +251,11 @@ pub const State = struct {
                 gpa.free(kv.key);
                 gpa.free(kv.value);
             }
-            s.refresh();
+            s.refresh(gpa);
             return;
         };
         try put(gpa, &s.params, name, v);
-        s.refresh();
+        s.refresh(gpa);
     }
 
     fn put(gpa: std.mem.Allocator, m: *std.StringHashMapUnmanaged([]u8), name: []const u8, v: []const u8) error{OutOfMemory}!void {
@@ -214,6 +303,24 @@ pub const State = struct {
             e.value_ptr.deinit(gpa);
         }
         m.deinit(gpa);
+    }
+
+    /// Before parameter `name` (touch()ed: `saved`) changes with `depth`
+    /// savepoints open: what ROLLBACK TO one of them gives back.
+    pub fn note(s: *State, gpa: std.mem.Allocator, depth: u32, name: []const u8, saved: *const Saved) error{OutOfMemory}!void {
+        if (depth == 0) return;
+        try s.undo.ensureUnusedCapacity(gpa, 1);
+        const key = try gpa.dupe(u8, name);
+        errdefer gpa.free(key);
+        const now: ?[]u8 = if (s.params.get(name)) |v| try gpa.dupe(u8, v) else null;
+        errdefer if (now) |v| gpa.free(v);
+        const commit: ?[]u8 = if (saved.commit) |v| try gpa.dupe(u8, v) else null;
+        s.undo.appendAssumeCapacity(.{ .depth = depth, .name = key, .now = now, .commit = commit });
+    }
+
+    pub fn clearUndo(s: *State, gpa: std.mem.Allocator) void {
+        for (s.undo.items) |*u| u.deinit(gpa);
+        s.undo.clearAndFree(gpa);
     }
 
     fn clearSaved(s: *State, gpa: std.mem.Allocator) void {
@@ -292,6 +399,7 @@ pub fn inTransactionBlock(db: *const Sqlite3) bool {
 }
 
 const Sqlite3 = @import("../../sql/sqlite_int.zig").Sqlite3;
+const Dialect = @import("../dialect.zig").Dialect;
 
 test "splitPath" {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);

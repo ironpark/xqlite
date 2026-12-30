@@ -136,6 +136,7 @@ fn extendFJMatch(p: *Parse, list: *?*ExprList, match: *SrcItem, i_column: i16) O
     new.i_column = i_column;
     new.y = .{ .tab = match.s_tab };
     new.flags.CanBeNull = true;
+    if (typing.active(p.db)) try typeColumn(p, match, new);
     list.* = try expr_mod.listAppend(p, list.*, new);
 }
 
@@ -517,6 +518,10 @@ fn lookupName(p: *Parse, zdb_arg: ?[]const u8, tab: ?[]const u8, right: *const E
 /// table); a column of a table of SQLite's or a rowid of none.
 fn typeColumn(p: *Parse, m: *const SrcItem, e: *Expr) Oom!void {
     if (m.fg.is_nested_from) return;
+    if (m.xq_anchor) |s| {
+        if (e.i_column >= 0) e.xq_type = try typing.columnOf(p, s, @intCast(e.i_column));
+        return;
+    }
     if (e.i_column < 0) {
         // The rowid: of the INTEGER PRIMARY KEY's type, if it has one.
         if (m.fg.is_subquery) return;
@@ -545,6 +550,8 @@ pub fn tableColumnType(p: *Parse, t: *Table, i: usize) Oom!typing.TypeId {
     const meta = catalog.metaCached(t) orelse return typing.unknown;
     const c = meta.column(t.cols[i].name()) orelse return typing.unknown;
     const z = c.decl_type orelse return typing.unknown;
+    // (A scale the spelling does not tell: catalog.Key.scale.)
+    if (c.shown_scale) return p.db.xq.types.addType(p.db.gpa, meta.dialect, c.type, z);
     return typing.intern(p.db, meta.dialect, z);
 }
 
@@ -598,6 +605,7 @@ fn lookupNameEnd(p: *Parse, top: *NameContext, matched: *NameContext, cnt: i32, 
 /// RIGHT or FULL JOIN in PostgreSQL's FROM) sees only the terms before
 /// it, which lateralRefOk() checks.
 fn resolveTabFuncArgs(nc: *NameContext, item: *SrcItem, i: usize) error{ParseFailed}!void {
+    defer if (typing.active(nc.parse.db)) typing.tableParams(nc, item.name, item.u1.func_arg);
     if (!item.fg.xq_lateral) return resolveExprListNames(nc, item.u1.func_arg);
     var lateral = nc.*;
     lateral.xq_n_src = i;
@@ -1282,6 +1290,27 @@ fn resolveSelectStepImpl(w: *Walker, s_arg: *Select) Oom!WRC {
     var s_opt: ?*Select = s_arg;
     while (s_opt) |s| {
         std.debug.assert(s.sel_flags.Expanded);
+        // xqlite: in a typed dialect the terms of a recursive query that
+        // are not come before those that are, whose columns are of their
+        // types (SrcItem.xq_anchor).
+        if (typing.active(db)) {
+            if (s.sel_flags.Resolved and s != s_arg) {
+                s_opt = s.prior;
+                n_compound += 1;
+                continue;
+            }
+            if (s.sel_flags.Recursive) {
+                var anchor = s;
+                while (anchor.sel_flags.Recursive) anchor = anchor.prior orelse break;
+                if (!anchor.sel_flags.Resolved and anchor != s) {
+                    if (try resolveSelectStepImpl(w, anchor) == WRC.Abort) return WRC.Abort;
+                    if (s.prior == anchor and s.e_list.?.len() != anchor.e_list.?.len()) {
+                        select_mod.selectWrongNumTermsError(p, s);
+                        return WRC.Abort;
+                    }
+                }
+            }
+        }
         s.sel_flags.Resolved = true;
 
         // LIMIT and OFFSET may not refer to any names.
@@ -1362,6 +1391,7 @@ fn resolveSelectStepImpl(w: *Walker, s_arg: *Select) Oom!WRC {
         nc.nc_flags.Where = true;
         resolveExprNames(&nc, s.where) catch return WRC.Abort;
         nc.nc_flags.Where = false;
+        if (typing.active(db)) for ([_]?*Expr{ s.having, s.where }) |x| try typing.condition(p, x);
 
         // Arguments of table-valued functions.
         if (!args_first) for (s.src.?.slice(), 0..) |*item, i| {

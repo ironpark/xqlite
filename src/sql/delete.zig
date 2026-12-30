@@ -90,6 +90,36 @@ pub fn isReadOnly(p: *Parse, t: *Table, trig: ?*Trigger) bool {
     return false;
 }
 
+/// The b-trees of `t`, of database `i_db`, cleared: OP_Clear of the table
+/// counts the rows it removes, and adds them to `mem_cnt` if there is one.
+fn codeClear(p: *Parse, v: *Vdbe, t: *Table, i_db: usize, mem_cnt: Reg) void {
+    build.tableLock(p, @intCast(i_db), t.tnum, true, t.name);
+    if (t.hasRowid()) {
+        _ = aux.emitStr5(v, .Clear, .{ t.tnum, i_db, mem_cnt }, t.name, .{ .nchange = true });
+    }
+    var idx_opt = t.index;
+    while (idx_opt) |ix| : (idx_opt = ix.next) {
+        if (ix.isPrimaryKey() and !t.hasRowid()) {
+            _ = aux.emit5(v, .Clear, .{ ix.tnum, i_db, mem_cnt }, .{ .nchange = true });
+        } else {
+            _ = aux.emit(v, .Clear, .{ ix.tnum, i_db });
+        }
+    }
+}
+
+/// xqlite: empty the ordinary table `t` (one of several of the
+/// statement), its triggers not fired and its foreign keys not looked at:
+/// PostgreSQL's TRUNCATE.
+pub fn clearTable(p: *Parse, t: *Table) void {
+    if (p.n_err != 0 or isReadOnly(p, t, null)) return;
+    const i_db: usize = @intCast(prepare.schemaToIndex(p.db, t.schema));
+    if (auth.check(p, auth.Code.DELETE, t.name, null, p.db.dbs.items[i_db].name) != auth.OK) return;
+    const v = build.getVdbe(p) orelse return;
+    aux.countChanges(v);
+    build.beginWriteOperation(p, true, i_db);
+    codeClear(p, v, t, i_db, .none);
+}
+
 /// Port of sqlite3DeleteFrom(): DELETE FROM `tab_list` WHERE `where`.
 pub fn deleteFrom(p: *Parse, tab_list: ?*SrcList, where: ?*Expr, order_by: ?*ExprList, limit: ?*Expr) void {
     if (p.syntax_only) return;
@@ -149,20 +179,7 @@ fn deleteFromImpl(p: *Parse, tab_list: *SrcList, where: ?*Expr) Oom!void {
 
     if (rcauth == auth.OK and where == null and !b_complex and !t.isVirtual()) {
         // Without a WHERE clause the b-trees are just cleared.
-        build.tableLock(p, @intCast(i_db), t.tnum, true, t.name);
-        // OP_Clear of the table counts the rows it removes, and adds
-        // them to mem_cnt if there is one.
-        if (t.hasRowid()) {
-            _ = aux.emitStr5(v, .Clear, .{ t.tnum, i_db, mem_cnt }, t.name, .{ .nchange = true });
-        }
-        idx_opt = t.index;
-        while (idx_opt) |ix| : (idx_opt = ix.next) {
-            if (ix.isPrimaryKey() and !t.hasRowid()) {
-                _ = aux.emit5(v, .Clear, .{ ix.tnum, i_db, mem_cnt }, .{ .nchange = true });
-            } else {
-                _ = aux.emit(v, .Clear, .{ ix.tnum, i_db });
-            }
-        }
+        codeClear(p, v, t, i_db, mem_cnt);
     } else {
         var wcf: WHERE = .{ .ONEPASS_DESIRED = true, .DUPLICATES_OK = true };
         if (nc.nc_flags.Subquery) b_complex = true;

@@ -464,7 +464,10 @@ fn deprecateEof(h: *const Handler) bool {
 fn status(h: *Handler) u16 {
     if (!h.logged_in) return c.Status.autocommit;
     var s: u16 = if (h.session.db.raw().xq.mariadb.autocommit) c.Status.autocommit else 0;
-    if (h.session.status() != .idle) s |= c.Status.in_trans;
+    if (h.session.status() != .idle) {
+        s |= c.Status.in_trans;
+        if (h.session.db.raw().xq.mariadb.tx_read_only) s |= c.Status.in_trans_readonly;
+    }
     if (h.session.db.raw().xq.mariadb.sql_mode.has(.NO_BACKSLASH_ESCAPES)) s |= c.Status.no_backslash_escapes;
     return s;
 }

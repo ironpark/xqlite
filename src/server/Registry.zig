@@ -19,7 +19,12 @@ entries: std.AutoHashMapUnmanaged(u32, Entry) = .empty,
 /// before they wrap).
 last_id: u32 = 0,
 
-const Entry = struct { session: *Session, ticket: Ticket };
+const Entry = struct { session: *Session, ticket: Ticket, on_cancel: ?OnCancel = null };
+
+/// What else to call when a session's statement is canceled, on the
+/// thread that cancels: for a protocol whose sessions wait for something
+/// but the engine (PostgreSQL's advisory locks).
+pub const OnCancel = struct { ctx: *anyopaque, f: *const fn (ctx: *anyopaque) void };
 
 /// What a session is known by. The protocols send it to their client
 /// (PostgreSQL's BackendKeyData, MySQL's connection id, TDS's SPID).
@@ -69,6 +74,13 @@ pub fn remove(r: *Registry, id: u32) void {
     _ = r.entries.remove(id);
 }
 
+/// Call `c` too when session `id` is canceled, from now on; null: no more.
+pub fn onCancel(r: *Registry, id: u32, c: ?OnCancel) void {
+    r.mutex.lockUncancelable(r.io);
+    defer r.mutex.unlock(r.io);
+    if (r.entries.getPtr(id)) |e| e.on_cancel = c;
+}
+
 /// Cancel the statement running in session `id` (Session.cancel()), if
 /// there is that session and `key` is its key or null (a request that
 /// needs none, such as KILL QUERY from an authenticated session). Returns
@@ -80,6 +92,7 @@ pub fn cancel(r: *Registry, id: u32, key: ?u32) bool {
     if (key) |k| if (k != e.ticket.key) return false;
     // Under the lock, so that the session is not closed meanwhile.
     e.session.cancel();
+    if (e.on_cancel) |c| c.f(c.ctx);
     return true;
 }
 

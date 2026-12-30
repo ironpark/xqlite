@@ -30,7 +30,7 @@ const Violation = @import("../dialect.zig").Violation;
 const Allocator = std.mem.Allocator;
 const Oom = error{OutOfMemory};
 const Ddl = ddl.Ddl;
-const Error = alter.Error;
+pub const Error = alter.Error;
 const Expr = tree.Expr;
 const eql = std.mem.eql;
 const nowhere = alter.nowhere;
@@ -96,6 +96,9 @@ fn declIn(a: Allocator, cols: []const tree.ColumnDef, name: []const u8) Oom!?Dec
 fn assignable(from: Decl, to: Decl) bool {
     // (The bytes of a numeric or a uuid are those of the value stored.)
     if (from.logical == .bytes) return true;
+    // An array becomes only text or another array.
+    if (from.logical == .array and to.known()) return typing.isString(to.logical);
+    if (to.logical == .array and from.known()) return false;
     if (!from.known() or !to.known() or from.logical == to.logical) return true;
     if (typing.isString(to.logical)) return true;
     if (typing.isNumber(from.logical) and typing.isNumber(to.logical)) return true;
@@ -177,6 +180,11 @@ fn mutable(d: *Ddl, e: *const Expr) bool {
             // SQLite's date functions are of 'now' (as now() is one).
             if (def.func_flags.SLOCHNG) for (f.args) |x| if (x.kind == .string and std.ascii.eqlIgnoreCase(x.kind.string, "now")) return true;
         }
+    }
+    // A cast that reads the session's time zone (dttz.zig).
+    if (e.kind == .cast and e.kind.cast.mode == .func) {
+        const p = d.l.p;
+        if (callback.findFunction(p.db, e.kind.cast.mode.func, 1, p.db.enc, false)) |def| if (!def.func_flags.CONSTANT) return true;
     }
     var it = tree.Children.of(e);
     while (it.next()) |x| if (mutable(d, x)) return true;
@@ -323,13 +331,23 @@ pub fn setType(d: *Ddl, t: alter.Target, col: usize, def: tree.ColumnDef, using:
     if (using) |e| {
         try plain(d, e, .using);
         _ = try typeOf(d, e, try fromTable(a, t.schema, t.tab.name), t.tab.name);
-    } else if (try declOf(d, t.tab, name)) |from| if (!assignable(from, to)) {
+    } else if (try declOf(d, t.tab, name)) |from| if (!assignable(from, to) or (eql(u8, from.name, "bytea") and to.known() and to.logical != .bytes and !typing.isString(to.logical))) {
         const generated = t.tab.cols[col].col_flags.intersects(int.COLFLAG.GENERATED);
         return d.l.failFields(nowhere, .of("42804"), .{
             .message = try std.fmt.allocPrint(a, "{s} \"{s}\" cannot be cast automatically to type {s}", .{ if (generated) "generation expression for column" else "column", name, to.name }),
             .hint = if (generated) null else try std.fmt.allocPrint(a, "You might need to specify \"USING {s}::{s}\".", .{ try @import("pgcatalog.zig").quoteIdent(a, name), def.decl_type.? }),
         });
     };
+}
+
+/// Fail if default `e` of column `name` cannot be assigned to the type the
+/// column gets, `to` (a DEFAULT is converted without USING); whether it is
+/// of that type already.
+pub fn convertible(d: *Ddl, name: []const u8, e: *Expr, to: []const u8) Error!bool {
+    const t: Decl = .of(try Decl.bare(d.l.p.arena, to));
+    const f = try typeOf(d, e, &.{}, "") orelse return false;
+    if (!assignable(f, t)) return d.l.failState(nowhere, .of("42804"), "default for column \"{s}\" cannot be cast automatically to type {s}", .{ name, t.name });
+    return std.mem.eql(u8, f.name, t.name);
 }
 
 /// The foreign keys of column `col` of `t` and those that refer to it,
@@ -611,10 +629,27 @@ pub fn index(d: *Ddl, ci: *const tree.CreateIndex) Error!void {
         try plain(d, e, .predicate);
         try boolean(d, e, try typeOf(d, e, from, ci.table.text), "WHERE");
     }
-    for (ci.items) |it| if (it.expr.kind != .column) {
-        try plain(d, it.expr, .index);
-        _ = try typeOf(d, it.expr, from, ci.table.text);
-    };
+    const indexopts = @import("indexopts.zig");
+    const o: indexopts.Options = if (ci.note) |n| try indexopts.parse(a, n) else .{};
+    for (ci.items, 0..) |it, i| {
+        if (it.expr.kind != .column) try plain(d, it.expr, .index);
+        const t = try typeOf(d, it.expr, from, ci.table.text) orelse continue;
+        // The operator class: the method's default one of the type, or
+        // that named (ResolveOpClass()).
+        const class = if (i < o.items.len) o.items[i].class else null;
+        const method = @tagName(o.method);
+        const array = std.mem.endsWith(u8, t.name, "[]");
+        if (class) |c| {
+            const needs: ?[]const u8 = if (std.mem.startsWith(u8, c, "jsonb_")) "jsonb" else null;
+            if (if (needs) |n| !std.mem.eql(u8, t.name, n) else std.mem.eql(u8, c, "array_ops") and !array)
+                return d.l.failState(nowhere, .of("42804"), "operator class \"{s}\" does not accept data type {s}", .{ c, t.name });
+        } else if (if (o.method == .gin) !array and !std.mem.eql(u8, t.name, "jsonb") else std.mem.eql(u8, t.name, "json")) {
+            return d.l.failFields(nowhere, .of("42704"), .{
+                .message = try std.fmt.allocPrint(a, "data type {s} has no default operator class for access method \"{s}\"", .{ t.name, method }),
+                .hint = "You must specify an operator class for the index or define a default operator class for the data type.",
+            });
+        }
+    }
     if (ci.where) |e| if (mutable(d, e)) return d.l.failState(nowhere, .of("42P17"), "functions in index predicate must be marked IMMUTABLE", .{});
     for (ci.items) |it| if (mutable(d, it.expr)) return d.l.failState(nowhere, .of("42P17"), "functions in index expression must be marked IMMUTABLE", .{});
 }

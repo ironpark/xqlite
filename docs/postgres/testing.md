@@ -43,6 +43,9 @@ zig-out/bin/xqt dialect-diff pg
 
 # 특정 케이스 파일만 지정 실행
 zig-out/bin/xqt dialect-diff pg tools/dialect/pg-array-cases.txt
+# ORM과 마이그레이션 도구가 보내는 문장, 그 도구들이 읽는 카탈로그
+zig-out/bin/xqt dialect-diff pg tools/dialect/pg-orm-stmt-cases.txt
+zig-out/bin/xqt dialect-diff pg tools/dialect/pg-orm-catalog-cases.txt
 ```
 
 ### 2.3 SQLite 상호운용성 검증 (`interop`)

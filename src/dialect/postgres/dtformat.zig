@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const calendar = @import("datetime").calendar;
+const tz = @import("datetime").tz;
 const ivl = @import("datetime").interval;
 const numformat = @import("numformat.zig");
 
@@ -541,12 +542,22 @@ const Tm = struct {
     gmtoff: i64 = 0,
 };
 
+/// What the clocks of a timestamptz's zone show: the zone's abbreviation
+/// and its offset, seconds east of UTC.
+pub const Shown = struct { abbr: []const u8 = "UTC", off: i64 = 0 };
+
 const ToChar = struct { tm: Tm = .{}, fsec: i64 = 0, tzn: ?[]const u8 = null };
 
 /// to_char(timestamp/timestamptz/date, fmt). `us`: microseconds since
 /// 1970-01-01 00:00 UTC (a date is midnight). tz: whether timestamptz.
 /// An empty `fmt` gives "" (PostgreSQL's NULL is the caller's).
-pub fn timestampToChar(a: Allocator, us: i64, tz: bool, fmt: Template, diag: *Diag) Error![]u8 {
+pub fn timestampToChar(a: Allocator, us: i64, with_tz: bool, fmt: Template, diag: *Diag) Error![]u8 {
+    return timestampToCharIn(a, us, if (with_tz) .{} else null, fmt, diag);
+}
+
+/// timestampToChar() of the local time `us` of a zone (null: a timestamp
+/// without one).
+pub fn timestampToCharIn(a: Allocator, us: i64, zone: ?Shown, fmt: Template, diag: *Diag) Error![]u8 {
     // timestamp2tm()
     const dt = std.math.sub(i64, us, epoch_shift) catch
         return fail(a, diag, datetime_out_of_range, "timestamp out of range", .{});
@@ -573,7 +584,10 @@ pub fn timestampToChar(a: Allocator, us: i64, tz: bool, fmt: Template, diag: *Di
     const thisdate = date2j(ymd.year, ymd.mon, ymd.mday);
     in.tm.wday = @intCast(@rem(thisdate + 1, 7));
     in.tm.yday = thisdate - date2j(ymd.year, 1, 1) + 1;
-    if (tz) in.tzn = "UTC";
+    if (zone) |z| {
+        in.tzn = z.abbr;
+        in.tm.gmtoff = z.off;
+    }
     return format(a, fmt, false, &in, diag);
 }
 
@@ -837,6 +851,7 @@ const FromChar = struct {
     has_tz: bool = false,
     /// Of a TZ abbreviation, seconds east of UTC.
     gmtoffset: i32 = 0,
+    abbr: []const u8 = "",
 };
 
 /// PostgreSQL's default time zone abbreviations (pg_timezone_abbrevs),
@@ -893,6 +908,91 @@ const zone_abbrevs = std.StaticStringMap(i32).initComptime(.{
     .{ "yekt", 18000 },  .{ "z", 0 },          .{ "zulu", 0 },
 });
 
+/// The abbreviations of the default list that stand for a zone, whose
+/// offset at the time read is what they mean ("@ref" lines and names of
+/// the timezonesets files); zone_abbrevs has their latest.
+const abbrev_zones = std.StaticStringMap([]const u8).initComptime(.{
+    .{ "amst", "Asia/Yerevan" },
+    .{ "anast", "Asia/Anadyr" },
+    .{ "anat", "Asia/Anadyr" },
+    .{ "arst", "America/Argentina/Buenos_Aires" },
+    .{ "art", "America/Argentina/Buenos_Aires" },
+    .{ "azst", "Asia/Baku" },
+    .{ "azt", "Asia/Baku" },
+    .{ "ckt", "Pacific/Rarotonga" },
+    .{ "clt", "America/Santiago" },
+    .{ "davt", "Antarctica/Davis" },
+    .{ "easst", "Pacific/Easter" },
+    .{ "east", "Pacific/Easter" },
+    .{ "fkst", "Atlantic/Stanley" },
+    .{ "fkt", "Atlantic/Stanley" },
+    .{ "gest", "Asia/Tbilisi" },
+    .{ "get", "Asia/Tbilisi" },
+    .{ "gyt", "America/Guyana" },
+    .{ "iot", "Indian/Chagos" },
+    .{ "irkst", "Asia/Irkutsk" },
+    .{ "irkt", "Asia/Irkutsk" },
+    .{ "kgt", "Asia/Bishkek" },
+    .{ "kost", "Pacific/Kosrae" },
+    .{ "krast", "Asia/Krasnoyarsk" },
+    .{ "krat", "Asia/Krasnoyarsk" },
+    .{ "lhdt", "Australia/Lord_Howe" },
+    .{ "lint", "Pacific/Kiritimati" },
+    .{ "lkt", "Asia/Colombo" },
+    .{ "magst", "Asia/Magadan" },
+    .{ "magt", "Asia/Magadan" },
+    .{ "mawt", "Antarctica/Mawson" },
+    .{ "msk", "Europe/Moscow" },
+    .{ "novst", "Asia/Novosibirsk" },
+    .{ "novt", "Asia/Novosibirsk" },
+    .{ "nut", "Pacific/Niue" },
+    .{ "omsst", "Asia/Omsk" },
+    .{ "omst", "Asia/Omsk" },
+    .{ "petst", "Asia/Kamchatka" },
+    .{ "pett", "Asia/Kamchatka" },
+    .{ "pyt", "America/Asuncion" },
+    .{ "sgt", "Asia/Singapore" },
+    .{ "tkt", "Pacific/Fakaofo" },
+    .{ "tmt", "Asia/Ashgabat" },
+    .{ "ulat", "Asia/Ulaanbaatar" },
+    .{ "vet", "America/Caracas" },
+    .{ "vlast", "Asia/Vladivostok" },
+    .{ "vlat", "Asia/Vladivostok" },
+    .{ "volt", "Europe/Volgograd" },
+    .{ "yakst", "Asia/Yakutsk" },
+    .{ "yakt", "Asia/Yakutsk" },
+    .{ "yekt", "Asia/Yekaterinburg" },
+});
+
+/// The zone that abbreviation `name` (in any case) stands for, null if it
+/// is one offset or none.
+pub fn abbrevZone(name: []const u8) ?[]const u8 {
+    var low: [abbrev_zones.max_len]u8 = undefined;
+    if (name.len > low.len) return null;
+    return abbrev_zones.get(std.ascii.lowerString(&low, name));
+}
+
+/// The names of the default list (pg_timezone_abbrevs), in lower case and
+/// sorted.
+pub fn abbrevNames() []const []const u8 {
+    return zone_abbrevs.keys();
+}
+
+/// Whether the default list says that `name` (in lower case) is of
+/// daylight saving time.
+pub fn abbrevIsDst(name: []const u8) bool {
+    return dst_abbrevs.has(name);
+}
+
+const dst_abbrevs = std.StaticStringMap(void).initComptime(.{
+    .{"akdt"},   .{"brst"},  .{"cdt"},    .{"clst"},  .{"edt"},  .{"egst"},   .{"fnst"},  .{"mdt"},    .{"ndt"},
+    .{"pdt"},    .{"pmdt"},  .{"pyst"},   .{"uyst"},  .{"wgst"}, .{"almst"},  .{"idt"},   .{"kdt"},    .{"kgst"},
+    .{"pkst"},   .{"ulast"}, .{"uzst"},   .{"yekst"}, .{"adt"},  .{"azost"},  .{"acsst"}, .{"acdt"},   .{"aesst"},
+    .{"aedt"},   .{"awsst"}, .{"cadt"},   .{"sadt"},  .{"wadt"}, .{"wdt"},    .{"bst"},   .{"bdst"},   .{"cest"},
+    .{"cetdst"}, .{"eest"},  .{"eetdst"}, .{"mest"},  .{"mesz"}, .{"metdst"}, .{"msd"},   .{"wetdst"}, .{"must"},
+    .{"chadt"},  .{"fjst"},  .{"nzdt"},
+});
+
 /// The offset (seconds east of UTC) of zone abbreviation `name` (in any
 /// case), null if it is none.
 pub fn zoneAbbrev(name: []const u8) ?i32 {
@@ -902,12 +1002,14 @@ pub fn zoneAbbrev(name: []const u8) ?i32 {
 }
 
 /// DecodeTimezoneAbbrevPrefix(): the longest zone abbreviation that `s`
-/// starts with (of its first letters, at most 10), and its offset.
-fn zoneAbbrevPrefix(s: []const u8) ?struct { len: usize, offset: i32 } {
+/// starts with (of its first letters, at most 10), and its offset; the
+/// session's zone's own come first.
+fn zoneAbbrevPrefix(zone: ?*const tz.Zone, s: []const u8) ?struct { len: usize, offset: i32 } {
     var low: [10]u8 = undefined;
     var len: usize = 0;
     while (len < low.len and len < s.len and std.ascii.isAlphabetic(s[len])) : (len += 1) low[len] = std.ascii.toLower(s[len]);
     while (len > 0) : (len -= 1) {
+        if (zone) |z| if (z.abbreviation(low[0..len], 0)) |x| return .{ .len = len, .offset = x.off };
         if (zone_abbrevs.get(low[0..len])) |offset| return .{ .len = len, .offset = offset };
     }
     return null;
@@ -916,6 +1018,7 @@ fn zoneAbbrevPrefix(s: []const u8) ?struct { len: usize, offset: i32 } {
 /// The parse of DCH_from_char(): the input and the position in it.
 const Parser = struct {
     a: Allocator,
+    zone: ?*const tz.Zone = null,
     diag: *Diag,
     in: []const u8,
     s: usize = 0,
@@ -1127,9 +1230,10 @@ const Parser = struct {
                 },
                 .tz, .TZ, .OF => zone: {
                     if (n.key.id != .OF) {
-                        if (zoneAbbrevPrefix(p.in[p.s..])) |z| {
+                        if (zoneAbbrevPrefix(p.zone, p.in[p.s..])) |z| {
                             o.has_tz = true;
                             o.gmtoffset = z.offset;
+                            o.abbr = p.in[p.s..][0..z.len];
                             o.tzsign = 0; // drops an earlier TZH/TZM
                             p.s += z.len;
                             break :zone;
@@ -1330,6 +1434,8 @@ const Parsed = struct {
     fsec: i32 = 0,
     /// Seconds west of UTC (PostgreSQL's sign), if the input had a zone.
     tz: ?i32 = null,
+    /// The abbreviation of the zone `tz` is of, "" for an offset.
+    abbr: []const u8 = "",
     /// FF1-FF6's precision, or 0.
     fprec: i32 = 0,
 };
@@ -1340,8 +1446,8 @@ fn fieldOverflow(a: Allocator, diag: *Diag, input: []const u8) Error {
 
 /// do_to_timestamp(): the input read with the template, into a date, a
 /// time and a zone.
-fn doToTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) Error!Parsed {
-    var p: Parser = .{ .a = a, .diag = diag, .in = input, .nodes = fmt.nodes };
+fn doToTimestamp(a: Allocator, zone: ?*const tz.Zone, input: []const u8, fmt: Template, diag: *Diag) Error!Parsed {
+    var p: Parser = .{ .a = a, .zone = zone, .diag = diag, .in = input, .nodes = fmt.nodes };
     try p.run();
     var f = p.out;
     var tm: Parsed = .{};
@@ -1508,6 +1614,7 @@ fn doToTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) Er
         tm.tz = if (f.tzsign > 0) -off else off;
     } else if (f.has_tz) {
         tm.tz = -f.gmtoffset;
+        tm.abbr = f.abbr;
     }
     return tm;
 }
@@ -1515,7 +1622,15 @@ fn doToTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) Er
 /// to_timestamp(text, fmt): microseconds since 1970-01-01 00:00 UTC.
 /// Without a zone in the input, the time is UTC.
 pub fn toTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) Error!i64 {
-    const tm = try doToTimestamp(a, input, fmt, diag);
+    return toTimestampIn(a, null, {}, input, fmt, diag);
+}
+
+/// toTimestamp() where the session's zone is `zone` (null for UTC): the
+/// zone of a time without one. `offsetOf(ctx, abbr, local)` is the offset
+/// (seconds east of UTC) of abbreviation `abbr` ("": of the zone) at a
+/// local time; not called without a zone.
+pub fn toTimestampIn(a: Allocator, zone: ?*const tz.Zone, ctx: anytype, input: []const u8, fmt: Template, diag: *Diag) Error!i64 {
+    const tm = try doToTimestamp(a, zone, input, fmt, diag);
     const range = struct {
         fn err(al: Allocator, d: *Diag) Error {
             return fail(al, d, datetime_out_of_range, "timestamp out of range", .{});
@@ -1527,7 +1642,11 @@ pub fn toTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) 
     const time = ((@as(i64, tm.hour) * 60 + tm.min) * 60 + tm.sec) * usecs_per_sec + tm.fsec;
     var result = std.math.mul(i64, date, usecs_per_day) catch return range(a, diag);
     result = std.math.add(i64, result, time) catch return range(a, diag);
-    result -= -@as(i64, tm.tz orelse 0) * usecs_per_sec;
+    var west: i64 = tm.tz orelse 0;
+    if (@TypeOf(ctx) != void and (tm.tz == null or tm.abbr.len > 0)) {
+        if (try ctx.offsetOf(tm.abbr, result + epoch_shift)) |east| west = -east;
+    }
+    result += west * usecs_per_sec;
     if (result < min_timestamp or result >= end_timestamp) return range(a, diag);
     // AdjustTimestampForTypmod(): round to the precision of FFn.
     if (tm.fprec > 0 and tm.fprec < 6) {
@@ -1546,7 +1665,7 @@ pub fn toTimestamp(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) 
 
 /// to_date(text, fmt): days since 1970-01-01.
 pub fn toDate(a: Allocator, input: []const u8, fmt: Template, diag: *Diag) Error!i64 {
-    const tm = try doToTimestamp(a, input, fmt, diag);
+    const tm = try doToTimestamp(a, null, input, fmt, diag);
     if (!validJulian(tm.year, tm.mon))
         return fail(a, diag, datetime_out_of_range, "date out of range: \"{s}\"", .{input});
     const result = date2j(tm.year, tm.mon, tm.mday) - postgres_epoch_jdate;
@@ -1564,11 +1683,11 @@ fn ts(y: i64, mo: i64, d: i64, h: i64, mi: i64, s: i64, us: i64) i64 {
     return ((calendar.daysFromCivil(y, mo, d) * 24 + h) * 60 + mi) * 60 * usecs_per_sec + s * usecs_per_sec + us;
 }
 
-fn expectChar(us: i64, tz: bool, fmt: []const u8, want: []const u8) !void {
+fn expectChar(us: i64, with_tz: bool, fmt: []const u8, want: []const u8) !void {
     var diag: Diag = .{};
     const t = try parse(testing.allocator, fmt);
     defer t.deinit(testing.allocator);
-    const got = timestampToChar(testing.allocator, us, tz, t, &diag) catch |e| {
+    const got = timestampToChar(testing.allocator, us, with_tz, t, &diag) catch |e| {
         std.debug.print("to_char({s}): {s}\n", .{ fmt, diag.fields.message });
         testing.allocator.free(diag.fields.message);
         return e;

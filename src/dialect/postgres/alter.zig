@@ -48,6 +48,8 @@ const depend = @import("depend.zig");
 const sequences = @import("sequences.zig");
 const naming = @import("names.zig");
 const ddlcheck = @import("ddlcheck.zig");
+const defaults = @import("defaults.zig");
+const parser = @import("parser.zig");
 
 const Parse = int.Parse;
 const TK = int.TK;
@@ -137,12 +139,21 @@ fn setColumn(d: *Ddl, schema: []const u8, i_db: usize, table: []const u8, col: [
 
 /// Fail the statement when it runs if `cond` (SQLite text over the
 /// table) holds for a row: with `msg` and result code `rc` (whose
-/// SQLSTATE the server sends).
-fn failIfAny(d: *Ddl, t: Target, cond: []const u8, msg: []const u8, rc: i32) Error!void {
-    build.nestedParse(d.l.p, "SELECT sqlite_fail(%Q, %d) FROM \"%w\".\"%w\" WHERE %s", &.{
-        .{ .str = msg }, .{ .int = rc }, .{ .str = t.schema }, .{ .str = t.tab.name }, .{ .str = cond },
+/// SQLSTATE the server sends), about column `col` or constraint `cname`.
+fn failIfAny(d: *Ddl, t: Target, cond: []const u8, msg: []const u8, rc: i32, col: ?[]const u8, cname: ?[]const u8) Error!void {
+    const n = try namesOf(d, t, if (col != null) .not_null else .check, col orelse cname.?);
+    build.nestedParse(d.l.p, "SELECT sqlite_fail(%Q, %d, NULL, %Q, %Q, %Q, %Q) FROM \"%w\".\"%w\" WHERE %s", &.{
+        .{ .str = msg },      .{ .int = rc },         .{ .str = n.schema }, .{ .str = n.table }, .{ .str = n.column }, .{ .str = n.constraint },
+        .{ .str = t.schema }, .{ .str = t.tab.name }, .{ .str = cond },
     });
     try d.l.check();
+}
+
+/// What an error of the constraint `kind` of `t` is about: its column or
+/// its name, `what`.
+fn namesOf(d: *Ddl, t: Target, kind: Violation.Kind, what: []const u8) Error!int.ErrorNames {
+    const cols = try d.l.p.arena.dupe([]const u8, &.{what});
+    return @import("constraints.zig").namesOf(d.l.p.arena, .{ .kind = kind, .op = .insert, .database = t.schema, .table = t.tab.name, .columns = cols, .name = what });
 }
 
 /// The rows of `t` whose key `cols` its parent `parent` does not have
@@ -165,11 +176,14 @@ fn failIfAbsent(d: *Ddl, t: Target, cond: []const u8, cname: []const u8, cols: [
         }
     }
     const names = try Violation.joined(a, try naming.texts(a, cols), "{s}", ", ");
-    build.nestedParse(d.l.p, "SELECT sqlite_fail(%Q, %d, 'Key ('||%Q||')=('||%s||') is not present in table '||%Q) FROM \"%w\".\"%w\" WHERE %s", &.{
+    const n = try namesOf(d, t, .foreign_key, cname);
+    build.nestedParse(d.l.p, "SELECT sqlite_fail(%Q, %d, 'Key ('||%Q||')=('||%s||') is not present in table '||%Q, %Q, %Q, NULL, %Q) FROM \"%w\".\"%w\" WHERE %s", &.{
         .{ .str = msg },                                                                   .{ .int = RC.CONSTRAINT_FOREIGNKEY },
         .{ .str = names },                                                                 .{ .str = key.items },
-        .{ .str = try std.fmt.allocPrint(a, "\"{s}\".", .{ddl.shown(d.l.p.db, parent)}) }, .{ .str = t.schema },
-        .{ .str = t.tab.name },                                                            .{ .str = cond },
+        .{ .str = try std.fmt.allocPrint(a, "\"{s}\".", .{ddl.shown(d.l.p.db, parent)}) }, .{ .str = n.schema },
+        .{ .str = n.table },                                                               .{ .str = n.constraint },
+        .{ .str = t.schema },                                                              .{ .str = t.tab.name },
+        .{ .str = cond },
     });
     try d.l.check();
 }
@@ -178,7 +192,7 @@ fn failIfAbsent(d: *Ddl, t: Target, cond: []const u8, cname: []const u8, cols: [
 pub fn failIfNull(d: *Ddl, t: Target, col: []const u8) Error!void {
     const a = d.l.p.arena;
     const msg = try std.fmt.allocPrint(a, "column \"{s}\" of relation \"{s}\" contains null values", .{ col, ddl.shown(d.l.p.db, t.tab.name) });
-    try failIfAny(d, t, try std.fmt.allocPrint(a, "{f} IS NULL", .{Quoted{ .z = col }}), msg, RC.CONSTRAINT_NOTNULL);
+    try failIfAny(d, t, try std.fmt.allocPrint(a, "{f} IS NULL", .{Quoted{ .z = col }}), msg, RC.CONSTRAINT_NOTNULL, col, null);
 }
 
 /// The text of column `i`.
@@ -261,10 +275,12 @@ pub fn addColumn(d: *Ddl, a: *const tree.AlterTable, tab: *int.Table) Error!void
     try d.l.alterTable(&at);
     const schema = catalog.schemaName(p.db, tab);
     const i_db = catalog.schemaIndex(p, schema) orelse return error.Failed;
-    try setColumn(d, schema, i_db, tab.name, ac.def.name.text, value.?);
+    const logical = @import("../../sql/types.zig").parse(.postgres, ac.def.decl_type orelse "").logical;
+    try setColumn(d, schema, i_db, tab.name, ac.def.name.text, try @import("dtcast.zig").defaultTree(arena, value.?, logical));
     // The column is the table's last (tab.cols.len before the ADD).
     const add = try std.fmt.allocPrint(arena, "sqlite_add_constraint(sql, %Q, {d})", .{tab.cols.len});
     try setSql(d, schema, tab.name, add, std.mem.trimStart(u8, added, " "));
+    for (ac.def.constraints) |cc| if (cc.shown) |z| catalog.codeSet(p, schema, tab.name, ac.def.name.text, catalog.Key.default, z);
     try reload(d, i_db);
 }
 
@@ -289,6 +305,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
     const meta = catalog.metaOf(p.db, tab) catch null;
     const identity = if (meta) |m| m.value(name.text, catalog.Key.identity_kind) != null else false;
     var edits: std.ArrayList(coldef.Edit) = .empty;
+    var default_text: ?[]const u8 = null;
     switch (ac.op) {
         .set_default, .drop_default => {
             // (Checked before what the DEFAULT says is stored.)
@@ -304,6 +321,7 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
                 try ddlcheck.setDefault(d, tab, name.text, ac.op.set_default.kind.default);
                 var r = d.l.renderer();
                 try r.colConstraint(ac.op.set_default);
+                default_text = ac.op.set_default.shown;
                 try edits.append(arena, .{ .start = cdef.end, .end = cdef.end, .text = try r.text() });
             } else if (edits.items.len == 0) return;
             fillRows(d, t, name.text);
@@ -347,6 +365,19 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
             if (tab.i_pkey >= 0 and icol == @as(usize, @intCast(tab.i_pkey)) and !std.mem.eql(u8, storage, "INTEGER")) {
                 return d.l.failState(nowhere, .of("0A000"), "changing the type of an integer primary key column is not supported", .{});
             }
+            for (cdef.clauses) |c| if (c.kind == TK.DEFAULT and !identity) {
+                const e = build.columnExpr(tab, col) orelse break;
+                const text = std.mem.sliceTo(e.token(), 0);
+                if (defaults.isNull(text) or std.ascii.startsWithIgnoreCase(text, "nextval(")) break;
+                const z = try defaults.current(arena, p.db, tab, name.text, text) orelse break;
+                const cc = try parser.Parser.defaultOfType(arena, d, z, name.text, st.def.decl_type orelse break) orelse break;
+                try edits.append(arena, coldef.remove(c));
+                var r = d.l.renderer();
+                try r.colConstraint(cc);
+                try edits.append(arena, .{ .start = cdef.end, .end = cdef.end, .text = try r.text() });
+                default_text = z;
+                break;
+            };
             if (cdef.type_end > cdef.type_start) {
                 try edits.append(arena, .{ .start = cdef.type_start, .end = cdef.type_end, .text = storage });
             } else {
@@ -367,6 +398,11 @@ pub fn alterColumn(d: *Ddl, tab: *int.Table, ac: tree.AlterColumn) Error!void {
         .add_identity => |id| return addIdentity(d, t, icol, id, if (meta) |m| m.column(name.text) else null),
     }
     try write(d, t, edits.items);
+    // The default's text as PostgreSQL shows it follows it.
+    if (default_text != null or defaults.recorded(meta, name.text) != null) switch (ac.op) {
+        .set_default, .drop_default, .set_type => catalog.codeSet(p, t.schema, tab.name, name.text, catalog.Key.default, default_text),
+        else => {},
+    };
     if (ac.op == .set_type) {
         const st = ac.op.set_type;
         // The values, as the new type has them (when the schema of the
@@ -415,7 +451,7 @@ pub fn addConstraint(d: *Ddl, tab: *int.Table, tc_in: tree.TableConstraint) Erro
             try ddlcheck.check(d, t, e);
             const cond = try @import("../../ir/render.zig").expr(p, d.l.src, e);
             const msg = try std.fmt.allocPrint(arena, "check constraint \"{s}\" of relation \"{s}\" is violated by some row", .{ cname, shown_table });
-            try failIfAny(d, t, try std.fmt.allocPrint(arena, "({s}) IS FALSE", .{cond}), msg, RC.CONSTRAINT_CHECK);
+            try failIfAny(d, t, try std.fmt.allocPrint(arena, "({s}) IS FALSE", .{cond}), msg, RC.CONSTRAINT_CHECK, null, cname);
         },
         .foreign_key => |fk| {
             const refs = try ddlcheck.foreignKey(d, .{ .tab = tab }, t.schema, cname, fk.cols, fk.ref);
@@ -456,13 +492,17 @@ fn addIdentity(d: *Ddl, t: Target, icol: usize, id: tree.Identity, meta: ?*const
     var seq = id.sequence;
     if (seq.len == 0) {
         var n: naming.Namespace = .init(d, t.schema, t.tab.name);
-        seq = try std.mem.concat(a, u8, &.{ n.prefix, try n.chooseRelation(&.{col.name()}, "seq") });
+        seq = try n.sequence(try n.chooseRelation(&.{col.name()}, "seq"));
+    } else if (std.mem.eql(u8, t.schema, "temp")) {
+        // SEQUENCE NAME: in the table's schema.
+        seq = try std.mem.concat(a, u8, &.{ catalog.sequence.temp_prefix, seq });
+        if (ddl.sequenceExists(p.db, seq)) return d.l.failState(nowhere, .of("42P07"), "relation \"{s}\" already exists", .{ddl.shown(p.db, seq)});
     } else if (ddl.sequenceExists(p.db, seq) or ddl.relationExists(p.db, seq, catalog.main_schema)) {
         return d.l.failState(nowhere, .of("42P07"), "relation \"{s}\" already exists", .{ddl.shown(p.db, seq)});
     }
     catalog.codeSet(p, t.schema, t.tab.name, col.name(), catalog.Key.identity, seq);
     catalog.codeSet(p, t.schema, t.tab.name, col.name(), catalog.Key.identity_kind, if (id.always orelse false) "always" else "by default");
-    catalog.sequence.codeCreate(p, catalog.main_schema, seq, lower.Lowerer.seqOptions(id.opts), false);
+    catalog.sequence.codeCreate(p, catalog.sequence.schemaOf(seq), seq, lower.Lowerer.seqOptions(id.opts), false);
     try d.l.check();
 }
 
@@ -544,7 +584,7 @@ pub fn forget(p: *Parse, schema: []const u8, table: []const u8, n: []const u8) v
 
 /// The CHECK or foreign key called `n` as pg_constraint shows it, given
 /// or PostgreSQL's (t_a_check, t_a_fkey).
-fn defaultNamed(d: *Ddl, t: Target, n: []const u8) Error!?coldef.Clause {
+pub fn defaultNamed(d: *Ddl, t: Target, n: []const u8) Error!?coldef.Clause {
     const a = d.l.p.arena;
     const bare = Violation.bare(t.tab.name);
     for (try pgcatalog.namedChecks(a, t.tab, t.sql, bare)) |c| if (std.mem.eql(u8, c.name, n)) {

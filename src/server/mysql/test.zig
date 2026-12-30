@@ -188,6 +188,7 @@ pub const Client = struct {
 
     fn flags(cl: *Client, status: u16, warnings: u16) !void {
         if (status & c.Status.in_trans != 0) try cl.out.appendSlice(gpa, " trans");
+        if (status & c.Status.in_trans_readonly != 0) try cl.out.appendSlice(gpa, " readonly");
         if (status & c.Status.autocommit == 0) try cl.out.appendSlice(gpa, " noauto");
         if (status & c.Status.more_results_exists != 0) try cl.out.appendSlice(gpa, " more");
         if (warnings > 0) try cl.out.print(gpa, " warnings={d}", .{warnings});
@@ -863,4 +864,79 @@ test "mysql: a database that cannot be opened" {
         defer a.deinit();
         try expectLines("err 1105 HY000 xqlite: cannot open the database\n", (try a.connect(srv.address(), .{})).?);
     }
+}
+
+/// A client of its own that runs `script` `times` times (again after a
+/// deadlock, with `retry`).
+fn writer(addr: std.Io.net.IpAddress, script: []const []const u8, times: usize, retry: bool, failed: *std.atomic.Value(u32)) void {
+    var cl: Client = .{};
+    defer cl.deinit();
+    if ((cl.connect(addr, .{}) catch return) != null) return;
+    var i: usize = 0;
+    next: while (i < times) {
+        for (script) |sql| {
+            const got = cl.query(sql) catch "err lost";
+            if (std.mem.indexOf(u8, got, "err") == null) continue;
+            if (retry and std.mem.indexOf(u8, got, "1213") != null) {
+                _ = cl.query("ROLLBACK") catch {};
+                continue :next;
+            }
+            std.debug.print("writer: {s}: {s}\n", .{ sql, got });
+            _ = failed.fetchAdd(1, .monotonic);
+            return;
+        }
+        i += 1;
+    }
+}
+
+test "mysql: transactions of several clients wait for each other" {
+    if (!maria) return error.SkipZigTest;
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{} };
+    try f.start();
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), .{}));
+    _ = try a.query("CREATE TABLE t(id INT PRIMARY KEY, n INT); INSERT INTO t VALUES (1, 0)");
+    const up = "UPDATE t SET n = n + 1 WHERE id = 1";
+    const scripts = [_]struct { []const []const u8, bool }{
+        .{ &.{ "BEGIN", up, "COMMIT" }, false },
+        .{ &.{ "START TRANSACTION", "SELECT n FROM t WHERE id = 1 FOR UPDATE", up, "COMMIT" }, false },
+        .{ &.{ "BEGIN", "SAVEPOINT a", up, "RELEASE SAVEPOINT a", "COMMIT" }, false },
+        // Its snapshot is kept from its first query on.
+        .{ &.{ "BEGIN", "SELECT n FROM t", up, "COMMIT" }, true },
+    };
+    var total: usize = 0;
+    for (scripts) |s| {
+        var failed: std.atomic.Value(u32) = .init(0);
+        var tasks: [4]std.Io.Future(void) = undefined;
+        for (&tasks) |*t| t.* = try io.concurrent(writer, .{ f.srv.address(), s[0], 6, s[1], &failed });
+        for (&tasks) |*t| t.await(io);
+        try testing.expectEqual(@as(u32, 0), failed.load(.monotonic));
+        total += 4 * 6;
+        var buf: [64]u8 = undefined;
+        try expectLines(try std.fmt.bufPrint(&buf, "cols n:LONG@main.t\nrow {d}\nend\n", .{total}), try a.query("SELECT n FROM t"));
+    }
+}
+
+test "mysql: READ ONLY transactions" {
+    if (!maria) return error.SkipZigTest;
+    var f: Fixture = .{ .tmp = testing.tmpDir(.{}), .proto = .{} };
+    try f.start();
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), .{}));
+    _ = try a.query("CREATE TABLE t(id INT PRIMARY KEY)");
+    const no = "err 1792 25006 Cannot execute statement in a READ ONLY transaction\n";
+    try expectLines("ok affected=0 id=0 trans readonly\n", try a.query("START TRANSACTION READ ONLY"));
+    try expectLines(no, try a.query("INSERT INTO t VALUES (1)"));
+    try expectLines("err 1568 25001 Transaction characteristics can't be changed while a transaction is in progress\n", try a.query("SET TRANSACTION READ WRITE"));
+    try expectLines("ok affected=0 id=0\n", try a.query("COMMIT"));
+    try expectLines("ok affected=0 id=0\n", try a.query("SET SESSION TRANSACTION READ ONLY"));
+    try expectLines(no, try a.query("INSERT INTO t VALUES (1)"));
+    // COM_RESET_CONNECTION: a pool's next user has a session anew.
+    try a.command(.reset_connection, "");
+    try expectLines("ok affected=0 id=0\n", try a.results(false));
+    try expectLines("ok affected=1 id=1\n", try a.query("INSERT INTO t VALUES (1)"));
 }

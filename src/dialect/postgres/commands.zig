@@ -8,8 +8,8 @@
 //!       PREPARE gave it), so it is compiled where it runs, not planned
 //!       once.
 //!   DISCARD {ALL | PLANS | SEQUENCES | TEMP | TEMPORARY}
-//!       ALL: CLOSE ALL, DEALLOCATE ALL, RESET ALL and the others (outside
-//!       a transaction block); PLANS expires the compiled statements;
+//!       ALL: CLOSE ALL, DEALLOCATE ALL, RESET ALL, UNLISTEN *, the
+//!       advisory locks and the others (outside a transaction block); PLANS expires the compiled statements;
 //!       SEQUENCES forgets currval() and lastval(); TEMP drops the
 //!       temporary tables and views.
 //!   SET CONSTRAINTS {ALL | [schema.]name [, ...]} {DEFERRED | IMMEDIATE}
@@ -45,8 +45,8 @@ const RC = int.RC;
 pub const Error = parser.Error || lower.Error;
 
 const session = @import("session.zig");
-const literal = session.literal;
-const lowerPg = session.lowerPg;
+pub const literal = session.literal;
+pub const lowerPg = session.lowerPg;
 
 pub fn eql(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
@@ -120,6 +120,19 @@ pub fn statement(ps: *Parser) Error!bool {
     }
     if (isWord(ps, t, "copy")) {
         try @import("copy.zig").statement(ps);
+        return true;
+    }
+    if (try @import("notify.zig").statement(ps)) return true;
+    if (isWord(ps, t, "truncate")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .truncate });
+        try @import("truncate.zig").statement(ps);
+        return true;
+    }
+    if (isWord(ps, t, "create") and try @import("tablelike.zig").statement(ps)) return true;
+    if (try @import("tempfunc.zig").statement(ps)) return true;
+    if (isWord(ps, t, "do")) {
+        ir.stmt.command(ps.p.?, .{ .verb = .do });
+        try @import("plpgsql.zig").statement(ps);
         return true;
     }
     if (isWord(ps, t, "lock")) {
@@ -299,6 +312,7 @@ fn execute(ps: *Parser) Error!void {
         error.OutOfMemory => |e| return e,
         error.ParseFailed => return ps.c.failState(null, .of("42601"), "syntax error in prepared statement \"{s}\"", .{x.name}),
     };
+    sub.quiet_names = true;
     @import("frontend.zig").compile(p, text, &sub) catch |err| switch (err) {
         error.ParseFailed => return ps.c.failedIn(&sub.c, error.ParseFailed),
         else => |e| return e,
@@ -369,6 +383,17 @@ fn dropTemp(ps: *Parser) Error!void {
         }, 0);
         catalog.codeExecDialect(p, text);
     }
+    // The temporary sequences that no column owns.
+    if (!catalog.sequence.exists(db, "temp")) return;
+    var free = catalog.Query.initFmt(db, "SELECT substr(name, 9) FROM temp.xq_sequence%s ORDER BY name", &.{.{
+        .str = if (catalog.exists(db, "temp")) " WHERE name NOT IN (SELECT value FROM temp.xq_catalog WHERE " ++ catalog.owned_sequence ++ ")" else "",
+    }}) catch return error.OutOfMemory;
+    defer free.deinit();
+    while (free.step() catch return error.OutOfMemory) {
+        catalog.codeExecDialect(p, try std.fmt.allocPrintSentinel(ps.arena, "DROP SEQUENCE IF EXISTS pg_temp.{f} CASCADE", .{
+            @import("../dialect.zig").Quoted('"'){ .z = api.columnText(free.v, 0) orelse continue },
+        }, 0));
+    }
 }
 
 // ======================================================== SET CONSTRAINTS
@@ -403,6 +428,7 @@ fn setConstraints(ps: *Parser) Error!void {
 }
 
 const setconstraints = @import("setconstraints.zig");
+const txn = @import("txn.zig");
 
 test {
     _ = setconstraints;
@@ -434,10 +460,12 @@ fn lock(ps: *Parser) Error!void {
         _ = ps.c.eatOp("*");
         if (!ps.c.eat(.comma)) break;
     }
-    // ACCESS SHARE, ROW SHARE and SHARE read; the others (ROW EXCLUSIVE,
+    // ACCESS SHARE, ROW SHARE and SHARE read (SHARE, which lets no other
+    // write, keeps what it read: mode 2); the others (ROW EXCLUSIVE,
     // SHARE UPDATE EXCLUSIVE, SHARE ROW EXCLUSIVE, EXCLUSIVE and ACCESS
     // EXCLUSIVE, the default) write.
     var write = true;
+    var pins = false;
     if (eatWord(ps, "in")) {
         if (eatWord(ps, "access")) {
             if (eatWord(ps, "share")) write = false else try expectWord(ps, "exclusive");
@@ -448,7 +476,10 @@ fn lock(ps: *Parser) Error!void {
                 try expectWord(ps, "exclusive");
             } else if (eatWord(ps, "row")) {
                 try expectWord(ps, "exclusive");
-            } else write = false;
+            } else {
+                write = false;
+                pins = true;
+            }
         } else try expectWord(ps, "exclusive");
         try expectWord(ps, "mode");
     }
@@ -463,7 +494,7 @@ fn lock(ps: *Parser) Error!void {
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, "SELECT 1 WHERE");
     for (dbs.items, 0..) |d, n| {
-        try text.print(a, "{s} xq_pg_lock({d}, {d}, {d}, ", .{ if (n > 0) " AND" else "", d.i, @intFromBool(write), @intFromBool(nowait) });
+        try text.print(a, "{s} xq_pg_lock({d}, {d}, {d}, ", .{ if (n > 0) " AND" else "", d.i, @as(u2, if (pins) 2 else @intFromBool(write)), @intFromBool(nowait) });
         try literal(&text, a, d.name);
         try text.appendSlice(a, ") IS NULL");
     }
@@ -472,8 +503,9 @@ fn lock(ps: *Parser) Error!void {
 
 /// xq_pg_lock(db, write, nowait, name): LOCK TABLE of a table of database
 /// `db` (its index): the transaction of that database begins, the write
-/// transaction (SQLite's RESERVED lock) if `write`, else the read one
-/// (SHARED), as an OP_Transaction would. SQLite locks the whole file,
+/// transaction (SQLite's RESERVED lock) if `write` is 1, else the read one
+/// (SHARED), as an OP_Transaction would, and with 2 the transaction goes
+/// on reading it (Tx.pinned). SQLite locks the whole file,
 /// not the table. A lock another connection holds is waited for by the
 /// busy handler (busy_timeout), not with `nowait`: then the error is
 /// PostgreSQL's 55P03, named after table `name`. Outside a transaction
@@ -489,14 +521,17 @@ fn lockFunc(ctx: *Context, argv: []*Mem) void {
     }
     if (i >= db.dbs.items.len) return api.resultInt64(ctx, 0);
     const bt = db.dbs.items[@intCast(i)].bt orelse return api.resultInt64(ctx, 0);
-    const write = api.valueInt64(argv[1]) != 0;
+    const write = api.valueInt64(argv[1]) == 1;
+    if (api.valueInt64(argv[1]) == 2) if (db.xq.postgres.tx) |*tx| {
+        tx.pinned = true;
+    };
     const nowait = api.valueInt64(argv[2]) != 0;
     if (write and db.flags.QueryOnly) return api.resultErrorCode(ctx, RC.READONLY);
     // A handler that has given up (n_busy < 0) is not called.
-    const saved = db.busy_handler.n_busy;
     if (nowait) db.busy_handler.n_busy = -1;
-    defer db.busy_handler.n_busy = saved;
-    bt.beginTrans(if (write) .write else .read, @intCast(db.n_savepoint)) catch |err| {
+    defer db.busy_handler.n_busy = 0;
+    // (A transaction that is read-only writes nothing: no lock.)
+    (if (write and !txn.current(db).read_only) @import("../../sql/txnwait.zig").beginWrite(db, bt) else bt.beginTrans(.read, @intCast(db.n_savepoint))) catch |err| {
         const rc = int.errorCode(err);
         if (rc & 0xff != RC.BUSY) return api.resultErrorCode(ctx, rc);
         var buf: [200]u8 = undefined;
@@ -580,6 +615,9 @@ fn discardFunc(ctx: *Context, argv: []*Mem) void {
         @import("cursor.zig").closeAll(db);
         deallocateAll(db);
         db.xq.postgres.resetParams(db.gpa);
+        // UNLISTEN *, pg_advisory_unlock_all().
+        db.xq.postgres.peers.listen(db, false, null) catch return api.resultErrorNomem(ctx);
+        db.xq.postgres.peers.unlockAll();
     }
     if (all or eql(what, "sequences")) {
         var it = db.xq.currval.keyIterator();

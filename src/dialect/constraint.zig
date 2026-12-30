@@ -57,7 +57,9 @@ pub const Values = struct { values: []const Value = &.{}, row: bool = false };
 /// of PostgreSQL's fields in the message if it has them (",detail,hint,
 /// context"; ErrorState.fields), the values the message shows at
 /// dialect.value_mark if it does (";r" for a row, then ";REG" or
-/// ";REG:logical:scale:length:element" each), unit_sep, the message.
+/// ";REG:logical:scale:length:element" each), the lengths of the names it
+/// is about if it has any ("|" then "schema,table,column,type,constraint",
+/// "-" for one it does not have), unit_sep, those names, the message.
 fn encode(p: *Parse, f: Failure, vals: Values) ?[:0]const u8 {
     return encodeAlloc(p.arena, f, vals) catch {
         p.db.oomFault();
@@ -79,19 +81,29 @@ fn encodeAlloc(a: std.mem.Allocator, f: Failure, vals: Values) error{OutOfMemory
             if (v.type) |t| out.print(":{t}:{?d}:{?d}:{t}", .{ t.logical, t.scale, t.length, t.element }) catch return error.OutOfMemory;
         }
     }
-    out.print("{c}{s}", .{ unit_sep, f.msg }) catch return error.OutOfMemory;
+    const names = f.names.values();
+    if (f.names.any()) for (names, 0..) |n, i| {
+        out.writeByte(if (i == 0) '|' else ',') catch return error.OutOfMemory;
+        if (n) |z| out.print("{d}", .{z.len}) catch return error.OutOfMemory else out.writeByte('-') catch return error.OutOfMemory;
+    };
+    out.writeByte(unit_sep) catch return error.OutOfMemory;
+    for (names) |n| if (n) |z| out.writeAll(z) catch return error.OutOfMemory;
+    out.writeAll(f.msg) catch return error.OutOfMemory;
     return w.toOwnedSliceSentinel(0);
 }
 
-/// The P4 of an error whose values are written (render()), in `gpa`.
-pub fn encodeError(gpa: std.mem.Allocator, state: int.ErrorState, msg: []const u8) error{OutOfMemory}![:0]u8 {
-    return encodeAlloc(gpa, .{ .msg = msg, .state = state }, .{});
+/// The P4 of an error whose values are written (render()), about `names`,
+/// in `gpa`.
+pub fn encodeError(gpa: std.mem.Allocator, state: int.ErrorState, names: int.ErrorNames, msg: []const u8) error{OutOfMemory}![:0]u8 {
+    return encodeAlloc(gpa, .{ .msg = msg, .state = state, .names = names }, .{});
 }
 
 /// A P4 of encode().
 pub const Decoded = struct {
     state: int.ErrorState,
     msg: []const u8,
+    /// The objects the error is about (Failure.names).
+    names: int.ErrorNames = .{},
     /// The values (Values) as encode() wrote them, without the first ";".
     values: []const u8 = "",
 
@@ -126,14 +138,27 @@ pub const ValueIterator = struct {
 pub fn decode(z: []const u8) Decoded {
     const sep = std.mem.indexOfScalar(u8, z, unit_sep) orelse return .{ .state = .of("23000"), .msg = z };
     if (sep < 5) return .{ .state = .of("23000"), .msg = z[sep + 1 ..] };
-    const head = z[5..sep];
+    var head = z[5..sep];
+    var text = z[sep + 1 ..];
+    var names: [int.ErrorNames.count]?[]const u8 = @splat(null);
+    if (std.mem.indexOfScalar(u8, head, '|')) |bar| {
+        var lens = std.mem.splitScalar(u8, head[bar + 1 ..], ',');
+        for (&names) |*x| {
+            const len = std.fmt.parseInt(usize, lens.next() orelse break, 10) catch continue;
+            if (len > text.len) break;
+            x.* = text[0..len];
+            text = text[len..];
+        }
+        head = head[0..bar];
+    }
     const semi = std.mem.indexOfScalar(u8, head, ';') orelse head.len;
     var nums = std.mem.splitScalar(u8, head[0..semi], ',');
     var n: [4]u32 = .{ 0, 0, 0, 0 };
     for (&n) |*x| x.* = std.fmt.parseInt(u32, nums.next() orelse break, 10) catch 0;
     return .{
         .state = .{ .sqlstate = z[0..5].*, .number = n[0], .fields = .{ .detail = n[1], .hint = n[2], .context = n[3] } },
-        .msg = z[sep + 1 ..],
+        .msg = text,
+        .names = .ofValues(names),
         .values = if (semi < head.len) head[semi + 1 ..] else "",
     };
 }
@@ -158,6 +183,15 @@ test "decode: offsets of the fields and the values" {
     try std.testing.expectEqual(@as(?u8, 2), v.type.?.scale);
     try std.testing.expectEqual(@as(?i32, 4), if (it.next()) |w| w.reg else null);
     try std.testing.expect(it.next() == null);
+    // The names, one of them with the characters the header uses.
+    const y = try encodeError(arena.allocator(), .of("23505"), .{ .schema = "public", .table = "a|b,c", .constraint = "k" }, "m\x1fn");
+    try std.testing.expectEqualStrings("235050|6,5,-,-,1\x1fpublica|b,ckm\x1fn", y);
+    const g = decode(y);
+    try std.testing.expectEqualStrings("m\x1fn", g.msg);
+    try std.testing.expectEqualStrings("a|b,c", g.names.table.?);
+    try std.testing.expectEqualStrings("k", g.names.constraint.?);
+    try std.testing.expect(g.names.column == null);
+    try std.testing.expectEqualStrings("", g.values);
 }
 
 /// The error of P4 `d` of a failed constraint as the program says it:

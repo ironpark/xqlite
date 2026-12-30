@@ -199,7 +199,10 @@ fn run(ctx: *Context, a: Allocator, value: []const u8, type_text: []const u8) Fa
                 .failed => |e| .{ .msg = try a.dupe(u8, e.msg), .state = e.state.sqlstate },
             };
         },
-        .bytea => return byteaInput(a, value),
+        .bytea => return switch (try @import("bytea.zig").input(a, value)) {
+            .bytes => null,
+            .failed => |f| .{ .msg = f.msg, .state = f.state },
+        },
         .vector => |w| {
             var words = std.mem.tokenizeAny(u8, value, " \t\r\n");
             while (words.next()) |word| {
@@ -252,47 +255,4 @@ fn callInput(ctx: *Context, a: Allocator, def: *const int.FuncDef, args: []const
     const f = util.splitFields(try a.dupe(u8, api.valueText(&out) orelse ""), if (sub.err_state) |s| s.fields else .{});
     const state: [5]u8 = if (sub.err_state) |s| s.sqlstate else "XX000".*;
     return .{ .msg = f.message, .detail = f.detail, .hint = f.hint, .state = state };
-}
-
-/// byteain(): \x and hex digits (spaces between pairs), or the escape
-/// format (\\, \ooo).
-fn byteaInput(a: Allocator, s: []const u8) Fail!?Info {
-    if (s.len >= 2 and s[0] == '\\' and s[1] == 'x') {
-        var i: usize = 2;
-        while (i < s.len) {
-            const c = s[i];
-            if (c == ' ' or c == '\t' or c == '\n' or c == '\r') {
-                i += 1;
-                continue;
-            }
-            if (std.fmt.charToDigit(c, 16)) |_| {} else |_| {
-                return .{ .msg = try std.fmt.allocPrint(a, "invalid hexadecimal digit: \"{s}\"", .{s[i .. i + json.charLen(s, i)]}), .state = "22023".* };
-            }
-            if (i + 1 >= s.len) return .{ .msg = "invalid hexadecimal data: odd number of digits", .state = "22023".* };
-            if (std.fmt.charToDigit(s[i + 1], 16)) |_| {} else |_| {
-                return .{ .msg = try std.fmt.allocPrint(a, "invalid hexadecimal digit: \"{s}\"", .{s[i + 1 .. i + 1 + json.charLen(s, i + 1)]}), .state = "22023".* };
-            }
-            i += 2;
-        }
-        return null;
-    }
-    var i: usize = 0;
-    while (i < s.len) {
-        if (s[i] != '\\') {
-            i += 1;
-            continue;
-        }
-        if (i + 1 < s.len and s[i + 1] == '\\') {
-            i += 2;
-        } else if (i + 3 < s.len and isOct(s[i + 1], '3') and isOct(s[i + 2], '7') and isOct(s[i + 3], '7')) {
-            i += 4;
-        } else {
-            return .{ .msg = "invalid input syntax for type bytea", .state = "22P02".* };
-        }
-    }
-    return null;
-}
-
-fn isOct(c: u8, max: u8) bool {
-    return c >= '0' and c <= max;
 }

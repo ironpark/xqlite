@@ -1,6 +1,7 @@
 //! PostgreSQL's enum types: CREATE TYPE name AS ENUM ('a', 'b' ...),
 //! ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'c' [BEFORE | AFTER 'a'],
-//! ALTER TYPE name RENAME VALUE 'a' TO 'z', DROP TYPE [IF EXISTS] name [CASCADE].
+//! ALTER TYPE name RENAME VALUE 'a' TO 'z', ALTER TYPE name RENAME TO
+//! other, DROP TYPE [IF EXISTS] name [CASCADE].
 //!
 //! A type is a row of xq_catalog, as a schema's (catalog/schema.zig):
 //!
@@ -35,8 +36,10 @@
 //!
 //! The catalog's rows of the types are enumcat.zig's.
 //!
-//! Known differences: a type is of no schema but public, and is not
-//! renamed; an ordering with ANY or ALL is refused, and so is RENAME VALUE
+//! RENAME TO writes the same text again with the other name, and the
+//! catalog's entries of the columns.
+//!
+//! Known differences: a type is of no schema but public; an ordering with ANY or ALL is refused, and so is RENAME VALUE
 //! of a label in a view whose text deparse.zig does not read. A column of
 //! an array made by v0.0.6 has no CHECK of its elements.
 
@@ -752,10 +755,11 @@ fn alterType(ps: *Parser) Error!void {
     const name = try typeName(ps);
     const p = ps.p.?;
     try ps.readSchema();
-    const json = try labels(p.db, ps.arena, name.text) orelse return ps.c.failState(name.pos, .of("42704"), "type \"{s}\" does not exist", .{name.text});
+    const json = try labels(p.db, ps.arena, name.text) orelse return ps.c.failState(null, .of("42704"), "type \"{s}\" does not exist", .{name.text});
     var list: std.ArrayList([]const u8) = .empty;
     try list.appendSlice(ps.arena, try parse(ps.arena, json));
     var renamed: ?[2][]const u8 = null;
+    var new_name = name.text;
     if (ps.c.eatKw("add")) {
         try ps.c.expectKw("value");
         const if_not_exists = try ps.c.ifNotExists();
@@ -775,8 +779,13 @@ fn alterType(ps: *Parser) Error!void {
             return ps.c.failState(at, .of("42710"), "enum label \"{s}\" already exists", .{v});
         }
         try list.insert(ps.arena, pos, v);
+    } else if (ps.c.isKw("rename") and ps.c.isKwAt(1, "to")) {
+        ps.c.skip();
+        ps.c.skip();
+        new_name = (try ps.colId()).text;
+        try end(ps);
+        if (try taken(ps, new_name)) return ps.c.failState(null, .of("42710"), "type \"{s}\" already exists", .{new_name});
     } else if (ps.c.eatKw("rename")) {
-        if (ps.c.eatKw("to")) return ps.c.failState(ps.c.prev().start, .of("0A000"), "xqlite: ALTER TYPE ... RENAME TO is not supported", .{});
         try ps.c.expectKw("value");
         const at = ps.c.peek().start;
         const old = try label(ps);
@@ -796,12 +805,14 @@ fn alterType(ps: *Parser) Error!void {
         try end(ps);
         _ = build.getVdbe(p);
         return;
-    } else return ps.c.failState(ps.c.peek().start, .of("0A000"), "xqlite: this ALTER TYPE is not supported (ADD VALUE, RENAME VALUE)", .{});
+    } else return ps.c.failState(ps.c.peek().start, .of("0A000"), "xqlite: this ALTER TYPE is not supported (ADD VALUE, RENAME VALUE, RENAME TO)", .{});
     const new_json = try jsonOf(ps.arena, list.items);
-    catalog.codeSet(p, catalog.main_schema, "", name.text, key, new_json);
+    const moved = !std.mem.eql(u8, new_name, name.text);
+    if (moved) try rename(ps, name.text, new_name);
+    catalog.codeSet(p, catalog.main_schema, "", new_name, key, new_json);
     // The CHECK of each column of the type, written again (and the rows'
     // values renamed).
-    const ty: types.TypeName = .{ .name = name.text, .pos = name.pos, .labels = new_json };
+    const ty: types.TypeName = .{ .name = new_name, .pos = name.pos, .labels = new_json };
     const cname = try checkName(ps.arena, name.text);
     // By table (columnsOf() is in their order): one edit of each, the
     // schema read again once, then (the new CHECKs holding) the rows
@@ -812,7 +823,7 @@ fn alterType(ps: *Parser) Error!void {
     var wrote = false;
     const s = pgc.acquire(p.db) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Failed;
     defer pgc.release(p.db, s);
-    const w = try Rewriter.init(ps, s, name.text, json, new_json, renamed) orelse return error.Failed;
+    const w = try Rewriter.init(ps, s, .{ name.text, new_name }, json, new_json, renamed) orelse return error.Failed;
     var done: std.ArrayList([]const u8) = .empty;
     var reindex: std.ArrayList([]const u8) = .empty;
     var k: usize = 0;
@@ -873,7 +884,28 @@ fn alterType(ps: *Parser) Error!void {
     build.changeCookie(p, 0);
 }
 
-/// The schema's text of a type whose labels change: its collations, the
+/// The catalog's entries of type `old` named `new`: its own, the types
+/// of the columns and the texts of their DEFAULTs (defaults.zig).
+fn rename(ps: *Parser, old: []const u8, new: []const u8) Error!void {
+    const p = ps.p.?;
+    const a = ps.arena;
+    catalog.codeSet(p, catalog.main_schema, "", old, key, null);
+    const was = try pgc.quoteIdent(a, old);
+    const is = try pgc.quoteIdent(a, new);
+    for ([_][]const u8{ "", "[]" }) |z| {
+        const from = try std.fmt.allocPrint(a, "{s}{s}", .{ old, z });
+        // (Its DEFAULTs first: they are told by the column's type.)
+        const cast = try std.fmt.allocPrint(a, "'::{s}{s}", .{ was, z });
+        catalog.codeExecFmt(p, catalog.main_schema, "UPDATE main.xq_catalog SET value = substr(value, 1, length(value) - length(%Q)) || %Q WHERE key = 'default' AND value LIKE '%%' || %Q AND EXISTS (SELECT 1 FROM main.xq_catalog t WHERE t.tbl = xq_catalog.tbl AND t.col = xq_catalog.col AND t.key = 'type' AND t.value = %Q)", &.{
+            .{ .str = cast }, .{ .str = try std.fmt.allocPrint(a, "'::{s}{s}", .{ is, z }) }, .{ .str = cast }, .{ .str = from },
+        });
+        catalog.codeExecFmt(p, catalog.main_schema, "UPDATE main.xq_catalog SET value = %Q WHERE key = 'type' AND value = %Q", &.{
+            .{ .str = try std.fmt.allocPrint(a, "{s}{s}", .{ new, z }) }, .{ .str = from },
+        });
+    }
+}
+
+/// The schema's text of a type whose labels (or name) change: its collations, the
 /// casts to it, and (`renamed`) a label where the text has it as a value
 /// of the type, compared with = or a DEFAULT.
 const Rewriter = struct {
@@ -891,17 +923,18 @@ const Rewriter = struct {
 
     const path = pgc.Snapshot.default_path;
 
-    fn init(ps: *Parser, s: *const pgc.Snapshot, name: []const u8, old: []const u8, new: []const u8, renamed: ?[2][]const u8) Error!?Rewriter {
+    fn init(ps: *Parser, s: *const pgc.Snapshot, names: [2][]const u8, old: []const u8, new: []const u8, renamed: ?[2][]const u8) Error!?Rewriter {
         const a = ps.arena;
+        const name = names[0];
         const f = enumcat.byDecl(s.enums, name) orelse return null;
         var pairs: std.ArrayList([2][]const u8) = .empty;
         try pairs.append(a, .{
             try std.fmt.allocPrint(a, "{f}, {f})", .{ Literal{ .z = old }, Literal{ .z = name } }),
-            try std.fmt.allocPrint(a, "{f}, {f})", .{ Literal{ .z = new }, Literal{ .z = name } }),
+            try std.fmt.allocPrint(a, "{f}, {f})", .{ Literal{ .z = new }, Literal{ .z = names[1] } }),
         });
         for ([_]bool{ false, true }) |arr| for ([_]u8{ '"', '\'' }) |q| {
             const was: Enum = .{ .name = name, .labels = old, .array = arr };
-            const is: Enum = .{ .name = name, .labels = new, .array = arr };
+            const is: Enum = .{ .name = names[1], .labels = new, .array = arr };
             try pairs.append(a, .{
                 try std.fmt.allocPrint(a, "{c}{s}{c}", .{ q, try was.collation(a), q }),
                 try std.fmt.allocPrint(a, "{c}{s}{c}", .{ q, try is.collation(a), q }),

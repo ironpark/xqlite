@@ -1879,11 +1879,21 @@ fn failConstraintFunc(ctx: *Context, argv: []*Mem) void {
     api.resultErrorCode(ctx, err);
 }
 
-/// sqlite_fail(MSG, ERR, DETAIL): sqlite_fail() of a violated foreign key
-/// with PostgreSQL's DETAIL (postgres/alter.zig's failIfAbsent()).
-fn failDetailFunc(ctx: *Context, argv: []*Mem) void {
+/// sqlite_fail(MSG, ERR, DETAIL, SCHEMA, TABLE, COLUMN, CONSTRAINT):
+/// sqlite_fail() of a violated constraint with PostgreSQL's DETAIL and
+/// the names it is about, each NULL for none (postgres/alter.zig's
+/// failIfAny() and failIfAbsent()).
+fn failFieldsFunc(ctx: *Context, argv: []*Mem) void {
     const err = api.valueInt(argv[1]);
-    api.resultErrorFields(ctx, .of("23503"), .{ .message = api.valueText(argv[0]) orelse "", .detail = api.valueText(argv[2]) });
+    api.resultErrorFields(ctx, switch (err) {
+        RC.CONSTRAINT_NOTNULL => .of("23502"),
+        RC.CONSTRAINT_FOREIGNKEY => .of("23503"),
+        else => .of("23514"),
+    }, .{
+        .message = api.valueText(argv[0]) orelse "",
+        .detail = api.valueText(argv[2]),
+        .names = .{ .schema = api.valueText(argv[3]), .table = api.valueText(argv[4]), .column = api.valueText(argv[5]), .constraint = api.valueText(argv[6]) },
+    });
     api.resultErrorCode(ctx, err);
 }
 
@@ -2068,7 +2078,7 @@ pub const funcs = [_]FuncDef{
     internalFunction("sqlite_rename_quotefix", 2, renameQuotefixFunc),
     internalFunction("sqlite_drop_constraint", 2, dropConstraintFunc),
     internalFunction("sqlite_fail", 2, failConstraintFunc),
-    internalFunction("sqlite_fail", 3, failDetailFunc),
+    internalFunction("sqlite_fail", 7, failFieldsFunc),
     internalFunction("sqlite_add_constraint", 3, addConstraintFunc),
     internalFunction("sqlite_find_constraint", 2, findConstraintFunc),
 };

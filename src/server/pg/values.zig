@@ -65,7 +65,7 @@ pub fn binaryOut(o: Oid) bool {
 fn textual(o: Oid) bool {
     if (o >= pg_types.first_user_oid) return true;
     return switch (o) {
-        oid.text, oid.varchar, oid.bpchar, oid.name, oid.json, oid.unknown => true,
+        oid.text, oid.varchar, oid.bpchar, oid.name, oid.char, oid.json, oid.unknown, oid.void => true,
         else => false,
     };
 }
@@ -110,6 +110,14 @@ pub fn writeBinary(o: *Out, o_id: Oid, t: Type, v: Value) !void {
                 try o.int(i32, 8);
                 try o.int(u64, @bitCast(f));
             }
+        },
+        // One byte, 0 for the empty one (charsend()).
+        oid.char => switch (v) {
+            .text => |z| {
+                try o.int(i32, 1);
+                try o.int(u8, if (z.len > 0) z[0] else 0);
+            },
+            else => return error.Unencodable,
         },
         oid.bytea => switch (v) {
             .blob => |b| try o.field(b),
@@ -235,10 +243,9 @@ fn Moment(comptime kind: types.Logical) type {
                 else => return error.Unencodable,
             }, " ");
             var west: i32 = 0;
-            const n: Int = if (infinite and std.ascii.eqlIgnoreCase(z, "infinity"))
-                max
-            else if (infinite and std.ascii.eqlIgnoreCase(z, "-infinity"))
-                min
+            const inf = if (infinite) dt.parseInfinity(z) else null;
+            const n: Int = if (inf) |x|
+                (if (x == dt.infinity) max else min)
             else
                 valueOf(z, &west) catch return error.Unencodable;
             try o.int(i32, size);
@@ -268,11 +275,11 @@ fn Moment(comptime kind: types.Logical) type {
             var buf: dt.Buf = undefined;
             switch (kind) {
                 .date => {
-                    const days = dt.checkDate(@as(i64, n) + epoch_days) catch return error.InvalidBinary;
+                    const days = dt.checkDate(@as(i64, n) + epoch_days) catch return error.OutsideOfTime;
                     return .{ .text = try a.dupe(u8, dt.formatDate(days, &buf)) };
                 },
                 .time, .time_tz => {
-                    if (n < 0 or n > dt.usecs_per_day) return error.InvalidBinary;
+                    if (n < 0 or n > dt.usecs_per_day) return error.OutsideOfTime;
                     if (kind == .time) return .{ .text = try a.dupe(u8, if (n == dt.usecs_per_day) "24:00:00" else dt.formatTime(n, &buf)) };
                     const west = std.mem.readInt(i32, b[@sizeOf(Int)..][0..4], .big);
                     // PostgreSQL's TZDISP_LIMIT.
@@ -280,9 +287,9 @@ fn Moment(comptime kind: types.Logical) type {
                     return .{ .text = try a.dupe(u8, dt.formatTimeTz(n, -@as(i64, west), &buf)) };
                 },
                 else => {
-                    const us = std.math.add(i64, n, epoch_us) catch return error.InvalidBinary;
-                    const z = dt.formatTimestamp(dt.checkTimestamp(us) catch return error.InvalidBinary, &buf);
-                    return .{ .text = if (kind == .timestamp_tz) try std.fmt.allocPrint(a, "{s}+00", .{z}) else try a.dupe(u8, z) };
+                    const us = std.math.add(i64, n, epoch_us) catch return error.OutsideOfTime;
+                    const t = dt.checkTimestamp(us) catch return error.OutsideOfTime;
+                    return .{ .text = try a.dupe(u8, if (kind == .timestamp_tz) dt.formatTimestampTz(t, 0, false, &buf) else dt.formatTimestamp(t, &buf)) };
                 },
             }
         }
@@ -392,7 +399,18 @@ fn writeInt(o: *Out, comptime T: type, v: Value) !void {
 
 // =============================================================== parameters
 
-pub const DecodeError = error{ InvalidText, OutOfRange, InvalidBinary, UnsupportedBinary, OutOfMemory };
+/// (OutsideOfTime: a binary date or time out of the range of its type.)
+pub const DecodeError = error{ InvalidText, OutOfRange, OutsideOfTime, InvalidBinary, UnsupportedBinary, OutOfMemory };
+
+/// The message of error.OutsideOfTime (SQLSTATE 22008) of type `o`, or
+/// of the elements of an array of them (1182, 1183, 1270).
+pub fn outsideOfTime(o: Oid) []const u8 {
+    return switch (o) {
+        oid.date, 1182 => "date out of range",
+        oid.time, oid.timetz, 1183, 1270 => "time out of range",
+        else => "timestamp out of range",
+    };
+}
 
 /// The value of a parameter sent as text, of type `t` (the client's OID,
 /// else the statement's): an integer, a double, a boolean (0/1), a blob
@@ -417,6 +435,7 @@ pub fn decodeText(a: std.mem.Allocator, t: ?Type, z: []const u8) DecodeError!Val
         .float4, .float8 => return .{ .float = parseFloat(z) orelse return error.InvalidText },
         .boolean => return .{ .integer = @intFromBool(parseBool(z) orelse return error.InvalidText) },
         .bytes => return .{ .blob = try decodeBytea(a, z) },
+        .array => return .{ .text = if (t.?.element == .bytes) try byteaArray(a, z) else z },
         else => return .{ .text = z },
     }
 }
@@ -432,6 +451,7 @@ pub fn decodeBinary(a: std.mem.Allocator, o: Oid, b: []const u8) DecodeError!Val
         oid.int8 => return if (b.len == 8) .{ .integer = std.mem.readInt(i64, b[0..8], .big) } else error.InvalidBinary,
         oid.float4 => return if (b.len == 4) .{ .float = @as(f32, @bitCast(std.mem.readInt(u32, b[0..4], .big))) } else error.InvalidBinary,
         oid.float8 => return if (b.len == 8) .{ .float = @bitCast(std.mem.readInt(u64, b[0..8], .big)) } else error.InvalidBinary,
+        oid.char => return if (b.len == 1) .{ .text = if (b[0] == 0) "" else b } else error.InvalidBinary,
         oid.bytea => return .{ .blob = b },
         // An unspecified type: as text, as libpq's clients send strings.
         0 => return .{ .text = b },
@@ -552,48 +572,43 @@ fn parseFloat(z0: []const u8) ?f64 {
     return std.fmt.parseFloat(f64, z) catch null;
 }
 
-/// bytea's text input: `\x` and hex digits, else the escape format
-/// (`\\` a backslash, `\ooo` an octal byte).
+/// bytea's text input (byteain()); what is wrong with a text it does not
+/// read: textProblem().
 fn decodeBytea(a: std.mem.Allocator, z: []const u8) DecodeError![]const u8 {
-    if (std.mem.startsWith(u8, z, "\\x")) {
-        var out: std.ArrayList(u8) = .empty;
-        try out.ensureTotalCapacity(a, z.len / 2);
-        var i: usize = 2;
-        while (i < z.len) {
-            // Runs of digit pairs sixteen digits at a time.
-            const used = xqlite.simd.hexDecodeBlocks(out.unusedCapacitySlice(), z[i..]);
-            out.items.len += used / 2;
-            i += used;
-            if (i >= z.len) break;
-            if (std.ascii.isWhitespace(z[i])) {
-                i += 1;
-                continue;
-            }
-            if (i + 1 >= z.len) return error.InvalidText;
-            const hi = std.fmt.charToDigit(z[i], 16) catch return error.InvalidText;
-            const lo = std.fmt.charToDigit(z[i + 1], 16) catch return error.InvalidText;
-            try out.append(a, hi * 16 + lo);
-            i += 2;
-        }
-        return out.items;
-    }
-    if (std.mem.indexOfScalar(u8, z, '\\') == null) return z;
-    var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
-    while (i < z.len) {
-        if (z[i] != '\\') {
-            try out.append(a, z[i]);
-            i += 1;
-        } else if (i + 1 < z.len and z[i + 1] == '\\') {
-            try out.append(a, '\\');
-            i += 2;
-        } else if (z.len - i >= 4) {
-            const n = std.fmt.parseInt(u8, z[i + 1 .. i + 4], 8) catch return error.InvalidText;
-            try out.append(a, n);
-            i += 4;
-        } else return error.InvalidText;
-    }
-    return out.items;
+    return switch (try byteaInput(a, z)) {
+        .bytes => |b| b,
+        .failed => error.InvalidText,
+    };
+}
+
+fn byteaInput(a: std.mem.Allocator, z: []const u8) error{OutOfMemory}!xqlite.pgtext.bytea.Input {
+    return xqlite.pgtext.bytea.input(a, z, xqlite.simd.hexDecodeBlocks);
+}
+
+/// PostgreSQL's error of `z` as text of type `t`, where it is not the usual
+/// `invalid input syntax for type t: "z"`: byteain()'s.
+pub fn textProblem(a: std.mem.Allocator, t: ?Type, z: []const u8) error{OutOfMemory}!?xqlite.pgtext.bytea.Fail {
+    const x = t orelse return null;
+    if (x.logical == .array and x.element == .bytes) return switch (try xqlite.pgtext.bytea.arrayInput(a, z, xqlite.simd.hexDecodeBlocks)) {
+        .failed => |f| f,
+        else => null,
+    };
+    if (x.logical != .bytes) return null;
+    return switch (try byteaInput(a, z)) {
+        .bytes => null,
+        .failed => |f| f,
+    };
+}
+
+/// The elements of `z`, the text of a bytea[], in hex as an array keeps
+/// them (`{abc}` is `{"\\x616263"}`), so that they compare; `z` as it is if
+/// it is no array (the statement tells).
+fn byteaArray(a: std.mem.Allocator, z: []const u8) DecodeError![]const u8 {
+    return switch (try xqlite.pgtext.bytea.arrayInput(a, z, xqlite.simd.hexDecodeBlocks)) {
+        .text => |x| x,
+        .failed => error.InvalidText,
+        .malformed => z,
+    };
 }
 
 /// The 16 bytes of a uuid's text (hex digits, dashes and braces ignored).

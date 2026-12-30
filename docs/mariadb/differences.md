@@ -47,5 +47,7 @@ xqlite MariaDB 방언과 네이티브 MariaDB 11 / MySQL 8.0 간의 주요 동�
 2. **트랜잭션 DDL 주의**:
    - 네이티브 MariaDB에서는 `CREATE TABLE`, `ALTER TABLE` 실행 시 직전 트랜잭션이 강제로 커밋(Implicit Commit)되지만, xqlite에서는 SQLite 코어 특성상 트랜잭션 안에서 DDL을 수행해도 롤백이 가능합니다. `autocommit = 0`이어도 같습니다. 열린 트랜잭션이 있을 때 실행한 DDL은 `COMMIT`해야 남습니다.
    - `autocommit = 0`에서 MariaDB(InnoDB)는 `SELECT`만 해도 트랜잭션을 열어 같은 스냅숏을 계속 읽지만, xqlite는 쓰는 문장에서 엽니다. 그 전의 `SELECT`는 각각 그때 커밋된 값을 읽습니다. 읽기만 하는 연결이 `COMMIT`하지 않아도 다른 연결의 쓰기를 막지 않습니다.
+   - 와이어 서버의 트랜잭션은 첫 질의의 스냅숏을 지킵니다. 그 뒤 다른 연결이 커밋했으면 쓰는 문장이 1213(`40001`)으로 실패하므로 트랜잭션을 다시 합니다. InnoDB의 `UPDATE`는 최신 행을 고칩니다. `BEGIN` 바로 뒤의 쓰기와 `SELECT ... FOR UPDATE`는 다른 트랜잭션을 기다립니다([동시성](../server.md#동시성)). 격리 수준을 정하는 `SET TRANSACTION ISOLATION LEVEL`은 받고 무시합니다.
+   - 읽기 전용 트랜잭션의 DDL은 1792입니다. MariaDB는 `START TRANSACTION READ ONLY` 뒤의 DDL이 먼저 그 트랜잭션을 커밋하므로 실행합니다. `SET GLOBAL TRANSACTION READ ONLY`는 지원하지 않습니다.
 3. **경고 확인**:
    - 엄격 모드가 꺼져 있을 때 발생하는 잘림(truncation)이나 변환 이슈는 `SHOW WARNINGS;` 문장으로 직전 8개까지 상세히 확인할 수 있습니다.

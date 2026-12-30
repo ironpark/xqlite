@@ -169,8 +169,10 @@ test text {
     const tz: Type = .{ .logical = .timestamp_tz };
     try t.expectEqualStrings("2024-01-02 03:04:05+00", text(.postgres, .{}, tz, .{ .text = "2024-01-02 03:04:05" }, &buf).?);
     try t.expectEqualStrings("2024-01-02 03:04:05.123+00", text(.postgres, .{}, tz, .{ .text = "2024-01-02 03:04:05.123" }, &buf).?);
-    try t.expectEqual(@as(?[]const u8, null), text(.postgres, .{}, tz, .{ .text = "2024-01-02 03:04:05+09:00" }, &buf));
-    try t.expectEqual(@as(?[]const u8, null), text(.postgres, .{}, tz, .{ .text = "2024-01-02" }, &buf));
+    try t.expectEqualStrings("2024-01-01 18:04:05+00", text(.postgres, .{}, tz, .{ .text = "2024-01-02 03:04:05+09:00" }, &buf).?);
+    try t.expectEqualStrings("2024-01-02 00:00:00+00", text(.postgres, .{}, tz, .{ .text = "2024-01-02" }, &buf).?);
+    try t.expectEqual(@as(?[]const u8, null), text(.postgres, .{}, tz, .{ .text = "infinity" }, &buf));
+    try t.expectEqual(@as(?[]const u8, null), text(.postgres, .{}, tz, .{ .text = "x" }, &buf));
     const uuid: Type = .{ .logical = .uuid };
     try t.expectEqualStrings("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11", text(.postgres, .{}, uuid, .{ .blob = "\xa0\xee\xbc\x99\x9c\x0b\x4e\xf8\xbb\x6d\x6b\xb9\xbd\x38\x0a\x11" }, &buf).?);
     try t.expectEqual(@as(?[]const u8, null), text(.postgres, .{}, uuid, .{ .text = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11" }, &buf));

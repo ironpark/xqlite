@@ -12,6 +12,7 @@ const values = @import("values.zig");
 const UserTypes = @import("usertypes.zig");
 const auth = @import("auth.zig");
 const pg = @import("root.zig");
+const Hub = @import("Hub.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = server.Session;
@@ -55,6 +56,12 @@ col_binary: std.ArrayList(bool) = .empty,
 /// (ReportChangedGUCOptions()).
 reported: [xqlite.Db.reported_settings.len]?[]u8 = @splat(null),
 reported_version: ?u32 = null,
+/// The session among the server's (LISTEN, NOTIFY, advisory locks), once
+/// it is open.
+member: ?Hub.Member = null,
+/// The client has its ReadyForQuery outside a transaction and has sent
+/// nothing since: it may be told of notifications.
+at_rest: bool = false,
 
 /// A prepared statement (Parse).
 const Statement = struct {
@@ -111,6 +118,14 @@ fn deinit(b: *Backend) void {
         b.gpa.free(e.key_ptr.*);
     }
     b.statements.deinit(b.gpa);
+    if (b.member) |*m| {
+        // The end of the open transaction gives up its locks and
+        // notifications; then the session's locks go, and its place.
+        if (b.session.db.inTransaction()) b.session.db.rollback() catch {};
+        b.session.db.setPeers(null);
+        b.c.registry.onCancel(m.pid, null);
+        m.leave();
+    }
     b.col_types.deinit(b.gpa);
     b.col_oids.deinit(b.gpa);
     b.col_binary.deinit(b.gpa);
@@ -138,6 +153,7 @@ fn startup(b: *Backend) !bool {
     var database: []const u8 = "";
     var app_name: []const u8 = "";
     var options: []const u8 = "";
+    var time_zone: []const u8 = "";
     // The packet's text, kept for the names above.
     var packet: std.ArrayList(u8) = .empty;
     defer packet.deinit(b.gpa);
@@ -182,6 +198,8 @@ fn startup(b: *Backend) !bool {
                 app_name = v;
             } else if (std.mem.eql(u8, name, "options")) {
                 options = v;
+            } else if (std.ascii.eqlIgnoreCase(name, "TimeZone")) {
+                time_zone = v;
             } else if (std.mem.startsWith(u8, name, "_pq_.")) {
                 try unknown.append(b.gpa, name);
             }
@@ -225,26 +243,34 @@ fn startup(b: *Backend) !bool {
             return false;
         },
     };
+    b.member = @as(Hub.Member, undefined);
+    const member = &b.member.?;
+    member.join(&b.protocol.hub, b.c);
+    b.session.db.setPeers(member.peers());
+    b.c.registry.onCancel(member.pid, .{ .ctx = member, .f = Hub.Member.interrupted });
     // current_database() is the name the client gave.
     try b.setStartup("xqlite.database", database);
     if (app_name.len > 0) try b.setStartup("application_name", app_name);
+    if (time_zone.len > 0) b.setStartup("timezone", time_zone) catch |err| switch (err) {
+        error.BadStartupSetting => {
+            try b.fatal("22023", "invalid value for parameter \"TimeZone\": \"{s}\"", .{time_zone});
+            return false;
+        },
+        else => return err,
+    };
     if (!try b.applyOptions(options)) return false;
 
     const reported = [_]struct { []const u8, []const u8 }{
         .{ "server_version", b.protocol.config.server_version },
         .{ "server_encoding", "UTF8" },
-        .{ "client_encoding", "UTF8" },
-        .{ "DateStyle", "ISO, MDY" },
         .{ "integer_datetimes", "on" },
-        .{ "TimeZone", "UTC" },
         .{ "is_superuser", "on" },
         .{ "session_authorization", user },
-        .{ "default_transaction_read_only", "off" },
         .{ "in_hot_standby", "off" },
         .{ "scram_iterations", "4096" },
     };
     for (reported) |r| try b.parameterStatus(r[0], r[1]);
-    // The session's (IntervalStyle, standard_conforming_strings,
+    // The session's (TimeZone, IntervalStyle, standard_conforming_strings,
     // application_name, search_path as PostgreSQL 18), which the startup
     // packet may have set.
     try b.reportSettings();
@@ -427,6 +453,8 @@ fn authFailed(b: *Backend, user: []const u8) !bool {
 
 fn loop(b: *Backend) !void {
     while (true) {
+        if (b.at_rest) try b.awaitMessage();
+        b.at_rest = false;
         const m = try wire.read(b.c.in(), b.gpa, &b.in_buf, false, wire.max_message);
         _ = b.scratch.reset(.retain_capacity);
         // The text of the last query is gone with the last message.
@@ -465,6 +493,16 @@ fn loop(b: *Backend) !void {
     }
 }
 
+/// Wait for the client's next message, with the notifications for it sent
+/// meanwhile (Hub).
+fn awaitMessage(b: *Backend) !void {
+    const in = b.c.in();
+    if (in.bufferedLen() > 0 or !b.member.?.rest()) return;
+    // (An error ends the connection: leave() stops who has the writer.)
+    try in.fill(1);
+    try b.member.?.wake();
+}
+
 /// ParameterStatus of each setting of Db.reported_settings whose value
 /// is not the one last sent.
 fn reportSettings(b: *Backend) !void {
@@ -484,14 +522,17 @@ fn reportSettings(b: *Backend) !void {
 
 fn readyForQuery(b: *Backend) !void {
     try b.reportSettings();
+    const status = b.session.status();
+    if (status == .idle) try b.member.?.deliver(&b.out);
     try b.out.begin('Z');
-    try b.out.int(u8, switch (b.session.status()) {
+    try b.out.int(u8, switch (status) {
         .idle => 'I',
         .in_transaction => 'T',
         .aborted => 'E',
     });
     try b.out.end();
     try b.flush();
+    b.at_rest = status == .idle;
 }
 
 // =========================================================== simple query
@@ -649,10 +690,15 @@ fn parameterError(b: *Backend, at: BoundParameter, code: *const [5]u8, comptime 
     return b.extendedFailed(code, .{ .message = try std.fmt.allocPrint(a, fmt, args), .context = try std.fmt.allocPrint(a, "{f}", .{at}) });
 }
 
+fn noStatement(b: *Backend, name: []const u8) !void {
+    if (name.len == 0) return b.extendedError("26000", "unnamed prepared statement does not exist", .{});
+    return b.extendedError("26000", "prepared statement \"{s}\" does not exist", .{name});
+}
+
 fn parse(b: *Backend, body: *Body) !void {
     const name = try body.string();
     const sql = try body.string();
-    const n: usize = @intCast(@max(try body.int(i16), 0));
+    const n: usize = try body.int(u16);
     const client_oids = try b.scratch.allocator().alloc(Oid, n);
     for (client_oids) |*o| o.* = try body.int(u32);
     if (name.len > 0 and b.statements.contains(name)) return b.extendedError("42P05", "prepared statement \"{s}\" already exists", .{name});
@@ -660,11 +706,13 @@ fn parse(b: *Backend, body: *Body) !void {
     b.query = sql;
     var sink: ExtendedSink = .{ .b = b };
     b.user_types.stale = true;
-    const declared = try b.scratch.allocator().alloc(?[]const u8, n);
-    for (declared, client_oids) |*d, o| d.* = try b.declaredType(o);
-    const prepared = try b.session.prepareTyped(sql, declared, &sink) orelse return;
-    errdefer prepared.close();
+    const prepared = try b.session.prepareTyped(sql, try b.declaredTypes(client_oids), &sink) orelse return;
+    var keep = false;
+    defer if (!keep) prepared.close();
     const count = @max(n, prepared.parameterCount());
+    for (0..prepared.parameterCount()) |i| if ((i >= n or client_oids[i] == 0) and !prepared.hasParameter(i + 1)) {
+        return b.extendedError("42P18", "could not determine data type of parameter ${d}", .{i + 1});
+    };
     const st = try b.gpa.create(Statement);
     errdefer b.gpa.destroy(st);
     st.* = .{ .prepared = prepared, .oids = try b.gpa.alloc(Oid, count), .client_oids = undefined };
@@ -679,6 +727,7 @@ fn parse(b: *Backend, body: *Body) !void {
     const key = try b.gpa.dupe(u8, name);
     errdefer b.gpa.free(key);
     try b.statements.put(b.gpa, key, st);
+    keep = true;
     try b.out.empty('1');
 }
 
@@ -686,12 +735,12 @@ fn bind(b: *Backend, body: *Body) !void {
     const a = b.scratch.allocator();
     const portal_name = try body.string();
     const stmt_name = try body.string();
-    const n_formats: usize = @intCast(@max(try body.int(i16), 0));
+    const n_formats: usize = try body.int(u16);
     const formats = try a.alloc(i16, n_formats);
     for (formats) |*f| f.* = try body.int(i16);
-    const n_params: usize = @intCast(@max(try body.int(i16), 0));
+    const n_params: usize = try body.int(u16);
 
-    const st = b.statements.get(stmt_name) orelse return b.extendedError("26000", "prepared statement \"{s}\" does not exist", .{stmt_name});
+    const st = b.statements.get(stmt_name) orelse return b.noStatement(stmt_name);
     if (n_params != st.oids.len) return b.extendedError("08P01", "bind message supplies {d} parameters, but prepared statement \"{s}\" requires {d}", .{ n_params, stmt_name, st.oids.len });
     if (n_formats > 1 and n_formats != n_params) return b.extendedError("08P01", "bind message has {d} parameter formats but {d} parameters", .{ n_formats, n_params });
     if (portal_name.len > 0 and b.portals.contains(portal_name)) return b.extendedError("42P03", "portal \"{s}\" already exists", .{portal_name});
@@ -702,7 +751,7 @@ fn bind(b: *Backend, body: *Body) !void {
     const prepared = if (owned) blk: {
         b.query = st.prepared.sql;
         var sink: ExtendedSink = .{ .b = b };
-        break :blk try b.session.prepare(st.prepared.sql, &sink) orelse return;
+        break :blk try b.session.prepareTyped(st.prepared.sql, try b.declaredTypes(st.client_oids), &sink) orelse return;
     } else st.prepared;
     var keep = false;
     defer if (!keep) {
@@ -716,24 +765,50 @@ fn bind(b: *Backend, body: *Body) !void {
         const len = try body.int(i32);
         const raw: ?[]const u8 = if (len < 0) null else try body.bytes(@intCast(len));
         const format = if (n_formats == 0) 0 else if (n_formats == 1) formats[0] else formats[i];
-        const at: BoundParameter = .{ .portal = portal_name, .number = i + 1, .text = format != 1 };
-        const v: xqlite.Value = if (raw) |z| (if (format == 1)
+        const at: BoundParameter = .{ .portal = portal_name, .number = i + 1, .text = format == 0 and raw != null };
+        if (format != 0 and format != 1) return b.parameterError(at, "22023", "unsupported format code: {d}", .{format});
+        // (Text declared for a bytea is one of its, as for the others
+        // declaredType() does not tell the statement.)
+        const own = prepared.parameterType(i + 1);
+        const of_bytes = own != null and (own.?.logical == .bytes or (own.?.logical == .array and own.?.element == .bytes));
+        const read_as = if (st.client_oids[i] != 0 and !(of_bytes and try b.declaredType(st.client_oids[i]) == null)) pg_types.typeOf(st.client_oids[i]) else own;
+        // A date or time is read in the session's zone.
+        var why: xqlite.Db.BadMoment = undefined;
+        const moment = if (raw == null or format == 1 or read_as == null) null else b.session.db.readMoment(a, read_as.?, raw.?, &why) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Bad => return b.parameterError(at, &why.state, "{s}", .{why.message}),
+        };
+        const v: xqlite.Value = if (moment) |z| .{ .text = z } else if (raw) |z| (if (format == 1)
             b.user_types.decodeBinary(a, st.oids[i], z)
         else
-            values.decodeText(a, if (st.client_oids[i] != 0) pg_types.typeOf(st.client_oids[i]) else prepared.parameterType(i + 1), z)) catch |err| switch (err) {
+            values.decodeText(a, read_as, z)) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.InvalidText => return b.parameterError(at, "22P02", "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(st.oids[i]), z }),
+            error.InvalidText => return if (try values.textProblem(a, read_as, z)) |f| b.parameterError(at, &f.state, "{s}", .{f.msg}) else b.parameterError(at, "22P02", "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(st.oids[i]), z }),
             error.OutOfRange => return b.parameterError(at, "22003", "value \"{s}\" is out of range for type {s}", .{ z, b.typeName(st.oids[i]) }),
-            error.InvalidBinary => return b.extendedError("22P03", "incorrect binary data format in bind parameter {d}", .{i + 1}),
+            error.OutsideOfTime => return b.parameterError(at, "22008", "{s}", .{values.outsideOfTime(st.oids[i])}),
+            error.InvalidBinary => {
+                // (Fewer bytes than the type reads, or ones it cannot.)
+                const size = pg_types.typeLen(st.oids[i]);
+                if (size > 0 and raw.?.len < size) return b.parameterError(at, "08P01", "insufficient data left in message", .{});
+                return b.parameterError(at, "22P03", "incorrect binary data format in bind parameter {d}", .{i + 1});
+            },
             error.UnsupportedBinary => return b.extendedError("0A000", "the binary format is not supported for parameter {d} of type {s}", .{ i + 1, b.typeName(st.oids[i]) }),
         } else .null;
         if (try b.user_types.badLabel(a, st.oids[i], v)) |bad| return b.parameterError(at, "22P02", "invalid input value for enum {s}: \"{s}\"", .{ bad.type, bad.label });
         if (i < count) prepared.bind(i + 1, v) catch return b.extendedError("08P01", "could not bind parameter {d}", .{i + 1});
     }
 
-    const n_results: usize = @intCast(@max(try body.int(i16), 0));
+    const n_results: usize = try body.int(u16);
     const cols = prepared.columns;
     if (n_results > 1 and n_results != cols.len) return b.extendedError("08P01", "bind message has {d} result formats but query has {d} columns", .{ n_results, cols.len });
+    const result_formats = try a.alloc(i16, n_results);
+    for (result_formats) |*f| f.* = try body.int(i16);
+    for (cols, 0..) |col, i| {
+        const f = if (n_results == 0) 0 else if (n_results == 1) result_formats[0] else result_formats[i];
+        if (f != 0 and f != 1) return b.extendedError("22023", "unsupported format code: {d}", .{f});
+        const o = try b.columnOid(col);
+        if (f == 1 and !b.user_types.binaryOut(o)) return b.extendedError("0A000", "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, b.typeName(o) });
+    }
     const portal = try b.gpa.create(Portal);
     errdefer b.gpa.destroy(portal);
     portal.* = .{ .statement = st, .prepared = prepared, .owned = owned, .types = try b.gpa.alloc(xqlite.types.Type, cols.len), .oids = undefined, .binary = undefined };
@@ -742,24 +817,11 @@ fn bind(b: *Backend, body: *Body) !void {
     errdefer b.gpa.free(portal.oids);
     portal.binary = try b.gpa.alloc(bool, cols.len);
     errdefer b.gpa.free(portal.binary);
-    var results: [1]i16 = .{0};
-    var result_formats: []i16 = results[0..0];
-    if (n_results > 0) {
-        result_formats = try a.alloc(i16, n_results);
-        for (result_formats) |*f| f.* = try body.int(i16);
-    }
     for (cols, portal.types, portal.oids, portal.binary, 0..) |col, *t, *o, *bin, i| {
         t.* = col.type;
         o.* = try b.columnOid(col);
         const f = if (n_results == 0) 0 else if (n_results == 1) result_formats[0] else result_formats[i];
         bin.* = f == 1;
-        if (bin.* and !b.user_types.binaryOut(o.*)) {
-            b.gpa.free(portal.binary);
-            b.gpa.free(portal.oids);
-            b.gpa.free(portal.types);
-            b.gpa.destroy(portal);
-            return b.extendedError("0A000", "the binary format is not supported for column \"{s}\" of type {s}", .{ col.name, b.typeName(o.*) });
-        }
     }
     const key = try b.gpa.dupe(u8, portal_name);
     errdefer b.gpa.free(key);
@@ -775,7 +837,7 @@ fn describe(b: *Backend, body: *Body) !void {
     const name = try body.string();
     switch (kind) {
         'S' => {
-            const st = b.statements.get(name) orelse return b.extendedError("26000", "prepared statement \"{s}\" does not exist", .{name});
+            const st = b.statements.get(name) orelse return b.noStatement(name);
             try b.out.begin('t');
             try b.out.int(i16, @intCast(st.oids.len));
             for (st.oids) |o| try b.out.int(u32, o);
@@ -1034,7 +1096,9 @@ fn copyIn(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.All
     defer row_arena.deinit();
     var rows: u64 = 0;
     var header = c.header;
+    const deadline = b.session.db.statementTime(0).?;
     while (true) {
+        if (deadline != 0 and b.session.db.statementTime(deadline) == null) return b.copyError("57014", .{ .message = timed_out });
         _ = row_arena.reset(.retain_capacity);
         const ra = row_arena.allocator();
         var at: CopyPlace = .{ .copy = c };
@@ -1093,14 +1157,15 @@ fn copyIn(b: *Backend, stmt: *xqlite.Stmt, c: *const xqlite.Copy, a: std.mem.All
             const v: xqlite.Value = if (z) |x| (if (c.format == .binary) b.user_types.decodeBinary(ra, o, x) else values.decodeText(ra, t, x)) catch |err| {
                 at.column = col.name;
                 at.value = x;
-                const what: struct { *const [5]u8, []const u8 } = switch (err) {
+                const what: struct { [5]u8, []const u8 } = switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
-                    error.InvalidText => .{ "22P02", try std.fmt.allocPrint(ra, "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(o), x }) },
-                    error.OutOfRange => .{ "22003", try std.fmt.allocPrint(ra, "value \"{s}\" is out of range for type {s}", .{ x, b.typeName(o) }) },
-                    error.InvalidBinary => .{ "22P03", "incorrect binary data format" },
-                    error.UnsupportedBinary => .{ "0A000", try std.fmt.allocPrint(ra, "the binary format is not supported for type {s}", .{b.typeName(o)}) },
+                    error.InvalidText => if (try values.textProblem(ra, t, x)) |f| .{ f.state, f.msg } else .{ "22P02".*, try std.fmt.allocPrint(ra, "invalid input syntax for type {s}: \"{s}\"", .{ b.typeName(o), x }) },
+                    error.OutOfRange => .{ "22003".*, try std.fmt.allocPrint(ra, "value \"{s}\" is out of range for type {s}", .{ x, b.typeName(o) }) },
+                    error.OutsideOfTime => .{ "22008".*, values.outsideOfTime(o) },
+                    error.InvalidBinary => .{ "22P03".*, "incorrect binary data format" },
+                    error.UnsupportedBinary => .{ "0A000".*, try std.fmt.allocPrint(ra, "the binary format is not supported for type {s}", .{b.typeName(o)}) },
                 };
-                return b.copyError(what[0], .{ .message = what[1], .context = try at.context(ra) });
+                return b.copyError(&what[0], .{ .message = what[1], .context = try at.context(ra) });
             } else .null;
             if (try b.user_types.badLabel(ra, o, v)) |bad| {
                 at.column = col.name;
@@ -1231,11 +1296,14 @@ fn rejects(b: *Backend, a: std.mem.Allocator, t: ?xqlite.types.Type, o: Oid, z: 
     return false;
 }
 
+/// The error of statement_timeout; another interrupt is the client's.
+const timed_out = "canceling statement due to statement timeout";
+
 /// Report the connection's error, of a COPY, as its failure.
 fn copyFailed(b: *Backend, context: ?[]const u8) !?u64 {
     b.out.abandon();
     const info = b.session.db.lastError() orelse return b.copyError("XX000", .{ .message = "unknown error" });
-    var f: xqlite.ErrorInfo.Fields = if (info.code == .interrupt) .{ .message = "canceling statement due to user request" } else xqlite.ErrorInfo.splitFields(info.message, info.fields_at);
+    var f: xqlite.ErrorInfo.Fields = if (info.code == .interrupt and !std.mem.eql(u8, info.message, timed_out)) .{ .message = "canceling statement due to user request" } else info.fields();
     if (f.context == null) f.context = context;
     return b.copyError(&errors.sqlstate(info.code, info.sqlstate), f);
 }
@@ -1250,6 +1318,7 @@ fn copyError(b: *Backend, state: *const [5]u8, f: xqlite.ErrorInfo.Fields) !?u64
 /// The OID of a type `t` declared as `name`: PostgreSQL's, or that of a
 /// type of the database (usertypes.zig).
 fn typeOid(b: *Backend, t: xqlite.types.Type, name: ?[]const u8) !Oid {
+    if (name) |z| if (UserTypes.mayBe(t)) if (pg_types.ofName(z)) |o| return o;
     if (name != null and b.user_types.stale and UserTypes.mayBe(t)) try b.user_types.load(&b.session.db);
     return b.user_types.oidOf(t, name);
 }
@@ -1269,9 +1338,8 @@ fn rowDescription(b: *Backend, cols: []const Column, binary: ?[]const bool) !voi
     for (cols, 0..) |c, i| {
         const o = try b.columnOid(c);
         try b.out.string(c.name);
-        // The table's OID and the column's number: not known.
-        try b.out.int(u32, 0);
-        try b.out.int(i16, 0);
+        try b.out.int(u32, c.table_oid);
+        try b.out.int(i16, c.number);
         try b.out.int(u32, o);
         try b.out.int(i16, b.user_types.typeLen(o));
         try b.out.int(i32, pg_types.typeMod(c.type));
@@ -1328,7 +1396,14 @@ fn failure(b: *Backend, f: Session.Failure) !void {
     // PostgreSQL's position counts characters from 1.
     const pos: ?usize = if (f.offset) |o| if (o <= b.query.len) (std.unicode.utf8CountCodepoints(b.query[0..o]) catch o) + 1 else null else null;
     // The message's DETAIL, HINT and CONTEXT are fields of their own.
-    const fields: xqlite.ErrorInfo.Fields = if (f.code == .interrupt) .{ .message = "canceling statement due to user request" } else xqlite.ErrorInfo.splitFields(f.message, f.fields_at);
+    const fields: xqlite.ErrorInfo.Fields = if (f.code == .interrupt and !std.mem.eql(u8, f.message, timed_out))
+        .{ .message = "canceling statement due to user request" }
+    else if (f.code == .busy_snapshot)
+        .{ .message = "could not serialize access due to concurrent update" }
+    else if (f.code.primary() == .busy and std.mem.eql(u8, f.message, "database is locked"))
+        .{ .message = "canceling statement due to lock timeout" }
+    else
+        f.fields();
     try b.errorFields("ERROR", &f.sqlstate, fields, pos);
 }
 
@@ -1342,7 +1417,8 @@ fn errorResponse(b: *Backend, severity: []const u8, code: *const [5]u8, message:
     return b.errorFields(severity, code, .{ .message = message }, position);
 }
 
-/// errorResponse() of a message with PostgreSQL's fields: D, H and W.
+/// errorResponse() of a message with PostgreSQL's fields: D, H and W, and
+/// the objects it is about (s, t, c, d, n).
 fn errorFields(b: *Backend, severity: []const u8, code: *const [5]u8, f: xqlite.ErrorInfo.Fields, position: ?usize) !void {
     try b.out.begin(if (std.mem.eql(u8, severity, "ERROR") or std.mem.eql(u8, severity, "FATAL")) 'E' else 'N');
     for ([_]u8{ 'S', 'V' }) |k| {
@@ -1370,6 +1446,10 @@ fn errorFields(b: *Backend, severity: []const u8, code: *const [5]u8, f: xqlite.
         try b.out.int(u8, 'W');
         try b.out.string(w);
     }
+    for ("stcdn", f.names.values()) |k, v| if (v) |z| {
+        try b.out.int(u8, k);
+        try b.out.string(z);
+    };
     try b.out.int(u8, 0);
     try b.out.end();
 }
@@ -1381,7 +1461,13 @@ fn fatal(b: *Backend, code: *const [5]u8, comptime fmt: []const u8, args: anytyp
     try b.flush();
 }
 
-/// The name of a type OID, for messages (format_type()'s).
+/// declaredType() of each of `oids` (0: not declared).
+fn declaredTypes(b: *Backend, oids: []const Oid) ![]const ?[]const u8 {
+    const declared = try b.scratch.allocator().alloc(?[]const u8, oids.len);
+    for (declared, oids) |*d, o| d.* = try b.declaredType(o);
+    return declared;
+}
+
 /// The type a client declared of a parameter, as a column is declared of
 /// it, for the statement to be compiled with; null if the statement tells
 /// it: of the string types too, which clients declare of values of other
@@ -1399,6 +1485,7 @@ fn declaredType(b: *Backend, o: Oid) !?[]const u8 {
     };
 }
 
+/// The name of a type OID, for messages (format_type()'s).
 fn typeName(b: *const Backend, o: Oid) []const u8 {
     if (b.user_types.find(o)) |f| return if (f.array) "text[]" else f.t.shown;
     if (pg_types.elementOf(o)) |e| {
@@ -1416,6 +1503,7 @@ const type_names = .{
     .{ pg_types.oid.int8, "bigint" },
     .{ pg_types.oid.oid, "oid" },
     .{ pg_types.oid.name, "name" },
+    .{ pg_types.oid.char, "\"char\"" },
     .{ pg_types.oid.float4, "real" },
     .{ pg_types.oid.float8, "double precision" },
     .{ pg_types.oid.numeric, "numeric" },

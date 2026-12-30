@@ -64,6 +64,7 @@ pub fn mayBe(t: Type) bool {
 
 /// The OID of a column or parameter of type `t`, declared as `name`.
 pub fn oidOf(u: *const UserTypes, t: Type, name: ?[]const u8) Oid {
+    if (t.logical == .unknown) if (name) |z| if (std.mem.eql(u8, z, "void")) return pg_types.oid.void;
     if (mayBe(t)) if (name) |z| for (u.list) |*x| {
         if (std.mem.eql(u8, x.name, z)) return x.oid;
         if (z.len == x.name.len + 2 and std.mem.startsWith(u8, z, x.name) and std.mem.endsWith(u8, z, "[]")) return x.array;

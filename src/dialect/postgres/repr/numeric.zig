@@ -428,6 +428,40 @@ fn unifyKeys(c: *Ctx, xs: []const *Expr) Error!bool {
     return changed;
 }
 
+/// The values `xs` of a compound's column, so that its rows compare and
+/// sort as numerics: doubles with a double, else all keys where one is.
+/// The keys have their scales unless the rows are compared (`distinct`:
+/// UNION, INTERSECT, EXCEPT), where 1.50 and 1.5 are one, and the scales
+/// are not all the same: then the values are shown without them.
+pub fn unifyTerms(c: *Ctx, xs: []const *Expr, distinct: bool) Error!bool {
+    var any = false;
+    var float = false;
+    for (xs) |x| {
+        const l = logical(c, x);
+        if (l == .numeric) any = true;
+        if (typing.isFloat(l)) float = true;
+    }
+    if (!any) return false;
+    if (float) {
+        var changed = false;
+        for (xs) |x| if (logical(c, x) == .numeric) {
+            if (try numericFloat(c, x)) changed = true;
+        };
+        return changed;
+    }
+    if (!distinct or sameScale(c, xs)) return unifyKeys(c, xs);
+    return compareKeys(c, xs);
+}
+
+/// Whether `xs` are numerics of one known scale.
+fn sameScale(c: *const Ctx, xs: []const *Expr) bool {
+    const first = typing.typeOf(c.p.db, xs[0].xq_type).scale orelse return false;
+    for (xs) |x| {
+        if (logical(c, x) != .numeric or typing.typeOf(c.p.db, x.xq_type).scale != first) return false;
+    }
+    return true;
+}
+
 /// A column of a compound subquery in FROM (VALUES (1.5::numeric), (2.50)
 /// ...) whose values are keys in a term and numbers in another: all keys,
 /// so that they compare, group and sort as numerics.
@@ -442,13 +476,15 @@ pub fn numericColumn(c: *Ctx, e: *Expr) Error!bool {
             var xs: [64]*Expr = undefined;
             var k: usize = 0;
             var term: ?*int.Select = s;
+            var distinct = false;
             while (term) |t| : (term = t.prior) {
+                if (t.prior != null and t.op != TK.ALL) distinct = true;
                 const list = t.e_list orelse return false;
                 if (e.i_column >= list.len() or k == xs.len) return false;
                 xs[k] = list.at(@intCast(e.i_column)).expr.?;
                 k += 1;
             }
-            if (!try unifyKeys(c, xs[0..k])) _ = try unifyScales(c, xs[0..k]);
+            if (!try unifyTerms(c, xs[0..k], distinct) and !distinct) _ = try unifyScales(c, xs[0..k]);
             return false;
         };
     }

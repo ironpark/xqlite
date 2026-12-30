@@ -18,6 +18,9 @@ const types = @import("../sql/types.zig");
 const repr = @import("repr.zig");
 const Dialect = @import("dialect.zig").Dialect;
 
+const tz = @import("datetime").tz;
+const pg = @import("datetime").pg;
+
 const Type = types.Type;
 const Allocator = std.mem.Allocator;
 
@@ -35,14 +38,18 @@ pub const Cell = union(types.Kind) {
 pub const max_len = repr.max_len;
 
 /// What the session of the viewer changes in the text of values (each
-/// default is the dialect's): PostgreSQL's IntervalStyle. Never what is
-/// stored.
+/// default is the dialect's): PostgreSQL's IntervalStyle and TimeZone.
+/// Never what is stored.
 pub const Settings = struct {
     interval: repr.IntervalStyle = .postgres,
+    /// The zone of a timestamptz, null for UTC. It lives as long as the
+    /// session's connection.
+    zone: ?*const tz.Zone = null,
 
-    /// The settings of `db`'s session (`SET IntervalStyle`).
+    /// The settings of `db`'s session (`SET IntervalStyle`, `SET TIME
+    /// ZONE`).
     pub fn of(db: *const @import("../sql/sqlite_int.zig").Sqlite3) Settings {
-        return .{ .interval = db.xq.postgres.interval_style };
+        return .{ .interval = db.xq.postgres.interval_style, .zone = db.xq.postgres.zone };
     }
 };
 
@@ -103,7 +110,7 @@ pub fn text(viewer: Dialect, settings: Settings, t: Type, cell: Cell, buf: *[max
                 .text => |z| z,
                 else => return null,
             };
-            return utc(z, buf);
+            return tzText(settings.zone, z, buf);
         },
         .char => {
             // PostgreSQL's character(n) is padded with spaces to n
@@ -132,10 +139,13 @@ pub fn text(viewer: Dialect, settings: Settings, t: Type, cell: Cell, buf: *[max
 /// JSONB is its JSON text with PostgreSQL's spacing (`{"a": 1}`); a
 /// numeric key its digits (as text() writes them, of any length); an
 /// interval[]'s elements in the IntervalStyle of `settings` (stored in
-/// the default one).
+/// the default one), a timestamptz[]'s in its zone (stored in UTC).
 pub fn textAlloc(gpa: Allocator, viewer: Dialect, settings: Settings, t: Type, cell: Cell) error{OutOfMemory}!?[]u8 {
     if (t.logical == .array and t.element == .interval and viewer == .postgres and settings.interval != .postgres) {
         if (cell == .text) return repr.intervalArrayText(gpa, cell.text, settings.interval);
+    }
+    if (t.logical == .array and t.element == .timestamp_tz and viewer == .postgres) {
+        if (cell == .text) return repr.tzArrayText(gpa, cell.text, settings.zone);
     }
     const b = switch (cell) {
         .blob => |b| b,
@@ -250,6 +260,16 @@ fn fixed(cell: Cell, scale: u8, buf: *[max_len]u8) ?[]const u8 {
         .float => |v| if (std.math.isFinite(v) and @abs(v) < 1e15) std.fmt.bufPrint(buf, "{d:.[1]}", .{ v, scale }) catch null else null,
         else => null,
     };
+}
+
+/// PostgreSQL's text of a stored timestamptz `z` in `zone` (null: UTC);
+/// null for an infinity and a text that is none, shown as stored.
+pub fn tzText(zone: ?*const tz.Zone, z: []const u8, buf: *[max_len]u8) ?[]const u8 {
+    if (zone == null) if (utc(z, buf)) |x| return x;
+    const t = pg.parseTimestamp(z, true) catch return null;
+    if (!pg.isFinite(t)) return null;
+    const off = if (zone) |in| in.typeAt(@divFloor(t, pg.usecs_per_sec)).off else 0;
+    return pg.formatTimestampTz(t, off, false, buf[0..@typeInfo(pg.Buf).array.len]);
 }
 
 /// PostgreSQL's timestamptz text of a UTC timestamp without an offset

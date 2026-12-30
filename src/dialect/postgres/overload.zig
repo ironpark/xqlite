@@ -72,6 +72,7 @@ const uuid = @import("repr/uuid.zig");
 const jsonb = @import("repr/jsonb.zig");
 const numeric = @import("repr/numeric.zig");
 const operand = @import("operand.zig");
+const bytea = @import("bytea.zig");
 const integer = @import("integer.zig");
 const formatting = @import("formatting.zig");
 const enums = @import("enums.zig");
@@ -89,6 +90,7 @@ const nameOf = operand.nameOf;
 const isCall = operand.isCall;
 const calls = operand.calls;
 const dtcompare = @import("dtcompare.zig");
+const dtcast = @import("dtcast.zig");
 const args = operand.args;
 const int32 = operand.int32;
 const typeOfExpr = operand.typeOfExpr;
@@ -99,22 +101,28 @@ pub fn overload(c: *Ctx, e: *Expr) Error!bool {
     // choices of this dialect are written there as functions.
     if (e.flags.FromDDL) return false;
     try @import("srftype.zig").typeExpr(c, e);
+    if (try bytea.unnested(c, e)) return true;
     return switch (e.op) {
         TK.CONCAT => concat(c, e),
         TK.MINUS => minus(c, e),
         TK.PLUS, TK.STAR, TK.SLASH, TK.REM, TK.UMINUS, TK.BITNOT, TK.BITAND, TK.BITOR, TK.LSHIFT, TK.RSHIFT => arith(c, e),
         TK.EQ, TK.NE, TK.LT, TK.LE, TK.GT, TK.GE, TK.IS, TK.ISNOT => compare(c, e),
         TK.FUNCTION, TK.AGG_FUNCTION => call(c, e),
-        TK.IN => try boolList(c, e) or try enums.listOf(c, e) or try netops.list(c, e) or try dtcompare.list(c, e) or try repr.list(c, e),
+        TK.IN => {
+            if (e.useXList()) for (args(e)) |i| try systemName(c, e.left.?, i.expr.?);
+            return try bytea.list(c, e) or try boolList(c, e) or try enums.listOf(c, e) or try netops.list(c, e) or try dtcompare.list(c, e) or try repr.list(c, e);
+        },
         TK.BETWEEN => {
+            if (try bytea.list(c, e)) return true;
             const b = try boolBetween(c, e);
             return try enums.listOf(c, e) or try netops.list(c, e) or try dtcompare.list(c, e) or try repr.list(c, e) or b;
         },
-        TK.CAST => try textCast(c, e) or try repr.cast(c, e),
+        TK.CAST => try textCast(c, e) or try bytea.cast(c, e) or try repr.cast(c, e),
         TK.CASE => {
             try enumCase(c, e);
-            const b = try boolCase(c, e);
-            return try netops.case(c, e, caseResult) or try numeric.numericCase(c, e) or b;
+            const b = try bytea.case(c, e, caseResult) or try boolCase(c, e);
+            const d = try dtcast.case(c, e, caseResult);
+            return try netops.case(c, e, caseResult) or try numeric.numericCase(c, e) or b or d;
         },
         TK.COLUMN => numeric.numericColumn(c, e),
         TK.INTEGER, TK.FLOAT => numeric.exactLiteral(c, e),
@@ -154,12 +162,15 @@ fn concat(c: *Ctx, e: *Expr) Error!bool {
     const l = e.left orelse return false;
     const r = e.right orelse return false;
     if (isArray(c, l) or isArray(c, r)) return arrayConcat(c, e, l, r);
+    if (try bytea.concat(c, e)) return true;
     if (try uuid.uuidConcat(c, e)) return true;
     if (try numeric.numericText(c, l) or try numeric.numericText(c, r)) return true;
     const ln = try netops.asText(c, l);
     if (try netops.asText(c, r) or ln) return true;
     const lb = try boolText(c, l, "xq_pg_bool_text");
     if (try boolText(c, r, "xq_pg_bool_text") or lb) return true;
+    const lz = try dtcast.asText(c, l);
+    if (try dtcast.asText(c, r) or lz) return true;
     const lf = try floatText(c, l);
     if (try floatText(c, r) or lf) return true;
     // text || interval: the interval's text.
@@ -262,6 +273,7 @@ fn arith(c: *Ctx, e: *Expr) Error!bool {
         x.* = try c.call(ivinput.in_def.name, in_args[0 .. 1 + consts.len]);
     };
     try netops.literals(c, row, operands[0..n]);
+    for (operands[0..n], row.args) |x, t| try dtcast.operands(c, x, t.logical());
     try c.toCall(e, f, operands[0..n]);
     return true;
 }
@@ -287,6 +299,15 @@ fn operatorRow(c: *Ctx, e: *Expr, op: operators.Op, operands: []const *Expr) Err
     var loose = false;
     for (operands, ops[0..operands.len]) |x, *a| {
         a.* = argOf(c, x) orelse return null;
+        // A parameter another place made a date or time (`z >= $1 AND z <
+        // $1 + interval '1 day'`): not of the other operand's type.
+        if (a.* == .loose and x.op == TK.VARIABLE and operands.len == 2) {
+            const other = logical(c, if (x == operands[0]) operands[1] else operands[0]);
+            const l = logical(c, x);
+            if (l != other and dtcast.isMoment(l) and (other == .interval or dtcast.isMoment(other))) {
+                if (operators.T.of(typing.typeOf(c.p.db, x.xq_type), null)) |t| a.* = .{ .known = t };
+            }
+        }
         switch (a.*) {
             .known => known = true,
             .loose => loose = true,
@@ -391,6 +412,9 @@ fn compare(c: *Ctx, e: *Expr) Error!bool {
     // even where no row reaches the comparison.
     if (logical(c, l) == .boolean and try boolLiteral(c, r)) return true;
     if (logical(c, r) == .boolean and try boolLiteral(c, l)) return true;
+    try systemName(c, l, r);
+    try systemName(c, r, l);
+    if (try bytea.compare(c, e, if (e.op == TK.IS or e.op == TK.ISNOT) "=" else opText(e.op))) return true;
     if (try uuid.uuidCompare(c, e)) return true;
     if (try dtcompare.compare(c, e)) return true;
     // A number against a string literal: the literal read as the number's
@@ -422,6 +446,16 @@ fn compare(c: *Ctx, e: *Expr) Error!bool {
     return jsonb.compare(c, e, l, r);
 }
 
+/// A string literal `x` compared with `of`, a name of a catalog: read as
+/// name's input reads it, cut at 63 bytes (longname.zig), in place.
+fn systemName(c: *Ctx, of: *const Expr, x_arg: *Expr) Error!void {
+    const x = if (x_arg.op == TK.UPLUS and x_arg.left != null) x_arg.left.? else x_arg;
+    if (x.op != TK.STRING or x.token().len <= 63) return;
+    const spelled = typing.spelling(c.p.db, of.xq_type) orelse return;
+    if (!std.mem.eql(u8, spelled, "name")) return;
+    x.u = .{ .token = try c.p.arena.dupeSentinel(u8, @import("longname.zig").read(c.p.db, x.token()), 0) };
+}
+
 /// Operand `x`, met by a boolean, read as one if a string literal (or
 /// the +literal of `b IN ('t')`, which is `b = +'t'`), when the statement
 /// is compiled (Ctx.readInput()), failing it if it is none: the literal
@@ -447,6 +481,7 @@ fn boolLiteral(c: *Ctx, x: *Expr) Error!bool {
 /// `coalesce(b, 'yes')`, `'x' IN (b, true)`, `VALUES (true), ('no')`.
 /// Whether one was.
 fn boolCommon(c: *Ctx, xs: []const *Expr) Error!bool {
+    if (try bytea.common(c, xs)) return true;
     for (xs) |x| {
         if (logical(c, x) == .boolean) break;
     } else return false;
@@ -459,6 +494,7 @@ fn boolCommon(c: *Ctx, xs: []const *Expr) Error!bool {
 
 /// boolCommon() of the items of `list` and `first`.
 fn boolItems(c: *Ctx, first: ?*Expr, items: []int.ExprListItem) Error!bool {
+    if (try bytea.commonItems(c, items)) return true;
     var any = if (first) |f| logical(c, f) == .boolean else false;
     for (items) |item| {
         if (logical(c, item.expr.?) == .boolean) any = true;
@@ -506,10 +542,17 @@ fn boolBetween(c: *Ctx, e: *Expr) Error!bool {
 /// (transformSetOperationTree()): `'yes' UNION SELECT false` is two
 /// booleans, `'a' UNION SELECT 'b' UNION SELECT true` text before it
 /// meets the boolean.
-pub fn unify(c: *Ctx, xs: []const *Expr, values: bool) Error!bool {
+pub fn unify(c: *Ctx, xs: []const *Expr, terms: typing.Terms) Error!bool {
+    try @import("params.zig").unify(c, xs);
     if (try netops.unify(c, xs)) return true;
-    if (values) return boolCommon(c, xs);
+    if (try numeric.unifyTerms(c, xs, terms == .distinct)) return true;
+    if (try dtcast.common(c, null, xs)) return true;
+    if (terms == .values) return boolCommon(c, xs);
     if (xs.len < 2) return false;
+    if (try bytea.common(c, xs[0..2])) {
+        _ = try bytea.common(c, xs);
+        return true;
+    }
     // The leftmost pair a boolean, or a literal of no type of its own
     // (a string, NULL) and a boolean: then the column is boolean.
     const first = xs[0];
@@ -572,7 +615,8 @@ fn call(c: *Ctx, e: *Expr) Error!bool {
     // The arguments of one common type: coalesce(b, 'yes'), greatest(),
     // least(), ARRAY[b, 'f'] (then made of booleans); nullif(a, b),
     // which is `a = b`.
-    const b = common_args.has(nameOf(e, &buf)) and try boolItems(c, null, args(e));
+    const of_one = common_args.has(nameOf(e, &buf));
+    const b = of_one and (try boolItems(c, null, args(e)) or try dtcast.commonItems(c, null, args(e)));
     return try callOf(c, e) or b;
 }
 
@@ -581,6 +625,7 @@ fn callOf(c: *Ctx, e: *Expr) Error!bool {
     const n = nameOf(e, &buf);
     const items = args(e);
     if (std.mem.eql(u8, n, integer.defs.int_xor.name) and items.len == 2) return xorCall(c, e, items);
+    if (try bytea.call(c, e, n, items)) return true;
     if (std.mem.eql(u8, n, "pg_typeof") and items.len == 1) return typeofCall(c, e, items[0].expr.?);
     // float8(x), float4(x): the casts (a real rounded to single precision).
     if (items.len == 1) {
@@ -590,27 +635,40 @@ fn callOf(c: *Ctx, e: *Expr) Error!bool {
             return true;
         }
     }
+    if (try jsonbCast(c, n, items)) return true;
+    // The casts to dates and times, and what is computed in the
+    // session's zone.
+    const dt = try dtcast.call(c, e, n, items);
+    if (dt) |changed| return changed;
     // to_char(), gcd(), timezone() ... told the type of an argument.
     if (try kindCall(c, e, n, items)) return true;
+    // The advisory locks, pg_notify(), hashtext().
+    if (try @import("hash.zig").call(c, e, n, items)) |changed| return changed;
+    if (try @import("advisory.zig").call(c, e, n, items)) |changed| return changed;
+    if (try @import("notify.zig").call(c, e, n, items)) |changed| return changed;
     // The operators of jsonb operands.
     for (variants) |v| if (std.mem.eql(u8, n, v[0])) {
         if (items.len > 0 and logical(c, items[0].expr.?) == .jsonb) try c.rename(e, v[1]);
         return false;
     };
-    if (try netops.call(c, e, n, items, operatorCall)) |changed| return changed or try arrayCall(c, e, n, items);
-    if (try interval.intervalCall(c, e, n, items)) |changed| return changed;
+    // A boolean argument of a function of "any" made text: its output
+    // (first: an argument of another type may decide the rest).
+    var changed = false;
+    if (any_text_functions.has(n)) for (items) |item| {
+        if (try boolText(c, item.expr.?, "xq_pg_bool_out")) changed = true;
+        if (try floatText(c, item.expr.?)) changed = true;
+        if (try bytea.asText(c, item.expr.?)) changed = true;
+        if (try dtcast.asText(c, item.expr.?)) changed = true;
+    };
+    if (try netops.call(c, e, n, items, operatorCall)) |x| return x or changed or try arrayCall(c, e, n, items);
+    if (try interval.intervalCall(c, e, n, items)) |x| return x or changed;
     if (try enums.call(c, e, n, items)) return true;
     if (try arrayCall(c, e, n, items)) return true;
-    var changed = try jsonb.textArgs(c, n, items);
+    if (try jsonb.textArgs(c, n, items)) changed = true;
     if (uuid.uuid_text_args.has(n)) for (items) |*item| {
         if (try uuid.uuidText(c, item)) changed = true;
     };
     if (try numeric.numericCall(c, e, n, items)) return true;
-    // A boolean argument of a function of "any" made text: its output.
-    if (any_text_functions.has(n)) for (items) |item| {
-        if (try boolText(c, item.expr.?, "xq_pg_bool_out")) changed = true;
-        if (try floatText(c, item.expr.?)) changed = true;
-    };
     const b = builderArgs(n);
     for (items, 0..) |*item, i| if (b.takes(i)) {
         if (try wrapArg(c, item)) changed = true;
@@ -644,6 +702,26 @@ fn callOf(c: *Ctx, e: *Expr) Error!bool {
     return changed;
 }
 
+/// A cast `n` to a number or boolean of a jsonb: of the value it holds
+/// (jfuncs.zig's jsonbScalar()). Whether it is one.
+fn jsonbCast(c: *Ctx, n: []const u8, items: []int.ExprListItem) Error!bool {
+    if (items.len != 1 and items.len != 3) return false;
+    const ty: []const u8 = if (integer.castOf(n)) |w| w.name() else if (std.mem.eql(u8, n, "xq_dec"))
+        "numeric"
+    else if (std.mem.eql(u8, n, "xq_pg_cast_float8"))
+        "double precision"
+    else if (std.mem.eql(u8, n, "xq_pg_cast_float4"))
+        "real"
+    else if (std.mem.eql(u8, n, "xq_pg_bool"))
+        "boolean"
+    else
+        return false;
+    const x = items[0].expr.?;
+    if (logical(c, x) != .jsonb) return false;
+    try numeric.wrapIn(c, x, "xq_pg_jsonb_scalar", &.{try expr_mod.expr(c.p.arena, TK.STRING, ty)});
+    return true;
+}
+
 /// A boolean `x` made text by `f` (SQLite's text of 1 is '1'): cast,
 /// xq_pg_bool_text(x), 'true'; written by its output function,
 /// xq_pg_bool_out(x), 't'. Whether it was a boolean.
@@ -659,7 +737,7 @@ fn boolText(c: *Ctx, x: *Expr, f: []const u8) Error!bool {
 fn textCast(c: *Ctx, e: *Expr) Error!bool {
     const x = e.left orelse return false;
     if (!e.useUToken() or !std.ascii.eqlIgnoreCase(e.token(), "TEXT")) return false;
-    return try boolText(c, x, "xq_pg_bool_text") or try floatText(c, x) or try netops.asText(c, x);
+    return try boolText(c, x, "xq_pg_bool_text") or try floatText(c, x) or try bytea.asText(c, x) or try dtcast.asText(c, x) or try netops.asText(c, x);
 }
 
 /// A double precision or real `x` made text (`||`, concat(), ::text):
@@ -869,6 +947,7 @@ fn arrayConcat(c: *Ctx, e: *Expr, l: *Expr, r: *Expr) Error!bool {
     const la = isArray(c, l) or l.op == TK.STRING or l.op == TK.NULL;
     const ra = isArray(c, r) or r.op == TK.STRING or r.op == TK.NULL;
     if (la and ra) {
+        if (dtcast.isTzArray(c, l)) _ = try dtcast.readTzArray(c, r) else if (dtcast.isTzArray(c, r)) _ = try dtcast.readTzArray(c, l);
         try c.toCall(e, "xq_pg_array_cat2", &.{ l, r });
         return true;
     }
@@ -892,6 +971,12 @@ fn arrayCompare(c: *Ctx, e: *Expr, l: *Expr, r: *Expr) Error!bool {
     if (l.op == TK.COLLATE and array.isCollation(l.token())) return false;
     const t = if (isArray(c, l)) typeOfExpr(c, l) else typeOfExpr(c, r);
     var left = l;
+    if (t.element == .bytes) for ([_]*Expr{ l, r }) |x| try bytea.arrayLiteral(c, x);
+    if (t.element == .timestamp_tz) {
+        _ = try dtcast.readTzArray(c, if (isArray(c, l)) r else l);
+        e.left = try c.collate(left, arrayCollation(t));
+        return true;
+    }
     if (l.op == TK.STRING) left = try c.call(array.inputName(t.element), &.{l});
     if (r.op == TK.STRING) e.right = try c.call(array.inputName(t.element), &.{r});
     e.left = try c.collate(left, arrayCollation(t));
@@ -958,13 +1043,19 @@ fn arrayCall(c: *Ctx, e: *Expr, n: []const u8, items: []int.ExprListItem) Error!
         // A parameter of no type is of the other's.
         if (a.op == TK.VARIABLE and a.xq_type == typing.unknown and tx.logical != .array and x.xq_type != typing.unknown) {
             // (Of a type of no Logical, name: a text[]; an enum's: enums.zig.)
-            try typing.retypeParam(c.p, a, if (tx.logical == .unknown) try c.named("text[]") else try c.make(tx.arrayOf()));
+            try typing.retypeParam(c.p, a, if (tx.logical == .unknown) try c.named("text[]") else try c.make(typing.typeOf(c.p.db, try @import("params.zig").operatorType(c, x.xq_type)).arrayOf()));
         } else if (x.op == TK.VARIABLE and x.xq_type == typing.unknown and ta.logical == .array and ta.element != .unknown) {
-            try typing.retypeParam(c.p, x, try c.make(ta.elementType()));
+            try typing.retypeParam(c.p, x, try @import("params.zig").operatorType(c, try c.make(ta.elementType())));
         }
+        try bytea.anyOf(c, e, x, a, if (typing.intArg(c.operand(items[2].expr.?))) |v| std.enums.fromInt(array.AnyOp, v) else null);
         var code = array.Code.ofArray(typeOfExpr(c, a));
         if (code.elem == .unknown and x.op != TK.STRING) code = array.Code.ofValue(typeOfExpr(c, x));
         if (code.elem == .unknown or code.nested) return false;
+        // A timestamptz and what is read as an array of them.
+        if (code.elem == .timestamptz) {
+            _ = try dtcast.readAs(c, x, .timestamp_tz);
+            _ = try dtcast.readTzArray(c, a);
+        }
         // A uuid as the text of the elements.
         if (code.elem == .uuid) _ = try uuid.uuidText(c, &items[0]);
         // interval BLOB: compared with the elements as its text.
@@ -990,7 +1081,10 @@ fn arrayCall(c: *Ctx, e: *Expr, n: []const u8, items: []int.ExprListItem) Error!
         }
         if (t.logical != .array or t.element == .unknown) return false;
         var list = e.x.list;
-        list = try expr_mod.listAppend(c.p, list, try codeExpr(c, array.Code.ofArray(t)));
+        var code = array.Code.ofArray(t);
+        // A bytea is its bytes, not the text the array keeps.
+        if (code.elem == .bytea) code.blob = true;
+        list = try expr_mod.listAppend(c.p, list, try codeExpr(c, code));
         e.x = .{ .list = list };
         try c.rename(e, "xq_pg_subscript_k");
         return true;
@@ -1032,6 +1126,13 @@ fn wrapArg(c: *Ctx, item: *int.ExprListItem) Error!bool {
     // A uuid is its text (a JSON string), an interval BLOB a string of
     // its text, a numeric its digits.
     if (repr.of(t.logical)) |r| if (r.json_arg) |f| return f(c, item);
+    // A timestamp as ISO 8601 writes it, in an array too.
+    if (try dtcast.jsonArg(c, item)) |x| {
+        item.expr = x;
+        if (t.logical != .array) return true;
+        item.expr = try c.call("xq_pg_array_to_json", &.{ x, try int32(c, 0), try int32(c, 0) });
+        return true;
+    }
     item.expr = switch (t.logical) {
         .json, .jsonb => blk: {
             // A function whose result is JSON says so itself.

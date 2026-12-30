@@ -165,6 +165,7 @@ pub fn parse(a: Allocator, sql: [:0]const u8) Error!Table {
         }
         // The constraints.
         var cur: ?Clause = null;
+        var prev_tk: u8 = 0;
         while (t.tk != TK.COMMA and t.tk != TK.RP and t.tk != TK.ILLEGAL) {
             var starts = startsClause(t.tk);
             if (cur) |c| {
@@ -173,6 +174,8 @@ pub fn parse(a: Allocator, sql: [:0]const u8) Error!Table {
                 if (t.tk == TK.NULL and c.kind == TK.NOT and c.end == last_end and std.ascii.eqlIgnoreCase(sql[c.end - 3 .. c.end], "not")) starts = false;
                 if (t.tk == TK.AS and c.kind == TK.GENERATED) starts = false;
             }
+            // NULL and DEFAULT of ON DELETE SET NULL (of a REFERENCES).
+            if ((t.tk == TK.NULL or t.tk == TK.DEFAULT) and prev_tk == TK.SET) starts = false;
             // NOT of NOT DEFERRABLE (of a REFERENCES) is not NOT NULL.
             if (t.tk == TK.NOT and next(sql, t.end).tk != TK.NULL) starts = false;
             if (starts) {
@@ -195,6 +198,7 @@ pub fn parse(a: Allocator, sql: [:0]const u8) Error!Table {
                 c.end = t.end;
             } else return error.Malformed;
             last_end = t.end;
+            prev_tk = t.tk;
             t = next(sql, last_end);
         }
         if (cur) |c| try clauses.append(a, c);
@@ -275,6 +279,18 @@ test clauseColumns {
     try std.testing.expectEqualStrings("b \"c", u[0]);
     try std.testing.expectEqualStrings("a", u[1]);
     try std.testing.expectEqual(1, (try clauseColumns(a, sql, t.constraints[1])).len);
+}
+
+test "coldef: SET NULL and SET DEFAULT are of the foreign key" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const sql = "CREATE TABLE \"t\"(\"a\" INTEGER REFERENCES \"u\"(\"id\") ON DELETE SET NULL ON UPDATE SET DEFAULT DEFAULT (1) NOT NULL, b)";
+    const t = try parse(arena.allocator(), sql);
+    const c = t.columns[0].clauses;
+    try std.testing.expectEqual(@as(usize, 3), c.len);
+    try std.testing.expectEqualStrings("REFERENCES \"u\"(\"id\") ON DELETE SET NULL ON UPDATE SET DEFAULT", sql[c[0].start..c[0].end]);
+    try std.testing.expectEqualStrings("DEFAULT (1)", sql[c[1].start..c[1].end]);
+    try std.testing.expectEqualStrings("NOT NULL", sql[c[2].start..c[2].end]);
 }
 
 test "coldef: columns and clauses" {

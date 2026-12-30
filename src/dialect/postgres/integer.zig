@@ -27,6 +27,7 @@ const int = @import("../../sql/sqlite_int.zig");
 const typing = @import("../../sql/typing.zig");
 const types = @import("../../sql/types.zig");
 const decimal_sql = @import("../decimal_sql.zig");
+const operand = @import("operand.zig");
 
 const Context = dfunc.Context;
 const Mem = dfunc.Mem;
@@ -53,7 +54,7 @@ pub const Width = enum {
         };
     }
 
-    fn bits(w: Width) u7 {
+    pub fn bits(w: Width) u7 {
         return switch (w) {
             .int2 => 16,
             .int4 => 32,
@@ -278,6 +279,64 @@ pub fn castDef(w: Width) *const int.FuncDef {
         .int2 => &defs.cast_int2,
         .int4 => &defs.cast_int4,
         .int8 => &defs.cast_int8,
+    };
+}
+
+/// The type whose least value literal `x` is, a minus and a number of the
+/// next wider type: PostgreSQL reads the two as one.
+fn minimum(x: *const int.Expr) ?Width {
+    if (x.op != int.TK.UMINUS) return null;
+    const l = x.left orelse return null;
+    if (l.op != int.TK.INTEGER and l.op != int.TK.FLOAT) return null;
+    if (typing.intLiteral(l)) |v| return if (v == 1 << 31) .int4 else null;
+    if (!l.useUToken()) return null;
+    return if (std.mem.eql(u8, l.u.token orelse return null, "9223372036854775808")) .int8 else null;
+}
+
+/// Argument `item` of call `e`, whose parameter is of type `want`: one of
+/// a wider type or no integer is an error (no such function), a parameter
+/// of no type is of `want`, a string is read as one. Whether it changed.
+pub fn typeArgument(c: *typing.Ctx, e: *int.Expr, item: *int.ExprListItem, want: Width) typing.Error!bool {
+    const x = item.expr.?;
+    const l = operand.logical(c, x);
+    if (minimum(x)) |w| {
+        if (w.bits() > want.bits()) return @import("typing.zig").noFunction(c, e);
+        // (-9223372036854775808 is a real to the engine, exactly.)
+        if (w != .int8) return false;
+        item.expr = try c.call(castName(w), &.{x});
+        return true;
+    }
+    if (!operand.untyped(x) and l != .unknown) {
+        const w = Width.of(l) orelse return @import("typing.zig").noFunction(c, e);
+        if (w.bits() > want.bits()) return @import("typing.zig").noFunction(c, e);
+    }
+    if (x.op == int.TK.VARIABLE and x.xq_type == typing.unknown) try typing.retypeParam(c.p, x, typing.plain(switch (want) {
+        .int2 => .int2,
+        .int4 => .int4,
+        .int8 => .int8,
+    }));
+    if (x.op != int.TK.STRING) return false;
+    try c.readInput(castName(want), x);
+    item.expr = try c.call(castName(want), &.{x});
+    return true;
+}
+
+/// The value of such an argument; null after the error.
+pub fn argument(ctx: *Context, m: *Mem, w: Width) ?i64 {
+    var buf: [1024]u8 = undefined;
+    const raw = switch (api.valueType(m)) {
+        vi.SQLITE_INTEGER => {
+            const v = api.valueInt64(m);
+            if (w.holds(v)) return v;
+            api.resultErrorState(ctx, .of("22003"), "integer out of range");
+            return null;
+        },
+        else => dfunc.text(ctx, m) orelse return null,
+    };
+    return parse(raw, w) catch |err| {
+        const e = inputError(err, w, raw, &buf);
+        api.resultErrorState(ctx, e.state, e.msg);
+        return null;
     };
 }
 

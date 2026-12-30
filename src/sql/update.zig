@@ -191,8 +191,9 @@ fn updateImpl(p: *Parse, tab_list: *SrcList, changes: *ExprList, where: ?*Expr, 
                 return;
             }
             ax_ref[ju] = i;
-            // xqlite: a parameter stored into the column is of its type.
-            if (n_change_from == 0 and typing.active(db)) typing.assign(p, item.expr.?, resolve.tableColumnType(p, t, ju) catch return build.oomFault(p));
+            // xqlite: a parameter stored into the column is of its type
+            // (with a FROM clause, a string literal, which needs no names).
+            if ((n_change_from == 0 or item.expr.?.op == TK.STRING) and typing.active(db)) typing.assign(p, item.expr.?, resolve.tableColumnType(p, t, ju) catch return build.oomFault(p), t.cols[ju].name());
         } else if (pk == null and resolve.isRowid(name)) {
             chng_rowid = true;
             rowid_expr = item.expr;

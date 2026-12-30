@@ -211,6 +211,8 @@ const Kind = enum {
     /// `x AT TIME ZONE z`: args x, z (ruleutils.c's get_func_sql_syntax()
     /// of timezone()).
     at_zone,
+    /// `EXTRACT(field FROM x)`: args x, the field `text`.
+    extract,
     array,
     /// x op ANY (array), flag: ALL.
     any,
@@ -561,7 +563,12 @@ const Parser = struct {
                 if (p.strings) |s| try s.append(p.a, .{ .start = t.start, .end = t.end, .text = x.text, .node = x });
                 return x;
             },
-            .blob => return error.Unsupported,
+            // A bytea constant (bytea.zig).
+            .blob => {
+                p.i += 1;
+                const hex = try std.ascii.allocLowerString(p.a, t.text[2 .. t.text.len - 1]);
+                return p.node(.{ .kind = .str, .text = try std.mem.concat(p.a, u8, &.{ "\\x", hex }), .ty = "bytea" });
+            },
             .punct => {
                 if (isPunct(t, "(")) {
                     p.i += 1;
@@ -915,6 +922,12 @@ const Fixer = struct {
             },
             .cast => {
                 const e = n.args[0];
+                // bytea || bytea (bytea.zig).
+                if (eql(n.text, "bytea") and e.kind == .op and eql(e.text, "||")) {
+                    const x = try f.fix(e);
+                    x.ty = n.text;
+                    return x;
+                }
                 // 'red'::color, stored as the text of a label (enums.zig).
                 if (try f.enumInput(e)) |x| return x;
                 const x = try f.fix(e);
@@ -1024,7 +1037,7 @@ const Fixer = struct {
                 const r = try f.fix(n.args[1]);
                 return f.binop(try f.node(.{ .kind = .op, .text = if (n.flag) "!~~" else "~~", .args = try f.list(&.{ l, r }) }));
             },
-            .array, .any, .subscript, .at_zone => return n,
+            .array, .any, .subscript, .at_zone, .extract => return n,
         }
     }
 
@@ -1131,6 +1144,22 @@ const Fixer = struct {
         return x;
     }
 
+    /// Operand `x` of a comparison with `y` without the cast the engine
+    /// compares it by: PostgreSQL has operators of a date, a timestamp and
+    /// a timestamptz with each other. (A cast written is not told from it.)
+    fn crossType(x: *Node, y: *const Node) *Node {
+        // The engine makes the lesser type the greater one, that of `y`.
+        if (x.kind != .cast or momentRank(x.ty) == 0 or !eql(x.ty, y.ty)) return x;
+        const from = momentRank(x.args[0].ty);
+        return if (from != 0 and from < momentRank(x.ty)) x.args[0] else x;
+    }
+
+    fn momentRank(ty: []const u8) u2 {
+        if (eql(ty, "date")) return 1;
+        if (eql(ty, "timestamp without time zone")) return 2;
+        return if (eql(ty, "timestamp with time zone")) 3 else 0;
+    }
+
     fn binop(f: *Fixer, n: *Node) Error!*Node {
         const op = n.text;
         var l = n.args[0];
@@ -1160,6 +1189,12 @@ const Fixer = struct {
         // (A cidr is compared as an inet.)
         if (eql(l.ty, T.cidr)) l = try f.castTo(l, T.inet, false);
         if (eql(r.ty, T.cidr)) r = try f.castTo(r, T.inet, false);
+        if (cmp) {
+            l = crossType(l, r);
+            r = crossType(r, l);
+            n.args[0] = l;
+            n.args[1] = r;
+        }
         const lc = cat(l.ty);
         const rc = cat(r.ty);
         var ty: []const u8 = l.ty;
@@ -1236,16 +1271,18 @@ const Fixer = struct {
             n.args = args[0..2];
             return f.kindCall(n, k.name, args[2].text);
         };
+        if (try f.zoneCall(n, lname)) |x| return x;
         // x AT TIME ZONE z of an x of no type told.
         if (eql(lname, "xq_pg_at_time_zone") and args.len == 2) return f.kindCall(n, lname, "0");
         // Wrappers the engine compares, orders or keeps a column's scale
         // by: the value.
         const keys = [_]struct { []const u8, []const u8 }{
-            .{ "xq_dec_key", T.numeric },     .{ "xq_dec", T.numeric },         .{ "xq_dec_text", T.numeric },
-            .{ "xq_pg_iv_key", T.interval },  .{ "xq_pg_iv_high", T.interval }, .{ "xq_pg_iv_text", T.interval },
-            .{ "xq_pg_iv_out", T.interval },  .{ "xq_pg_jsonb_key", T.jsonb },  .{ "xq_pg_jsonb_bin", T.jsonb },
-            .{ "xq_pg_jsonb_text", T.jsonb }, .{ "xq_pg_uuid_text", T.uuid },   .{ "xq_pg_bool_text", T.boolean },
-            .{ "xq_pg_bool_out", T.boolean },
+            .{ "xq_dec_key", T.numeric },     .{ "xq_dec", T.numeric },           .{ "xq_dec_text", T.numeric },
+            .{ "xq_pg_iv_key", T.interval },  .{ "xq_pg_iv_high", T.interval },   .{ "xq_pg_iv_text", T.interval },
+            .{ "xq_pg_iv_out", T.interval },  .{ "xq_pg_jsonb_key", T.jsonb },    .{ "xq_pg_jsonb_bin", T.jsonb },
+            .{ "xq_pg_jsonb_text", T.jsonb }, .{ "xq_pg_uuid_text", T.uuid },     .{ "xq_pg_bool_text", T.boolean },
+            .{ "xq_pg_bool_out", T.boolean }, .{ "xq_pg_tz_out", T.tstz },        .{ "xq_pg_tz_iso", T.tstz },
+            .{ "xq_pg_ts_iso", T.ts },        .{ "xq_pg_jsonb_scalar", T.jsonb },
         };
         // A double precision or real made text (overload.zig's floatText()).
         if (eql(lname, "xq_pg_float_text") and args.len == 2) return f.asType(args[0], if (eql(args[1].text, "1")) T.float4 else T.float8);
@@ -1280,18 +1317,24 @@ const Fixer = struct {
         // An element of ARRAY[...] made its type's text (overload.zig's
         // wrapElem()): the value.
         if (eql(lname, "xq_pg_elem") and args.len == 2) return args[0];
+        // An element of unnest(bytea[]) (bytea.zig).
+        if (eql(lname, "xq_pg_bytea") and args.len == 1) return args[0];
         // Casts.
         const casts = [_]struct { []const u8, []const u8 }{
-            .{ "xq_pg_int2", T.int2 },                   .{ "xq_pg_int4", T.int4 },            .{ "xq_pg_int8", T.int8 },
-            .{ "xq_dec_int2", T.int2 },                  .{ "xq_dec_int4", T.int4 },           .{ "xq_dec_int8", T.int8 },
-            .{ "xq_dec_float4", T.float4 },              .{ "xq_dec_float8", T.float8 },       .{ "xq_pg_bool", T.boolean },
-            .{ "xq_pg_date", T.date },                   .{ "xq_pg_timestamp", T.ts },         .{ "xq_pg_timestamptz", T.tstz },
-            .{ "xq_pg_time", "time without time zone" }, .{ "xq_pg_interval", T.interval },    .{ "xq_pg_iv", T.interval },
-            .{ "xq_pg_timetz", "time with time zone" },  .{ "xq_pg_uuid", T.uuid },            .{ "xq_pg_jsonb", T.jsonb },
-            .{ "xq_pg_json", T.json },                   .{ "xq_dec_number", T.numeric },      .{ "xq_pg_cast_float8", T.float8 },
+            .{ "xq_pg_int2", T.int2 },                      .{ "xq_pg_int4", T.int4 },                     .{ "xq_pg_int8", T.int8 },
+            .{ "xq_dec_int2", T.int2 },                     .{ "xq_dec_int4", T.int4 },                    .{ "xq_dec_int8", T.int8 },
+            .{ "xq_dec_float4", T.float4 },                 .{ "xq_dec_float8", T.float8 },                .{ "xq_pg_bool", T.boolean },
+            .{ "xq_pg_date", T.date },                      .{ "xq_pg_timestamp", T.ts },                  .{ "xq_pg_timestamptz", T.tstz },
+            .{ "xq_pg_time", "time without time zone" },    .{ "xq_pg_interval", T.interval },             .{ "xq_pg_iv", T.interval },
+            // (dttz.zig's, in the session's zone.)
+            .{ "xq_pg_in_date", T.date },                   .{ "xq_pg_tz_date", T.date },                  .{ "xq_pg_in_timestamp", T.ts },
+            .{ "xq_pg_tz_timestamp", T.ts },                .{ "xq_pg_in_timestamptz", T.tstz },           .{ "xq_pg_in_time", "time without time zone" },
+            .{ "xq_pg_tz_time", "time without time zone" }, .{ "xq_pg_in_timetz", "time with time zone" }, .{ "xq_pg_tz_timetz", "time with time zone" },
+            .{ "xq_pg_timetz", "time with time zone" },     .{ "xq_pg_uuid", T.uuid },                     .{ "xq_pg_jsonb", T.jsonb },
+            .{ "xq_pg_json", T.json },                      .{ "xq_dec_number", T.numeric },               .{ "xq_pg_cast_float8", T.float8 },
             .{ "xq_pg_cast_float4", T.float4 },
             // integer.zig's.
-                     .{ integer.castName(.int2), T.int2 }, .{ integer.castName(.int4), T.int4 },
+                        .{ integer.castName(.int2), T.int2 },          .{ integer.castName(.int4), T.int4 },
             .{ integer.castName(.int8), T.int8 },
         };
         // An interval's input with its type modifier (ivinput.zig, a
@@ -1508,6 +1551,9 @@ const Fixer = struct {
             .{ "xq_pg_iv_mul_d_interval", "*", T.float8, T.interval, T.interval },
             .{ "xq_pg_iv_timestamp_pl_interval", "+", "", T.interval, "" },
             .{ "xq_pg_iv_timestamptz_pl_interval", "+", "", T.interval, "" },
+            .{ "xq_pg_tz_pl_interval", "+", "", T.interval, "" },
+            .{ "xq_pg_tz_mi_interval", "-", "", T.interval, "" },
+            .{ "xq_pg_interval_pl_tz", "+", T.interval, "", "" },
             .{ "xq_pg_iv_time_pl_interval", "+", "", T.interval, "" },
             .{ "xq_pg_iv_timestamp_mi_interval", "-", "", T.interval, "" },
             .{ "xq_pg_iv_timestamptz_mi_interval", "-", "", T.interval, "" },
@@ -1565,6 +1611,72 @@ const Fixer = struct {
         return x;
     }
 
+    /// The calls computed in the session's time zone (dtcast.zig, dttz.zig)
+    /// by PostgreSQL's names; null for another.
+    fn zoneCall(f: *Fixer, n: *Node, lname: []const u8) Error!?*Node {
+        // CURRENT_DATE, CURRENT_TIME ...
+        if (eql(lname, "xq_pg_tz_today") and n.args.len == 0) return try f.node(.{ .kind = .raw, .text = "today", .ty = T.ts });
+        if (eql(lname, "xq_pg_now_as") and n.args.len == 1) {
+            const k = std.fmt.parseInt(u8, n.args[0].text, 10) catch return null;
+            return switch (@as(@import("formatting.zig").Kind, @fromBackingInt(k))) {
+                .date => try f.node(.{ .kind = .raw, .text = "CURRENT_DATE", .ty = T.date }),
+                .timetz => try f.node(.{ .kind = .raw, .text = "CURRENT_TIME", .ty = "time with time zone" }),
+                .time => try f.node(.{ .kind = .raw, .text = "LOCALTIME", .ty = "time without time zone" }),
+                .timestamp => try f.node(.{ .kind = .raw, .text = "LOCALTIMESTAMP", .ty = T.ts }),
+                else => null,
+            };
+        }
+        const calls = [_]struct { []const u8, []const u8, usize, []const u8 }{
+            // name, PostgreSQL's, the arguments of it, result
+            .{ "xq_pg_tz_to_char", "to_char", 2, T.text },
+            .{ "xq_pg_tz_to_timestamp", "to_timestamp", 2, T.tstz },
+            .{ "xq_pg_tz_trunc", "date_trunc", 3, T.tstz },
+            .{ "xq_pg_tz_age", "age", 2, T.interval },
+            .{ "xq_pg_age", "age", 2, T.interval },
+        };
+        for (calls) |c| if (eql(lname, c[0]) and n.args.len <= c[2]) {
+            for (n.args) |*x| if (x.*.kind == .str and x.*.ty.len == 0) {
+                x.* = try f.coerce(x.*, T.text);
+            };
+            // age(x) is from the session's midnight.
+            if (n.args.len == 2 and eql(c[1], "age") and n.args[0].kind == .cast and n.args[0].args[0].kind == .raw and eql(n.args[0].args[0].text, "today")) n.args = n.args[1..];
+            n.text = c[1];
+            n.ty = c[3];
+            return n;
+        };
+        // extract() and date_part(): (field, x, numeric [, kind]).
+        if ((eql(lname, "xq_pg_tz_part") or eql(lname, "xq_pg_ts_part")) and n.args.len >= 3 and n.args[0].kind == .str) {
+            const field = n.args[0];
+            const x = n.args[1];
+            if (eql(n.args[2].text, "1")) return try f.node(.{ .kind = .extract, .text = field.text, .args = try f.list(&.{x}), .ty = T.numeric });
+            return try f.node(.{ .kind = .func, .text = "date_part", .args = try f.list(&.{ try f.coerce(field, T.text), x }), .ty = T.float8 });
+        }
+        if (eql(lname, "xq_pg_tz_array_as") and n.args.len == 2) {
+            const x = n.args[0];
+            const ty: []const u8 = switch (@as(@import("formatting.zig").Kind, @fromBackingInt(std.fmt.parseInt(u8, n.args[1].text, 10) catch return null))) {
+                // (Made text for ::text, array_to_string().)
+                .auto => return x,
+                .date => "date[]",
+                .time => "time without time zone[]",
+                .timetz => "time with time zone[]",
+                .timestamp => "timestamp without time zone[]",
+                // JSON's.
+                else => return x,
+            };
+            return try f.castTo(x, ty, true);
+        }
+        if (eql(lname, "xq_pg_ts_iso_array") and n.args.len == 1) return n.args[0];
+        if (eql(lname, "xq_pg_timetz_at") and n.args.len == 2) {
+            if (n.args[0].kind == .str and n.args[0].ty.len == 0) n.args[0] = try f.coerce(n.args[0], T.text);
+            n.kind = .at_zone;
+            n.text = "";
+            n.args = try f.list(&.{ n.args[1], n.args[0] });
+            n.ty = "time with time zone";
+            return n;
+        }
+        return null;
+    }
+
     /// A call of overload.zig's kind_calls, `told` the constant that
     /// says the type of an argument: PostgreSQL's call of `name`, its
     /// arguments cast as the function PostgreSQL chose takes them
@@ -1608,6 +1720,10 @@ const Fixer = struct {
     fn plainCall(f: *Fixer, n: *Node) Error!*Node {
         const lname = try std.ascii.allocLowerString(f.a, n.text);
         n.text = lname;
+        // now() as the parser writes it.
+        if (eql(lname, "strftime") and n.args.len == 2 and n.args[0].kind == .str and n.args[1].kind == .str and
+            eql(n.args[0].text, "%Y-%m-%d %H:%M:%f") and eql(n.args[1].text, "now"))
+            return f.node(.{ .kind = .raw, .text = "now()", .ty = T.tstz });
         if (try f.networkFunction(n)) return n;
         const text_funcs = [_][]const u8{ "upper", "lower", "btrim", "ltrim", "rtrim", "substr", "substring", "replace", "left", "right", "md5", "repeat", "reverse", "initcap", "lpad", "rpad", "translate", "split_part", "quote_ident", "quote_literal", "to_tsvector", "regexp_replace", "regexp_substr", "similar_to_escape" };
         const int_text_funcs = [_][]const u8{ "length", "char_length", "character_length", "octet_length", "bit_length", "strpos", "ascii" };
@@ -1649,6 +1765,10 @@ const Fixer = struct {
             n.ty = k[1];
             return n;
         };
+        if (eql(lname, "random") and n.args.len == 0) {
+            n.ty = T.float8;
+            return n;
+        }
         if (eql(lname, "count")) {
             n.ty = T.int8;
             return n;
@@ -1658,7 +1778,9 @@ const Fixer = struct {
             return n;
         }
         if (eql(lname, "concat") or eql(lname, "concat_ws") or eql(lname, "format") or eql(lname, "to_char")) {
-            for (n.args) |*x| if (x.*.kind == .str and x.*.ty.len == 0) {
+            // (The others' VARIADIC "any" keeps a constant as it is.)
+            const typed = if (eql(lname, "concat")) 0 else if (eql(lname, "to_char")) n.args.len else 1;
+            for (n.args[0..@min(typed, n.args.len)]) |*x| if (x.*.kind == .str and x.*.ty.len == 0) {
                 x.* = try f.coerce(x.*, T.text);
             };
             n.ty = T.text;
@@ -1698,7 +1820,7 @@ fn boolConst(x: *Node) void {
 
 /// The text of an unknown constant `z` taken as type `ty`, as its type's
 /// output writes it ('1 hour' as an interval: '01:00:00').
-fn normalize(a: Allocator, z: []const u8, ty: []const u8) Oom![]const u8 {
+pub fn normalize(a: Allocator, z: []const u8, ty: []const u8) Oom![]const u8 {
     if (eql(ty, T.interval)) {
         const iv = ivinput.decode(z, -1) catch return z;
         var buf: datetime.Buf = undefined;
@@ -1708,6 +1830,14 @@ fn normalize(a: Allocator, z: []const u8, ty: []const u8) Oom![]const u8 {
         const t = datetime.parseTimestamp(z, false) catch return z;
         var buf: datetime.Buf = undefined;
         return a.dupe(u8, datetime.formatTimestamp(t, &buf));
+    }
+    // (A constant of a zone: dtcast.zig keeps it in UTC, shown so in
+    // every session.)
+    if (eql(ty, T.tstz)) {
+        const pgdt = @import("datetime").pg;
+        const t = pgdt.parseTimestamp(z, true) catch return z;
+        var buf: pgdt.Buf = undefined;
+        return a.dupe(u8, pgdt.formatTimestampTz(t, 0, false, &buf));
     }
     if (eql(ty, T.date)) {
         const d = datetime.parseDate(z) catch return z;
@@ -1951,6 +2081,13 @@ const Printer = struct {
                 try pr.sub(n.args[1], n);
                 try pr.put(")");
             },
+            .extract => {
+                try pr.put("EXTRACT(");
+                try pr.put(n.text);
+                try pr.put(" FROM ");
+                try pr.expr(n.args[0]);
+                try pr.put(")");
+            },
             .array => {
                 try pr.put("ARRAY[");
                 for (n.args, 0..) |x, i| {
@@ -2050,7 +2187,7 @@ fn arithOp(op: []const u8) ?enum { lo, hi } {
 fn simple(n: *const Node, parent: *const Node) bool {
     switch (n.kind) {
         .col, .int, .num, .str, .null_, .bool_, .raw, .star => return true,
-        .func, .array, .subscript, .case_, .row, .at_zone => return true,
+        .func, .array, .subscript, .case_, .row, .at_zone, .extract => return true,
         .cast => return if (n.func_cast or n.hidden) true else simple(n.args[0], n),
         .op, .prefix => {
             if (parent.kind == .op) {

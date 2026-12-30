@@ -827,10 +827,16 @@ fn declArg(ctx: *Context, argv: []*Mem, d: *Decl) bool {
     return true;
 }
 
+/// The type's own name: an interval's without its fields.
+fn unfielded(base: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, base, "interval ")) "interval" else base;
+}
+
 fn dataTypeFunc(ctx: *Context, argv: []*Mem) void {
     var d: Decl = undefined;
     if (!declArg(ctx, argv, &d)) return;
     if (std.mem.endsWith(u8, d.base, "]")) return api.resultText(ctx, "ARRAY", .static);
+    d.base = unfielded(d.base);
     var lower: [64]u8 = undefined;
     if (d.base.len <= lower.len) {
         api.resultText(ctx, std.ascii.lowerString(&lower, d.base), .transient);
@@ -844,9 +850,9 @@ fn udtNameFunc(ctx: *Context, argv: []*Mem) void {
         // An array's is its element's internal name after _ (_int4).
         const base = std.mem.trimEnd(u8, d.base[0 .. std.mem.indexOfScalar(u8, d.base, '[') orelse d.base.len], " ");
         var buf: [80]u8 = undefined;
-        return api.resultText(ctx, std.fmt.bufPrint(&buf, "_{s}", .{@import("types.zig").internalName(base)}) catch base, .transient);
+        return api.resultText(ctx, std.fmt.bufPrint(&buf, "_{s}", .{@import("types.zig").internalName(unfielded(base))}) catch base, .transient);
     }
-    api.resultText(ctx, @import("types.zig").internalName(d.base), .transient);
+    api.resultText(ctx, @import("types.zig").internalName(unfielded(d.base)), .transient);
 }
 
 fn firstMod(d: *const Decl, i: usize) ?i64 {

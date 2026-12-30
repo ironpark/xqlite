@@ -1,0 +1,69 @@
+-- Differential cases of CREATE TABLE AS and SELECT INTO (the columns are of
+-- the query's types), of the numerics of a compound (compared as numbers) and
+-- of DateStyle and client_encoding
+-- (src/dialect/postgres/{ctas,session}.zig, repr/numeric.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-ctas-cases.txt
+
+-- case: create table as
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE TABLE t (id int PRIMARY KEY, n numeric(10,2), v varchar(4), m mood, ms mood[], iv interval, u uuid, j jsonb, d date);
+INSERT INTO t VALUES (1, 70, 'ab', 'ok', '{ok,sad}', '1 day', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{"a": 1}', '2020-01-02'), (2, 0.02, 'cd', 'sad', NULL, '2 mons', NULL, '[]', NULL);
+CREATE TABLE a AS SELECT * FROM t;
+SELECT * FROM a ORDER BY id;
+SELECT attname, format_type(atttypid, atttypmod), attnotnull FROM pg_attribute WHERE attrelid = 'a'::regclass AND attnum > 0 ORDER BY attnum;
+INSERT INTO a (v) VALUES ('abcde');
+INSERT INTO a (m) VALUES ('nope');
+INSERT INTO a (n) VALUES (1.005);
+SELECT n FROM a WHERE id IS NULL;
+CREATE TABLE a AS SELECT 1 AS x;
+CREATE TABLE IF NOT EXISTS a AS SELECT 1 AS x;
+CREATE TABLE e AS SELECT * FROM t WITH NO DATA;
+SELECT count(*) FROM e;
+CREATE TABLE c (x, "Y y") AS SELECT id, n, v FROM t;
+SELECT * FROM c ORDER BY x;
+CREATE TABLE c2 (x, y) AS SELECT 1;
+CREATE TABLE c3 (x, x) AS SELECT 1, 2;
+CREATE TABLE c4 AS SELECT 1 AS x, 2 AS x;
+CREATE TABLE c5 AS SELECT nope FROM t;
+CREATE TABLE c6 AS SELECT 1 / (id - 1) AS q FROM t;
+SELECT * FROM c6;
+CREATE TABLE val AS VALUES (1, 'x'), (2, NULL);
+SELECT * FROM val ORDER BY column1;
+SELECT id, v INTO si FROM t WHERE id = 1;
+SELECT * FROM si;
+SELECT id INTO TEMP st FROM t;
+SELECT count(*) FROM st;
+CREATE SCHEMA s;
+CREATE TABLE s.y AS SELECT id, m FROM t;
+SELECT * FROM s.y ORDER BY m;
+BEGIN;
+CREATE TABLE tx AS SELECT 1 AS x;
+ROLLBACK;
+SELECT * FROM tx;
+CREATE TABLE w AS WITH q AS (SELECT id FROM t) SELECT * FROM q UNION ALL SELECT 5;
+SELECT * FROM w ORDER BY id;
+
+-- case: numerics of a compound
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE TABLE t (id int PRIMARY KEY, n numeric(10,2), v varchar(4), m mood, ms mood[], iv interval, u uuid, j jsonb, d date);
+INSERT INTO t VALUES (1, 70, 'ab', 'ok', '{ok,sad}', '1 day', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', '{"a": 1}', '2020-01-02'), (2, 0.02, 'cd', 'sad', NULL, '2 mons', NULL, '[]', NULL);
+SELECT n FROM t UNION ALL SELECT 1.50 ORDER BY 1;
+SELECT count(*) FROM (SELECT n FROM t UNION SELECT 70) x;
+SELECT count(*) FROM (SELECT 70.0 UNION SELECT n FROM t) x;
+SELECT id FROM t WHERE n IN (SELECT n FROM t INTERSECT SELECT 70.000);
+SELECT id FROM t WHERE n IN (SELECT n FROM t EXCEPT SELECT 0.020);
+SELECT n FROM t UNION SELECT 1.5::float8 ORDER BY 1;
+WITH RECURSIVE r(x) AS (SELECT 1.5 UNION ALL SELECT x + 1 FROM r WHERE x < 5) SELECT * FROM r ORDER BY x;
+CREATE MATERIALIZED VIEW mv AS SELECT id, n * 2 AS a, n + 1.000 AS b FROM t;
+SELECT * FROM mv ORDER BY id;
+SELECT id FROM mv WHERE a = 140;
+
+-- case: settings
+SELECT true, false AS f, NOT true;
+SET datestyle TO iso, mdy;
+SHOW datestyle;
+SET datestyle TO ymd;
+SHOW datestyle;
+SET datestyle TO bogus;
+RESET datestyle;
+SET client_encoding TO 'nope';

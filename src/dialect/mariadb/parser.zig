@@ -81,6 +81,9 @@ fn mariadbSyntaxError(c: anytype, t: Token) Error {
 }
 
 pub const Parser = struct {
+    /// FOR UPDATE or LOCK IN SHARE MODE of the query, and NOWAIT.
+    locks: @import("../../sql/command.zig").Command.Locks = .none,
+    locks_nowait: bool = false,
     p: *Parse,
     a: std.mem.Allocator,
     /// The tokens, the text they are in and the error the parser found
@@ -982,12 +985,18 @@ pub const Parser = struct {
 
     fn lockingClause(s: *Parser) Error!void {
         if (s.c.eatKws(&.{ "FOR", "UPDATE" })) {
+            // No code of its own: the wire server takes the write lock
+            // first (sql/txnwait.zig).
+            s.locks = .update;
             if (s.c.eatKw("WAIT")) {
                 _ = try s.expr();
-            } else _ = s.c.eatKw("NOWAIT") or (s.c.eatKw("SKIP") and s.c.eatKw("LOCKED"));
+            } else if (s.c.eatKw("NOWAIT")) {
+                s.locks_nowait = true;
+            } else _ = s.c.eatKw("SKIP") and s.c.eatKw("LOCKED");
         } else if (s.c.eatKws(&.{ "LOCK", "IN" })) {
             try s.c.expectKw("SHARE");
             try s.c.expectKw("MODE");
+            s.locks = .share;
         }
     }
 

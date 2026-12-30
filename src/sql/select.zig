@@ -1102,6 +1102,62 @@ fn columnType(nc_arg: *NameContext, e: *Expr, origin: ?*Origin) ?[:0]const u8 {
     }
 }
 
+/// xqlite: the relation each result column names (Vdbe.xq_col_sources).
+fn columnSources(p: *Parse, nc: *NameContext, e_list: *ExprList) Oom!void {
+    const v = p.vdbe.?;
+    const a = v.alloc();
+    // The table last seen, whose name is `last`'s.
+    var last_tab: ?*Table = null;
+    var last: vi.ColumnSource = .{};
+    for (e_list.slice(), 0..) |item, i| {
+        const tab: *Table, const number: i16 = if (p.xq_returning) |r|
+            // A star of another row is not counted: none is told then.
+            if (r.cols.len == e_list.len() and r.cols[i] != 0) .{ r.tab, r.cols[i] } else continue
+        else blk: {
+            const tab, const i_col = columnSource(nc, item.expr.?) orelse continue;
+            break :blk .{ tab, std.math.cast(i16, i_col + 1) orelse continue };
+        };
+        const schema = tab.schema orelse continue;
+        if (tab != last_tab) {
+            last_tab = tab;
+            last = .{
+                .database = try a.dupe(u8, p.db.dbs.items[@intCast(prepare.schemaToIndex(p.db, schema))].name),
+                .table = try a.dupe(u8, tab.name),
+            };
+        }
+        if (v.xq_col_sources.len == 0) {
+            v.xq_col_sources = try a.alloc(vi.ColumnSource, v.n_res_column);
+            @memset(v.xq_col_sources, .{});
+        }
+        if (i >= v.xq_col_sources.len) return;
+        v.xq_col_sources[i] = last;
+        v.xq_col_sources[i].number = number;
+    }
+}
+
+/// The table or view, and the index of its column, that `e` is
+/// (vi.ColumnSource): a view's, or through subqueries and the queries of
+/// WITH, the one their column is.
+fn columnSource(nc_arg: *NameContext, e: *Expr) ?struct { *Table, i32 } {
+    if (e.op != TK.COLUMN) return null;
+    var nc: ?*NameContext = nc_arg;
+    const item = search: while (nc) |n| : (nc = n.next) {
+        for (n.src_list.?.slice()) |*x| if (x.i_cursor == e.i_table) break :search x;
+    } else return null;
+    const tab = item.s_tab orelse return null;
+    // (A table of no schema is a subquery's own; a view's has its.)
+    if (item.fg.is_subquery and tab.schema == null) {
+        const s = item.u4.subq.?.select;
+        if (s.prior != null or e.i_column < 0 or e.i_column >= s.e_list.?.len()) return null;
+        var snc: NameContext = .{ .parse = nc_arg.parse, .src_list = s.src, .next = nc };
+        return columnSource(&snc, s.e_list.?.at(@intCast(e.i_column)).expr.?);
+    }
+    // (A table-valued function is none.)
+    if (tab.isVirtual()) return null;
+    const i_col: i32 = if (e.i_column < 0) tab.i_pkey else e.i_column;
+    return if (i_col < 0) null else .{ tab, i_col };
+}
+
 /// Port of generateColumnTypes(): the declared types of the result
 /// columns (sqlite3_column_decltype()), and their origins when the
 /// statement is compiled with column metadata (Vdbe.col_meta).
@@ -1115,6 +1171,7 @@ fn generateColumnTypes(p: *Parse, root: *Select, tab_list: *SrcList, e_list: *Ex
     const v = p.vdbe.?;
     var nc: NameContext = .{ .parse = p, .src_list = tab_list };
     const meta = v.col_meta.len > 0;
+    if (meta and typing.active(p.db) and root.prior == null) columnSources(p, &nc, e_list) catch return oom(p);
     for (e_list.slice(), 0..) |item, i| {
         const id = if (root.prior != null and typing.active(p.db))
             typing.columnOf(p, root, i) catch return oom(p)
@@ -1123,12 +1180,18 @@ fn generateColumnTypes(p: *Parse, root: *Select, tab_list: *SrcList, e_list: *Ex
         if (id != typing.unknown) aux.setColType(v, i, typing.typeOf(p.db, id));
         var o: Origin = .{};
         const z = columnType(&nc, item.expr.?, if (meta) &o else null);
-        if (meta) {
+        // (The common type of a compound's terms, not that of the leftmost's
+        // column; a character(n)'s length is what it is shown by.)
+        const t = typing.typeOf(p.db, id);
+        const common = root.prior != null and id != typing.unknown and (t.logical == .varchar or id != item.expr.?.xq_type);
+        if (meta and !(common and t.logical == .numeric)) {
             if (o.db) |x| aux.setColName(v, i, vi.COLNAME_DATABASE, x);
             if (o.tab) |x| aux.setColName(v, i, vi.COLNAME_TABLE, x);
             if (o.col) |x| aux.setColName(v, i, vi.COLNAME_COLUMN, x);
         }
-        const ty = z orelse typing.spelling(p.db, id) orelse continue;
+        // (A type of a name of its own, an enum: known by the name only.)
+        const named = id != typing.unknown and (t.logical == .unknown or (t.logical == .array and t.element == .unknown));
+        const ty = (if (common or named) null else z) orelse typing.spelling(p.db, id) orelse z orelse continue;
         if (ty.len == 0) continue;
         aux.setColName(v, i, vi.COLNAME_DECLTYPE, ty);
     }
@@ -2835,6 +2898,12 @@ fn resolveFromTermToCte(p: *Parse, w: *Walker, from: *SrcItem) Oom!CteResolve {
         }
         if (!rec_term.sel_flags.Recursive) break;
         rec_term = rec_term.prior.?;
+    }
+    var recursive = sel;
+    while (recursive.sel_flags.Recursive and recursive != rec_term) : (recursive = recursive.prior.?) {
+        for (recursive.src.?.slice()) |*item| if (item.fg.is_recursive and item.s_tab == t) {
+            item.xq_anchor = rec_term;
+        };
     }
 
     if (p.n_tab >= db.limit(.expr_depth)) {

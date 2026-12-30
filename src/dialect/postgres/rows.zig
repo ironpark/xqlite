@@ -37,6 +37,7 @@ const main_mod = @import("../../sql/main.zig");
 const util = @import("../../sql/util.zig");
 const types = @import("../../sql/types.zig");
 const ctype = @import("xqlite_base").ctype;
+const plpgsql = @import("plpgsql.zig");
 
 const Sqlite3 = int.Sqlite3;
 const Mem = vi.Mem;
@@ -516,7 +517,8 @@ pub const Kind = enum(u8) {
     /// `b` columns of the source, and a column more.
     join = 'S',
     /// Fail if a target's rowid comes twice in the rows of slot `a` that
-    /// take one of the WHEN clauses listed (comma-separated) in `sql`.
+    /// take one of the WHEN clauses listed (comma-separated) in `sql`;
+    /// with `b` 1, leave out all but the first instead.
     twice = 'T',
     /// Run a statement doing the action of WHEN clause `b` to the rows
     /// of join slot `a`; its changes are counted. With `c` >= 0, keep
@@ -527,12 +529,15 @@ pub const Kind = enum(u8) {
     /// VALUES).
     action = 'A',
     /// Run a statement (of WITH), keeping what it returns in slot `a` if
-    /// `a` >= 0. Its changes are not counted.
+    /// `a` >= 0. Its changes are not counted. With `e` 1 a unique
+    /// violation is no error (tempfunc.zig).
     run = 'C',
     /// Sort slot `a` by key.
     sort = 'O',
     /// Free slot `a`.
     free = 'F',
+    /// Run the PL/pgSQL block `sql` (DO: plpgsql.zig).
+    block = 'P',
 };
 
 pub const Step = struct {
@@ -579,7 +584,7 @@ fn decode(text: []const u8, i: *usize) error{Bad}!?Step {
 }
 
 /// The failure of a step: its message (from db.gpa) and state.
-const Failure = struct {
+pub const Failure = struct {
     msg: ?[:0]u8 = null,
     state: ?int.ErrorState = null,
     rc: i32 = RC.OK,
@@ -606,7 +611,7 @@ pub fn runSteps(db: *Sqlite3, v: *Vdbe, text: [:0]const u8, err_msg: *?[:0]u8, s
 
 const RunError = error{ OutOfMemory, Failed };
 
-fn fail(db: *Sqlite3, f: *Failure, st: int.ErrorState, fields: util.ErrorFields) RunError {
+pub fn fail(db: *Sqlite3, f: *Failure, st: int.ErrorState, fields: util.ErrorFields) RunError {
     const text, const s = try util.joinFields(db.gpa, st, fields);
     f.* = .{ .msg = text, .state = s, .rc = RC.ERROR };
     return error.Failed;
@@ -620,6 +625,7 @@ fn run(db: *Sqlite3, v: *Vdbe, text: [:0]const u8, f: *Failure) RunError!void {
         switch (s.kind) {
             .clear => (try store.get(gpa, @intCast(s.a))).clear(gpa),
             .free => store.drop(gpa, @intCast(s.a)),
+            .block => try plpgsql.run(db, v, try v.alloc().dupeSentinel(u8, s.sql, 0), f),
             .sort => {
                 const slot = try store.get(gpa, @intCast(s.a));
                 std.sort.block(Row, slot.rows.items, {}, struct {
@@ -636,12 +642,15 @@ fn run(db: *Sqlite3, v: *Vdbe, text: [:0]const u8, f: *Failure) RunError!void {
                 while (it.next()) |x| try clauses.append(gpa, std.fmt.parseInt(i64, x, 10) catch continue);
                 var seen: std.AutoHashMapUnmanaged(i64, void) = .empty;
                 defer seen.deinit(gpa);
-                for (slot.rows.items) |r| {
+                for (slot.rows.items) |*r| {
                     const tag = r.tag orelse continue;
                     const target = r.target orelse continue;
                     if (std.mem.indexOfScalar(i64, clauses.items, tag) == null) continue;
                     const gop = try seen.getOrPut(gpa, target);
-                    if (gop.found_existing) return fail(db, f, .of("21000"), .{
+                    if (gop.found_existing and s.b == 1) {
+                        r.tag = null;
+                        r.target = null;
+                    } else if (gop.found_existing) return fail(db, f, .of("21000"), .{
                         .message = "MERGE command cannot affect row a second time",
                         .hint = "Ensure that not more than one source row matches any one target row.",
                     });
@@ -670,7 +679,14 @@ fn run(db: *Sqlite3, v: *Vdbe, text: [:0]const u8, f: *Failure) RunError!void {
             .run => {
                 var sink: RunSink = .{ .gpa = gpa };
                 if (s.a >= 0) sink.out = try store.get(gpa, @intCast(s.a));
-                try runStatement(db, v, s.sql, f, &sink, RunSink.row);
+                const Statement = struct { *Sqlite3, *Vdbe, []const u8, *Failure, *RunSink };
+                const x: Statement = .{ db, v, s.sql, f, &sink };
+                const once = struct {
+                    fn once(y: Statement) RunError!void {
+                        return runStatement(y[0], y[1], y[2], y[3], y[4], RunSink.row);
+                    }
+                }.once;
+                if (s.e == 1) try @import("tempfunc.zig").catching(db, f, x, once) else try once(x);
             },
         }
     }

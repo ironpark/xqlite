@@ -113,6 +113,8 @@ fn tabName(d: *Ddl, t: *int.Table) error{OutOfMemory}![]const u8 {
 /// PostgreSQL's messages call it: with its schema unless search_path
 /// finds it by its name alone.
 pub fn relName(d: *Ddl, db_name: []const u8, full: []const u8) error{OutOfMemory}![]const u8 {
+    const seq = catalog.sequence.shortName(full);
+    if (seq.ptr != full.ptr) return pgcatalog.quoteIdent(d.l.p.arena, seq);
     const p = d.l.p;
     const a = p.arena;
     var schema: []const u8 = if (std.mem.eql(u8, db_name, "main")) "public" else if (std.mem.eql(u8, db_name, "temp")) "pg_temp" else db_name;
@@ -508,7 +510,7 @@ pub fn names(e: ?*int.Expr, t: *int.Table, col: usize) bool {
 /// The tables and views of database `i_db` and the temporary ones, in the
 /// order they were made. (A temporary view may read a table of any
 /// database, and a DEFAULT in any names a sequence of main.)
-fn relations(d: *Ddl, i_db: usize) Error![]const *int.Table {
+pub fn relations(d: *Ddl, i_db: usize) Error![]const *int.Table {
     const p = d.l.p;
     const a = p.arena;
     var all: std.ArrayList(*int.Table) = .empty;
@@ -569,6 +571,23 @@ pub fn find(d: *Ddl, i_db: usize, roots: []const Object, cascade: bool) Error![]
     @memcpy(order[0..f.keys.items.len], f.keys.items);
     for (order[f.keys.items.len..], found) |*o, x| o.* = x.obj;
     return order;
+}
+
+/// The objects other than those that go with it that depend on `x`, of
+/// database `i_db`.
+pub fn dependents(d: *Ddl, i_db: usize, x: Object) Error![]const Object {
+    const p = d.l.p;
+    const all = try relations(d, i_db);
+    for (all) |t| if (!t.isView()) {
+        _ = catalog.metaOf(p.db, t) catch null;
+    };
+    const uses = try p.arena.alloc(view_uses.Reads, all.len);
+    for (uses, all) |*u, t| u.* = if (t.isView()) try view_uses.of(p.db, p.arena, t) else .{};
+    var f: Finder = .{ .d = d, .a = p.arena, .all = all, .uses = uses, .roots = &.{x} };
+    try f.of(x);
+    const out = try p.arena.alloc(Object, f.found.items.len);
+    for (out, f.found.items) |*o, y| o.* = y.obj;
+    return out;
 }
 
 /// The sequences that no column owns.
@@ -720,6 +739,8 @@ pub fn ref(d: *Ddl, t: *int.Table) Error![]const u8 {
 
 /// ref() of the table `name` (SQLite's) of database `db`.
 pub fn qualified(d: *Ddl, db: []const u8, name: []const u8) Error![]const u8 {
+    const seq = catalog.sequence.shortName(name);
+    if (seq.ptr != name.ptr) return qualified(d, "temp", seq);
     const a = d.l.p.arena;
     if (std.mem.eql(u8, db, "main")) if (catalog.schemas.split(name)) |s| if (catalog.schemas.exists(d.l.p.db, s.schema) catch false) {
         return std.fmt.allocPrint(a, "{f}.{f}", .{ Quoted{ .z = s.schema }, Quoted{ .z = s.name } });

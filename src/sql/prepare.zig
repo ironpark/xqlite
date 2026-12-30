@@ -641,6 +641,7 @@ pub fn columnMetadata(v: *Vdbe) bool {
         mem.move(to, from);
     }
     v.col_meta = meta;
+    v.xq_col_sources = vi.ColumnSource.dupe(v.alloc(), n.xq_col_sources) catch &.{};
     return true;
 }
 

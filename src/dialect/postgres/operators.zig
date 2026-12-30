@@ -54,6 +54,7 @@ pub const T = enum {
     bytea,
     date,
     time,
+    timetz,
     timestamp,
     timestamptz,
     interval,
@@ -82,6 +83,7 @@ pub const T = enum {
             .bytea => "bytea",
             .date => "date",
             .time => "time without time zone",
+            .timetz => "time with time zone",
             .timestamp => "timestamp without time zone",
             .timestamptz => "timestamp with time zone",
             .interval => "interval",
@@ -112,6 +114,7 @@ pub const T = enum {
             .bytea => .bytes,
             .date => .date,
             .time => .time,
+            .timetz => .time_tz,
             .timestamp => .timestamp,
             .timestamptz => .timestamp_tz,
             .interval => .interval,
@@ -127,7 +130,7 @@ pub const T = enum {
     }
 
     /// The type of the core's `l` (spelled `spelling`), null if the table
-    /// has none (time with time zone, a type of no Logical but text[]).
+    /// has none (a type of no Logical but text[]).
     pub fn of(ty: types.Type, spelling: ?[]const u8) ?T {
         return switch (ty.logical) {
             .int1, .int2 => .int2,
@@ -153,7 +156,8 @@ pub const T = enum {
             .cidr => .cidr,
             .macaddr => .macaddr,
             .macaddr8 => .macaddr8,
-            .time_tz, .unknown => null,
+            .time_tz => .timetz,
+            .unknown => null,
             // An array of strings (name[]: of no Logical).
             .array => switch (ty.element) {
                 .text, .varchar, .char => .text_array,
@@ -169,7 +173,7 @@ pub const T = enum {
         return switch (t) {
             .int2, .int4, .int8, .numeric, .float4, .float8 => .numeric,
             .text, .varchar, .bpchar => .string,
-            .date, .time, .timestamp, .timestamptz => .datetime,
+            .date, .time, .timetz, .timestamp, .timestamptz => .datetime,
             .interval => .timespan,
             .boolean => .boolean,
             .bytea, .uuid, .json, .jsonb, .macaddr, .macaddr8 => .user,
@@ -208,7 +212,7 @@ pub const T = enum {
             .text, .varchar, .bpchar => to.category() == .string,
             .date => to == .timestamp or to == .timestamptz,
             .timestamp => to == .timestamptz,
-            .time => to == .interval,
+            .time => to == .interval or to == .timetz,
             .cidr => to == .inet,
             .macaddr => to == .macaddr8,
             .macaddr8 => to == .macaddr,
@@ -338,15 +342,21 @@ pub const entries = blk: {
         func(.add, &.{ .interval, .timestamp }, .timestamp, .interval_pl_timestamp),
         func(.sub, &.{ .timestamp, .interval }, .timestamp, .timestamp_mi_interval),
         func(.sub, &.{ .timestamp, .timestamp }, .interval, .timestamp_mi),
-        func(.add, &.{ .timestamptz, .interval }, .timestamptz, .timestamptz_pl_interval),
-        func(.add, &.{ .interval, .timestamptz }, .timestamptz, .interval_pl_timestamptz),
-        func(.sub, &.{ .timestamptz, .interval }, .timestamptz, .timestamptz_mi_interval),
+        // (dttz.zig's: the local time of the session's zone kept.)
+        .{ .op = .add, .args = &.{ .timestamptz, .interval }, .result = .timestamptz, .func = "xq_pg_tz_pl_interval" },
+        .{ .op = .add, .args = &.{ .interval, .timestamptz }, .result = .timestamptz, .func = "xq_pg_interval_pl_tz" },
+        .{ .op = .sub, .args = &.{ .timestamptz, .interval }, .result = .timestamptz, .func = "xq_pg_tz_mi_interval" },
         func(.sub, &.{ .timestamptz, .timestamptz }, .interval, .timestamptz_mi),
         // Times.
         func(.add, &.{ .time, .interval }, .time, .time_pl_interval),
         func(.add, &.{ .interval, .time }, .time, .interval_pl_time),
         func(.sub, &.{ .time, .interval }, .time, .time_mi_interval),
         func(.sub, &.{ .time, .time }, .interval, .time_mi_time),
+        .{ .op = .add, .args = &.{ .timetz, .interval }, .result = .timetz, .func = "xq_pg_timetz_pl_interval" },
+        .{ .op = .add, .args = &.{ .interval, .timetz }, .result = .timetz, .func = "xq_pg_interval_pl_timetz" },
+        .{ .op = .sub, .args = &.{ .timetz, .interval }, .result = .timetz, .func = "xq_pg_timetz_mi_interval" },
+        .{ .op = .add, .args = &.{ .date, .timetz }, .result = .timestamptz, .func = "xq_pg_date_pl_timetz" },
+        .{ .op = .add, .args = &.{ .timetz, .date }, .result = .timestamptz, .func = "xq_pg_timetz_pl_date" },
         // Intervals.
         func(.add, &.{ .interval, .interval }, .interval, .interval_pl),
         func(.sub, &.{ .interval, .interval }, .interval, .interval_mi),
@@ -602,7 +612,7 @@ test "operators resolve as PostgreSQL's" {
     try expectRow(.sub, &.{ k(.date), .literal }, .int4, "xq_pg_date_mi");
     try expectRow(.sub, &.{ k(.date), k(.timestamp) }, .interval, "xq_pg_iv_timestamp_mi");
     try expectRow(.sub, &.{ k(.timestamptz), k(.date) }, .interval, "xq_pg_iv_timestamptz_mi");
-    try expectRow(.add, &.{ k(.timestamptz), .literal }, .timestamptz, "xq_pg_iv_timestamptz_pl_interval");
+    try expectRow(.add, &.{ k(.timestamptz), .literal }, .timestamptz, "xq_pg_tz_pl_interval");
     try expectRow(.add, &.{ k(.timestamp), .literal }, .timestamp, "xq_pg_iv_timestamp_pl_interval");
     try expectRow(.mul, &.{ k(.interval), k(.int4) }, .interval, "xq_pg_iv_interval_mul");
     try expectRow(.mul, &.{ k(.numeric), k(.interval) }, .interval, "xq_pg_iv_mul_d_interval");

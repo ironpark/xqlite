@@ -249,6 +249,7 @@ xq_postgres_current_setting 1 qualified xqlite-only:session
 xq_postgres_current_setting 2 qualified xqlite-only:session
 xq_postgres_current_schema 0 qualified xqlite-only:session
 xq_postgres_current_schemas 1 qualified xqlite-only:session
+xq_postgres_xq_pg_sequence_name 1 qualified unsafe direct xqlite-only:direct_only
 xq_postgres_xq_pg_startup_setting 2 qualified unsafe direct xqlite-only:direct_only
 xq_postgres_to_json 1 qualified deterministic subtype result_subtype
 xq_postgres_to_jsonb 1 qualified deterministic subtype result_subtype
@@ -409,6 +410,7 @@ xq_mariadb_xq_sysvar 1 qualified xqlite-only:session
 xq_mariadb_xq_set_sysvar 2 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_uservar 1 qualified xqlite-only:session
 xq_mariadb_xq_set_uservar 2 qualified direct xqlite-only:direct_only
+xq_mariadb_xq_maria_next_tx 1 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_maria_in_tx 0 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_maria_open_tx 0 qualified direct xqlite-only:direct_only
 xq_mariadb_xq_maria_commit_due 0 qualified direct xqlite-only:direct_only
@@ -680,6 +682,8 @@ collation xq_pg_enum_array:* postgres
 # PostgreSQL uuid as 16 bytes (src/dialect/postgres/uuid.zig)
 xq_pg_uuid 1 engine deterministic
 xq_pg_uuid_text 1 engine deterministic
+# PostgreSQL bytea: byteain() (src/dialect/postgres/bytea.zig)
+xq_pg_bytea 1 engine deterministic
 xq_postgres_uuidv4 0 qualified
 xq_postgres_uuidv7 0 qualified
 xq_postgres_uuidv7 1 qualified
@@ -996,5 +1000,99 @@ xq_postgres_set_masklen 2 qualified deterministic
 xq_postgres_inet_same_family 2 qualified deterministic
 xq_postgres_inet_merge 2 qualified deterministic
 xq_postgres_macaddr8_set7bit 1 qualified deterministic
+xq_postgres_format -1 qualified deterministic
+xq_pg_jsonb_scalar 2 engine deterministic subtype result_subtype
+xq_postgres_xq_pg_tempfunc 2 qualified unsafe direct xqlite-only:direct_only
+xq_postgres_xq_pg_caught 0 qualified unsafe direct xqlite-only:direct_only
 collation xq_pg_inet postgres
 collation xq_pg_array_inet postgres
+# PostgreSQL advisory locks and LISTEN/NOTIFY (postgres/advisory.zig, notify.zig): what the sessions of a server share
+xq_pg_listening_channels 0 engine unsafe xqlite-only:session
+xq_postgres_pg_advisory_lock 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_lock 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_lock_shared 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_lock_shared 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_unlock 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_unlock 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_unlock_all 0 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_unlock_shared 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_unlock_shared 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_xact_lock 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_xact_lock 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_xact_lock_shared 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_advisory_xact_lock_shared 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_notification_queue_usage 0 qualified unsafe xqlite-only:session
+xq_postgres_pg_notify 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_lock 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_lock 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_lock_shared 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_lock_shared 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_xact_lock 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_xact_lock 2 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_xact_lock_shared 1 qualified unsafe xqlite-only:session
+xq_postgres_pg_try_advisory_xact_lock_shared 2 qualified unsafe xqlite-only:session
+xq_postgres_xq_pg_listen 1 qualified unsafe direct xqlite-only:direct_only
+xq_postgres_xq_pg_locks 0 qualified unsafe direct xqlite-only:direct_only
+xq_postgres_xq_pg_notify 2 qualified unsafe direct xqlite-only:direct_only
+xq_postgres_xq_pg_unlisten 1 qualified unsafe direct xqlite-only:direct_only
+# PostgreSQL's hash functions (postgres/hash.zig)
+xq_postgres_hashtext 1 qualified deterministic
+xq_postgres_hashtextextended 2 qualified deterministic
+xq_postgres_hashint4 1 qualified deterministic
+xq_postgres_hashint8 1 qualified deterministic
+xq_pg_in_date 1 engine
+xq_pg_in_time 1 engine
+xq_pg_in_timetz 1 engine
+xq_pg_in_timestamp 1 engine
+xq_pg_in_timestamptz 1 engine
+xq_pg_tz_date 1 engine
+xq_pg_tz_time 1 engine
+xq_pg_tz_timetz 1 engine
+xq_pg_tz_timestamp 1 engine
+xq_pg_tz_out 1 engine
+xq_pg_tz_iso 1 engine
+xq_pg_ts_iso 1 engine deterministic
+xq_pg_in_timestamptz_array 1 engine
+xq_pg_tz_array_as 2 engine
+xq_pg_ts_iso_array 1 engine deterministic
+xq_pg_rows_series 3 engine
+xq_pg_rows_series 4 engine
+xq_pg_rows_series_ts 3 engine deterministic
+xq_pg_rows_series_tz 3 engine
+xq_pg_rows_series_tz 4 engine
+xq_pg_tz_pl_interval 2 engine
+xq_pg_interval_pl_tz 2 engine
+xq_pg_tz_mi_interval 2 engine
+xq_pg_timetz_pl_interval 2 engine deterministic
+xq_pg_interval_pl_timetz 2 engine deterministic
+xq_pg_timetz_mi_interval 2 engine deterministic
+xq_pg_date_pl_timetz 2 engine deterministic
+xq_pg_timetz_pl_date 2 engine deterministic
+xq_pg_tz_trunc 2 engine
+xq_pg_tz_trunc 3 engine deterministic
+xq_pg_tz_part 3 engine
+xq_pg_ts_part 4 engine deterministic
+xq_pg_tz_to_char 2 engine
+xq_pg_tz_to_timestamp 2 engine
+xq_pg_tz_age 2 engine
+xq_pg_age 2 engine deterministic
+xq_pg_tz_today 0 engine
+xq_pg_now_as 1 engine
+xq_pg_rows_tz_names 0 engine
+xq_pg_rows_tz_abbrevs 0 engine
+xq_pg_tz_zone 1 engine
+xq_pg_timetz_at 2 engine
+xq_pg_timetz_local 1 engine
+xq_postgres_date_trunc 3 qualified deterministic
+xq_postgres_timezone 1 qualified
+xq_postgres_make_date 3 qualified deterministic
+xq_postgres_make_time 3 qualified deterministic
+xq_postgres_make_timestamp 6 qualified deterministic
+xq_postgres_make_timestamptz 6 qualified
+xq_postgres_make_timestamptz 7 qualified
+xq_postgres_age 1 qualified
+xq_postgres_age 2 qualified deterministic
+xq_postgres_date_add 2 qualified
+xq_postgres_date_add 3 qualified deterministic
+xq_postgres_date_subtract 2 qualified
+xq_postgres_date_subtract 3 qualified deterministic

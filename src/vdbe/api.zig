@@ -22,10 +22,16 @@ const Destructor = vi.Destructor;
 const Sqlite3 = int.Sqlite3;
 const RC = int.RC;
 
+const timeout = @import("../dialect/postgres/timeout.zig");
+
 /// Port of sqlite3Step(): run the statement to its next row.
 fn stepOnce(v: *Vdbe) i32 {
     const db = v.db;
     var rc: i32 = undefined;
+    // xqlite: PostgreSQL's statement_timeout, of the client's statement.
+    const timed = timeout.applies(v);
+    if (timed) timeout.enter(v);
+    defer if (timed) timeout.leave(v);
     if (v.e_vdbe_state != .run) {
         if (v.e_vdbe_state == .halt) {
             // Reset automatically, as without SQLITE_OMIT_AUTORESET.
@@ -38,6 +44,11 @@ fn stepOnce(v: *Vdbe) i32 {
             // step() compiles it again.
             const r = if (v.prep_flags.save_sql) aux.transferError(v) else RC.ERROR;
             return r & db.err_mask;
+        }
+        if (!@import("../dialect/dialect.zig").starting(v)) {
+            // xqlite: a read-only transaction refuses it.
+            v.rc = RC.READONLY;
+            return aux.transferError(v) & db.err_mask;
         }
         if (db.n_vdbe_active == 0) db.is_interrupted.store(false, .monotonic);
         db.n_vdbe_active += 1;
@@ -759,6 +770,9 @@ pub fn resultErrorFields(ctx: *Context, state: int.ErrorState, f: @import("../sq
     ctx.is_error = RC.ERROR;
     ctx.err_state = state.withFields(util.fieldsAt(f));
     const out = ctx.out;
+    if (out.db) |db| if (f.names.any()) {
+        ctx.err_state.?.names = db.xq.error_names.record(db.gpa, f.names);
+    };
     const n = std.fmt.count("{f}", .{f});
     const limit: i64 = if (out.db) |db| db.limit(.length) else mem.max_length;
     if (n > limit) return mem.setNull(out);

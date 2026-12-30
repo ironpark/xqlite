@@ -78,7 +78,7 @@ fn owner(ps: *Parser) Error!void {
 }
 
 /// The SQLite name of `q` (whether it exists or not).
-fn nameOf(ps: *Parser, q: parser.QName, kind: Parser.Lookup) parser.Error![]const u8 {
+pub fn nameOf(ps: *Parser, q: parser.QName, kind: Parser.Lookup) parser.Error![]const u8 {
     try ps.readSchema();
     if (q.schema) |s| return (try ps.qualified(s, q.name)).name;
     return switch (try ps.unqualified(q.name, kind)) {
@@ -87,7 +87,7 @@ fn nameOf(ps: *Parser, q: parser.QName, kind: Parser.Lookup) parser.Error![]cons
     };
 }
 
-fn missing(ps: *Parser, q: parser.QName, if_exists: bool) parser.Error!void {
+pub fn missing(ps: *Parser, q: parser.QName, if_exists: bool) parser.Error!void {
     if (if_exists) return ddl.notice(ps.p.?, "00000", "relation \"{s}\" does not exist, skipping", .{q.name.text});
     return if (q.schema) |s|
         ps.c.failState(null, .of("42P01"), "relation \"{s}.{s}\" does not exist", .{ s.text, q.name.text })
@@ -110,7 +110,7 @@ fn alterSequence(ps: *Parser) Error!void {
     } else try ps.seqOptions(&x);
     if (ps.c.peek().kind != .eof or ps.c.peek().start == at.start) return ps.c.syntaxError();
     const name = try nameOf(ps, q, .sequence);
-    const row = (sequence.read(p.db, catalog.main_schema, name) catch return ps.failFrom(q.name.pos, p.db)) orelse {
+    const row = (sequence.read(p.db, sequence.schemaOf(name), name) catch return ps.failFrom(q.name.pos, p.db)) orelse {
         if (build.findTable(p.db, name, null)) |t| return ps.failFields(null, .of("42809"), .{
             .message = try std.fmt.allocPrint(a, "cannot open relation \"{s}\"", .{q.name.text}),
             .detail = if (t.isView()) "This operation is not supported for views." else "This operation is not supported for tables.",
@@ -136,7 +136,7 @@ fn alterSequence(ps: *Parser) Error!void {
         return ps.c.failState(null, .of("22023"), "{s}", .{msg});
     }
     if (x.owned) |names| try own(ps, name, names);
-    sequence.codeAlter(p, catalog.main_schema, name, r, restart);
+    sequence.codeAlter(p, sequence.schemaOf(name), name, r, restart);
 }
 
 /// OWNED BY `names` (table.column; none for NONE) of sequence `seq`.
@@ -145,17 +145,17 @@ fn own(ps: *Parser, seq: []const u8, names: []const Name) Error!void {
     const a = ps.arena;
     const to = if (names.len > 0) try ownerOf(ps, seq, names) else null;
     // The column it numbers stays its owner.
-    if (catalog.exists(p.db, catalog.main_schema)) {
-        var q = catalog.Query.initFmt(p.db, "SELECT tbl, col FROM main.xq_catalog WHERE key=%Q AND value=%Q", &.{ .{ .str = catalog.Key.identity }, .{ .str = seq } }) catch return error.Failed;
+    const in = sequence.schemaOf(seq);
+    if (catalog.exists(p.db, in)) {
+        var q = catalog.Query.initFmt(p.db, "SELECT tbl, col FROM %Q.xq_catalog WHERE key=%Q AND value=%Q", &.{ .{ .str = in }, .{ .str = catalog.Key.identity }, .{ .str = seq } }) catch return error.Failed;
         defer q.deinit();
         if (q.step() catch return error.Failed) {
-            const api = @import("../../vdbe/api.zig");
             const tbl = api.columnText(q.v, 0) orelse "";
             const col = api.columnText(q.v, 1) orelse "";
             if (to) |t| if (std.mem.eql(u8, t.table.name.text, tbl) and std.ascii.eqlIgnoreCase(t.column.text, col)) return;
             return ps.failFields(null, .of("0A000"), .{
                 .message = "cannot change ownership of identity sequence",
-                .detail = try std.fmt.allocPrint(a, "Sequence \"{s}\" is linked to table \"{s}\".", .{ Violation.bare(seq), Violation.bare(tbl) }),
+                .detail = try std.fmt.allocPrint(a, "Sequence \"{s}\" is linked to table \"{s}\".", .{ Violation.bare(sequence.shortName(seq)), Violation.bare(tbl) }),
             });
         }
     }
@@ -167,7 +167,7 @@ fn own(ps: *Parser, seq: []const u8, names: []const Name) Error!void {
 /// runs.
 pub fn codeOwner(p: *int.Parse, a: std.mem.Allocator, seq: []const u8, o: tree.SeqOwner) error{OutOfMemory}!void {
     const key = try std.mem.concat(a, u8, &.{ catalog.Key.owns, seq });
-    catalog.codeSet(p, catalog.main_schema, o.table.name.text, o.column.text, key, seq);
+    catalog.codeSet(p, sequence.schemaOf(seq), o.table.name.text, o.column.text, key, seq);
 }
 
 /// The column `names` ([schema.]table.column) for OWNED BY of sequence
@@ -182,11 +182,14 @@ pub fn ownerOf(ps: *Parser, seq: []const u8, names: []const Name) parser.Error!t
     const col = names[names.len - 1];
     const q: parser.QName = .{ .schema = if (names.len == 3) names[0] else null, .name = names[names.len - 2] };
     const name = try nameOf(ps, q, .relation);
-    const tab = build.findTable(p.db, name, null) orelse {
+    const db: ?[]const u8 = if (q.schema) |s| (try ps.qualified(s, q.name)).db else null;
+    const tab = build.findTable(p.db, name, db) orelse {
         try missing(ps, q, false);
         unreachable;
     };
-    if (!std.mem.eql(u8, catalog.schemaName(p.db, tab), catalog.main_schema) or !std.mem.eql(u8, prefix(seq), prefix(tab.name))) {
+    const in = sequence.schemaOf(seq);
+    const same = std.mem.eql(u8, prefix(seq), prefix(tab.name)) or !std.mem.eql(u8, in, catalog.main_schema);
+    if (!std.mem.eql(u8, catalog.schemaName(p.db, tab), in) or !same) {
         return ps.c.failState(null, .of("55000"), "sequence must be in same schema as table it is linked to", .{});
     }
     const i = build.columnIndex(tab, col.text);
@@ -197,4 +200,45 @@ pub fn ownerOf(ps: *Parser, seq: []const u8, names: []const Name) parser.Error!t
 /// The "s." of an object of a schema of CREATE SCHEMA, else "".
 pub fn prefix(name: []const u8) []const u8 {
     return name[0 .. name.len - Violation.bare(name).len];
+}
+
+// ======================================================== SQL functions
+
+const dfunc = @import("../func.zig");
+const api = @import("../../vdbe/api.zig");
+
+pub const functions = [_]int.FuncDef{
+    dfunc.scalar("xq_pg_sequence_name", 1, .{ .unsafe = true, .direct_only = true }, nameFunc),
+};
+
+/// xq_pg_sequence_name(name): the argument of nextval() etc. that is not
+/// a constant (a parameter, pg_get_serial_sequence()), as
+/// Parser.sequenceArg() reads the constant ones: the name of its row.
+fn nameFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
+    // (An OID is the function's to find.)
+    if (api.valueType(argv[0]) == @import("../../vdbe/vdbe_int.zig").SQLITE_INTEGER) return api.resultInt64(ctx, api.valueInt64(argv[0]));
+    const text = api.valueText(argv[0]) orelse return api.resultNull(ctx);
+    const db = api.contextDbHandle(ctx);
+    var arena: std.heap.ArenaAllocator = .init(db.gpa);
+    defer arena.deinit();
+    const name = resolve(db, arena.allocator(), text) catch return api.resultErrorNomem(ctx);
+    api.resultText(ctx, name, .transient);
+}
+
+fn resolve(db: *int.Sqlite3, a: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const u8 {
+    // (The name first: parseName().)
+    const n = try @import("catalog_funcs.zig").parseName(a, text);
+    if (n.len > 3 or n[0].len == 0) return text;
+    const temp = try std.mem.concat(a, u8, &.{ sequence.temp_prefix, n[0] });
+    if (n.len > 1) {
+        if (std.mem.eql(u8, n[1], "public")) return if (ddl.sequenceExists(db, n[0])) n[0] else text;
+        if (std.mem.eql(u8, n[1], "pg_temp") or std.mem.eql(u8, n[1], "pg_temp_1")) return temp;
+        return nsp.mangle(a, n[1], n[0]);
+    }
+    if (ddl.sequenceExists(db, temp)) return temp;
+    for (try @import("state.zig").splitPath(a, db.xq.postgres.searchPath())) |e| {
+        const name = if (std.mem.eql(u8, e, "public")) n[0] else try nsp.mangle(a, e, n[0]);
+        if (ddl.sequenceExists(db, name)) return name;
+    }
+    return n[0];
 }

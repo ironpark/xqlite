@@ -14,6 +14,7 @@ const btree = @import("xqlite_storage").btree;
 const vtab_mod = @import("../../sql/vtab.zig");
 const cast = @import("xqlite_base").cast;
 
+const timeout = @import("../../dialect/postgres/timeout.zig");
 const Exec = core.Exec;
 const Flow = core.Flow;
 const Error = core.Error;
@@ -38,6 +39,9 @@ pub fn opAutoCommit(e: *Exec, op: *OpFor(.AutoCommit)) Error!Flow {
     // xqlite: P3, a COMMIT or ROLLBACK AND CHAIN of PostgreSQL's dialect
     // (never SQLite's): the next transaction begins at once.
     const chain = op.p3 != 0;
+    if (pg_built and v.xq_lang.dialect == .postgres) if (try pgBlock(e, desired, rollback, chain)) |flow| return flow;
+    const kept = db.xq.postgres.tx;
+    const maria_kept = db.xq.mariadb.tx_read_only;
     if (desired != db.auto_commit) {
         if (rollback) {
             main_mod.rollbackAll(db, error.AbortRollback);
@@ -66,6 +70,10 @@ pub fn opAutoCommit(e: *Exec, op: *OpFor(.AutoCommit)) Error!Flow {
         };
         main_mod.closeSavepoints(db);
         if (chain and v.rc == RC.OK) db.auto_commit = false;
+        // xqlite: its characteristics, those of the last one after AND
+        // CHAIN.
+        if (pg_built and v.xq_lang.dialect == .postgres and !db.auto_commit) pg_txn.began(db, v.xq_command.modes, if (chain) kept else null);
+        if (maria_built and v.xq_lang.dialect == .mariadb and !db.auto_commit) @import("../../dialect/mariadb/txn.zig").began(v, maria_kept);
         e.rc = if (v.rc == RC.OK) RC.DONE else RC.ERROR;
         return .ret;
     }
@@ -83,6 +91,38 @@ pub fn opAutoCommit(e: *Exec, op: *OpFor(.AutoCommit)) Error!Flow {
     return error.Error;
 }
 
+const maria_built = @import("../../dialect/dialect.zig").Dialect.mariadb.built();
+const pg_built = @import("../../dialect/dialect.zig").Dialect.postgres.built();
+const pg_txn = @import("../../dialect/postgres/txn.zig");
+
+/// xqlite: OP_AutoCommit of PostgreSQL's dialect where its blocks differ
+/// from SQLite's transactions: a BEGIN in one gives it its modes, with a
+/// warning; so does COMMIT or ROLLBACK outside one, and does nothing. The
+/// implicit block of the wire server (ConnState.implicit) becomes the
+/// client's by BEGIN, and COMMIT or ROLLBACK ends it, with the warning.
+/// Null: go on as SQLite does.
+fn pgBlock(e: *Exec, desired: bool, rollback: bool, chain: bool) Error!?Flow {
+    const v = e.v;
+    const db = e.db;
+    if (!desired) {
+        if (db.auto_commit) return null;
+        if (!db.xq.implicit) aux.addNotice(v, .{ .level = .warning, .sqlstate = "25001".*, .fields = .{ .message = "there is already a transaction in progress" } });
+        db.xq.implicit = false;
+        if (pg_txn.change(db, v.xq_command.modes)) |f| {
+            aux.vdbeErrorState(v, f.state, "{s}", .{f.msg});
+            return error.Error;
+        }
+        return .next;
+    }
+    if (!db.auto_commit and !db.xq.implicit) return null;
+    if (chain) {
+        aux.vdbeErrorState(v, .of("25P01"), "{s} AND CHAIN can only be used in transaction blocks", .{if (rollback) "ROLLBACK" else "COMMIT"});
+        return error.Error;
+    }
+    aux.addNotice(v, .{ .level = .warning, .sqlstate = "25P01".*, .fields = .{ .message = "there is no transaction in progress" } });
+    return if (db.auto_commit) .next else null;
+}
+
 /// A deferred foreign key constraint failed at a commit: unlike other
 /// errors, it leaves the run with its code (goto vdbe_return), so that
 /// the transaction stays open (but for Hooks.commit_ends).
@@ -98,6 +138,16 @@ pub fn opSavepoint(e: *Exec, op: *OpFor(.Savepoint)) Error!Flow {
     const db = e.db;
     const p1: aux.SAVEPOINT = @fromBackingInt(@intCast(op.p1));
     const name: []const u8 = std.mem.span(op.p4As(.z));
+    const pg = pg_built and v.xq_lang.dialect == .postgres;
+    // (xq_...: the dialect's own, of a block or a function that catches.)
+    if (pg and db.xq.strict_savepoints and !std.mem.startsWith(u8, name, "xq_") and (db.auto_commit or db.xq.implicit)) {
+        aux.vdbeErrorState(v, .of("25P01"), "{s} can only be used in transaction blocks", .{switch (p1) {
+            .BEGIN => "SAVEPOINT",
+            .RELEASE => "RELEASE SAVEPOINT",
+            .ROLLBACK => "ROLLBACK TO SAVEPOINT",
+        }});
+        return error.Error;
+    }
     std.debug.assert(db.savepoint == null or !db.auto_commit);
     std.debug.assert(db.savepoint != null or !db.is_transaction_savepoint);
     if (p1 == .BEGIN) {
@@ -116,6 +166,7 @@ pub fn opSavepoint(e: *Exec, op: *OpFor(.Savepoint)) Error!Flow {
             .name = try db.gpa.dupeSentinel(u8, name, 0),
             .n_deferred_cons = db.n_deferred_cons,
             .n_deferred_imm_cons = db.n_deferred_imm_cons,
+            .xq_read_only = pg_built and pg_txn.current(db).read_only,
             .next = db.savepoint,
         };
         // Outside a transaction it starts one: a "transaction
@@ -136,7 +187,9 @@ pub fn opSavepoint(e: *Exec, op: *OpFor(.Savepoint)) Error!Flow {
             i_savepoint += 1;
         }
         const sp = it orelse {
-            aux.vdbeErrorState(v, .of("3B001"), "no such savepoint: {s}", .{name});
+            if (pg) {
+                aux.vdbeErrorState(v, .of("3B001"), "savepoint \"{s}\" does not exist", .{name});
+            } else aux.vdbeErrorState(v, .of("3B001"), "no such savepoint: {s}", .{name});
             return error.Error;
         };
         if (db.n_vdbe_write > 0 and p1 == .RELEASE) {
@@ -185,6 +238,7 @@ pub fn opSavepoint(e: *Exec, op: *OpFor(.Savepoint)) Error!Flow {
             if (p1 == .ROLLBACK) @import("../../catalog/meta.zig").rolledBack(db);
         }
 
+        const read_only = sp.xq_read_only;
         // Savepoints nested in this one go either way.
         while (db.savepoint != sp) {
             const tmp = db.savepoint.?;
@@ -203,7 +257,7 @@ pub fn opSavepoint(e: *Exec, op: *OpFor(.Savepoint)) Error!Flow {
             db.n_deferred_imm_cons = sp.n_deferred_imm_cons;
         }
         // xqlite: the dialects' session state of savepoints.
-        @import("../../dialect/dialect.zig").savepointEnded(db, p1 == .ROLLBACK);
+        @import("../../dialect/dialect.zig").savepointEnded(db, p1 == .ROLLBACK, read_only);
         if (!is_transaction or p1 == .ROLLBACK) {
             try e.check(vtab_mod.savepoint(db, p1, i_sp_vtab));
         }
@@ -231,6 +285,14 @@ pub fn opTransaction(e: *Exec, op: *OpFor(.Transaction)) Error!Flow {
         };
         bt.beginTrans(mode, @intCast(db.n_savepoint)) catch |err| {
             const rc = int.errorCode(err);
+            // xqlite: PostgreSQL's timeouts and a cancel request end the
+            // statement; it is not one to step again.
+            if (rc & 0xff == RC.BUSY) if (timeout.failure(db)) |f| {
+                aux.vdbeErrorState(v, f.state, "{s}", .{f.msg});
+                v.rc = rc;
+                if (f.err == error.Interrupt) v.rc = RC.INTERRUPT;
+                return f.err;
+            };
             if (rc & 0xff == RC.BUSY) {
                 v.pc = @intCast(e.pc);
                 v.rc = rc;
@@ -395,10 +457,30 @@ fn execDialect(v: *vi.Vdbe, sql: [:0]const u8, lang: @import("../../dialect/dial
     const db = v.db;
     var rc = legacy.execNoCallback(db, "SAVEPOINT xq_steps", err_msg);
     if (rc != RC.OK) return rc;
+    // The steps compile, and so read, before they write: the write lock
+    // now, while it can be waited for (sql/txnwait.zig).
+    if (db.dbs.items[0].bt) |bt| if (bt.txnState() == .none) {
+        @import("../../sql/txnwait.zig").beginWrite(db, bt) catch |err| {
+            const code = int.errorCode(err);
+            if (code & 0xff == RC.BUSY or code == RC.INTERRUPT) {
+                var ignored: ?[:0]u8 = null;
+                _ = legacy.execNoCallback(db, "RELEASE xq_steps", &ignored);
+                if (ignored) |m| db.gpa.free(m);
+                main_mod.setError(db, code);
+                return code;
+            }
+        };
+    };
     _ = dialect.swapLang(db, lang);
     const notices_to = db.xq.notices_to;
     db.xq.notices_to = v;
+    const steps_of = db.xq.steps_of;
+    const declared = db.xq.declared;
+    db.xq.steps_of = v;
+    db.xq.declared = v.xq_declared;
     rc = legacy.execNoCallback(db, sql, err_msg);
+    db.xq.steps_of = steps_of;
+    db.xq.declared = declared;
     db.xq.notices_to = notices_to;
     _ = dialect.swapLang(db, .sqlite);
     if (rc != RC.OK) {

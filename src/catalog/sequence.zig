@@ -42,6 +42,24 @@ const Error = catalog.Error;
 
 pub const table_name = "xq_sequence";
 
+/// A temporary sequence (PostgreSQL's: of a serial or identity column of
+/// a temporary table, or of CREATE TEMP SEQUENCE) is in the table of the
+/// temp database, and its name is written with this before it wherever a
+/// sequence is named by one string: in its row, in the catalog
+/// (Key.identity, Key.owns) and as the argument of nextval(). A schema of
+/// that name cannot be created, so the string tells the database too.
+pub const temp_prefix = "pg_temp.";
+
+/// The SQLite database of the sequence called `name`.
+pub fn schemaOf(name: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, name, temp_prefix)) "temp" else catalog.main_schema;
+}
+
+/// `name` without temp_prefix.
+pub fn shortName(name: []const u8) []const u8 {
+    return if (std.mem.startsWith(u8, name, temp_prefix)) name[temp_prefix.len..] else name;
+}
+
 /// The CREATE TABLE of xq_sequence (%Q: the schema name).
 pub const ddl = "CREATE TABLE IF NOT EXISTS %Q.xq_sequence(name TEXT PRIMARY KEY NOT NULL,last_value INTEGER NOT NULL,start_value INTEGER NOT NULL,increment INTEGER NOT NULL,min_value INTEGER NOT NULL,max_value INTEGER NOT NULL,cycle INTEGER NOT NULL,is_called INTEGER NOT NULL)";
 
@@ -152,9 +170,10 @@ pub fn codeAlter(p: *Parse, schema: []const u8, name: []const u8, r: Resolved, r
 /// Forget the column that owns sequence `name` (Key.owns), when the
 /// statement runs.
 pub fn codeDisown(p: *Parse, name: []const u8) void {
-    if (!catalog.exists(p.db, catalog.main_schema)) return;
+    const schema = schemaOf(name);
+    if (!catalog.exists(p.db, schema)) return;
     const key = std.mem.concat(p.arena, u8, &.{ catalog.Key.owns, name }) catch return p.db.oomFault();
-    catalog.codeExecFmt(p, catalog.main_schema, "DELETE FROM main.xq_catalog WHERE key=%Q", &.{.{ .str = key }});
+    catalog.codeExecFmt(p, schema, "DELETE FROM %Q.xq_catalog WHERE key=%Q", &.{ .{ .str = schema }, .{ .str = key } });
 }
 
 /// The expression nextval('name'), for the default value of an identity
@@ -261,10 +280,10 @@ pub fn nextval(db: *Sqlite3, schema: []const u8, name: []const u8) Error!i64 {
         if (!try r.step()) return failure.noSuchSequence(name);
         if (api.columnInt64(r.v, 0) != 0) {
             failure.state = .of("2200H");
-            return failure.set("nextval: reached maximum value of sequence \"{s}\" ({d})", .{ name, api.columnInt64(r.v, 1) });
+            return failure.set("nextval: reached maximum value of sequence \"{s}\" ({d})", .{ shortName(name), api.columnInt64(r.v, 1) });
         }
         failure.state = .of("2200H");
-        return failure.set("nextval: reached minimum value of sequence \"{s}\" ({d})", .{ name, api.columnInt64(r.v, 2) });
+        return failure.set("nextval: reached minimum value of sequence \"{s}\" ({d})", .{ shortName(name), api.columnInt64(r.v, 2) });
     }
     const value = api.columnInt64(q.v, 0);
     while (try q.step()) {}
@@ -303,7 +322,7 @@ pub fn setval(db: *Sqlite3, schema: []const u8, name: []const u8, value: i64, is
         if (!try r.step()) return failure.noSuchSequence(name);
         failure.state = .of("22003");
         return failure.set("setval: value {d} is out of bounds for sequence \"{s}\" ({d}..{d})", .{
-            value, name, api.columnInt64(r.v, 0), api.columnInt64(r.v, 1),
+            value, shortName(name), api.columnInt64(r.v, 0), api.columnInt64(r.v, 1),
         });
     }
     while (try q.step()) {}
@@ -339,17 +358,40 @@ fn oom(db: *Sqlite3) Error {
 const Context = dfunc.Context;
 const Mem = dfunc.Mem;
 
-/// The functions on sequences of the main database, for the function
+/// The functions on sequences of the main database and of temp, for the function
 /// tables of the dialects: nextval(name), currval(name),
 /// setval(name, value [, is_called]) and lastval(), with PostgreSQL's
 /// errors. Not usable from the schema while trusted_schema is off.
-pub const functions = [_]int.FuncDef{
-    dfunc.scalar("nextval", 1, .{ .unsafe = true }, nextvalFunc),
-    dfunc.scalar("currval", 1, .{ .unsafe = true }, currvalFunc),
-    dfunc.scalar("setval", 2, .{ .unsafe = true }, setvalFunc),
-    dfunc.scalar("setval", 3, .{ .unsafe = true }, setvalFunc),
-    dfunc.scalar("lastval", 0, .{ .unsafe = true }, lastvalFunc),
-};
+pub const functions = functionsNamed(asGiven);
+
+/// Those of them other dialects have in tables of their own.
+pub const nextvalFunc = dfunc.bind(named, .{ asGiven, nextvalOf });
+pub const setvalFunc = dfunc.bind(named, .{ asGiven, setvalOf });
+
+/// What a function does with the sequence `name`.
+pub const Named = fn (ctx: *Context, name: []const u8, argv: []*Mem) void;
+
+/// The functions, `resolve_name` finding the sequence their first argument (not
+/// NULL) names: it calls `func` with the name as it is kept, or sets the
+/// error.
+pub fn functionsNamed(comptime resolve_name: fn (ctx: *Context, argv: []*Mem, comptime func: Named) void) [5]int.FuncDef {
+    return .{
+        dfunc.scalar("nextval", 1, .{ .unsafe = true }, dfunc.bind(named, .{ resolve_name, nextvalOf })),
+        dfunc.scalar("currval", 1, .{ .unsafe = true }, dfunc.bind(named, .{ resolve_name, currvalOf })),
+        dfunc.scalar("setval", 2, .{ .unsafe = true }, dfunc.bind(named, .{ resolve_name, setvalOf })),
+        dfunc.scalar("setval", 3, .{ .unsafe = true }, dfunc.bind(named, .{ resolve_name, setvalOf })),
+        dfunc.scalar("lastval", 0, .{ .unsafe = true }, lastvalFunc),
+    };
+}
+
+fn named(ctx: *Context, argv: []*Mem, comptime resolve_name: anytype, comptime func: Named) void {
+    if (api.valueType(argv[0]) == @import("../vdbe/vdbe_int.zig").SQLITE_NULL) return api.resultNull(ctx);
+    resolve_name(ctx, argv, func);
+}
+
+fn asGiven(ctx: *Context, argv: []*Mem, comptime func: Named) void {
+    func(ctx, api.valueText(argv[0]) orelse return api.resultNull(ctx), argv);
+}
 
 /// Report the connection's error (left by a catalog call) as the error
 /// of the function.
@@ -359,41 +401,47 @@ fn resultDbError(ctx: *Context, db: *Sqlite3, err: Error) void {
     api.resultError(ctx, main_mod.errmsg(db));
 }
 
-fn nameArg(ctx: *Context, argv: []*Mem) ?[]const u8 {
-    return api.valueText(argv[0]) orelse {
-        api.resultNull(ctx);
-        return null;
-    };
+/// Whether the transaction is read-only and so does not let
+/// `call` advance sequence `name`: its error is the result.
+fn refused(ctx: *Context, db: *Sqlite3, name: []const u8, comptime call: []const u8) bool {
+    // (PostgreSQL lets the temporary ones advance.)
+    if (!std.mem.eql(u8, schemaOf(name), catalog.main_schema)) return false;
+    if (!@import("../dialect/dialect.zig").refusesSequence(ctx.vdbe orelse return false)) return false;
+    // (The error of a sequence that does not exist comes first.)
+    if ((read(db, catalog.main_schema, name) catch null) == null) return false;
+    if (ctx.vdbe.?.xq_lang.dialect == .mariadb) {
+        api.resultErrorState(ctx, .numbered("25006", 1792), "Cannot execute statement in a READ ONLY transaction");
+    } else api.resultErrorState(ctx, .of("25006"), "cannot execute " ++ call ++ " in a read-only transaction");
+    return true;
 }
 
-pub fn nextvalFunc(ctx: *Context, argv: []*Mem) void {
+fn nextvalOf(ctx: *Context, name: []const u8, _: []*Mem) void {
     const db = api.contextDbHandle(ctx);
-    const name = nameArg(ctx, argv) orelse return;
-    const v = nextval(db, catalog.main_schema, name) catch |err| return resultDbError(ctx, db, err);
+    if (refused(ctx, db, name, "nextval()")) return;
+    const v = nextval(db, schemaOf(name), name) catch |err| return resultDbError(ctx, db, err);
     api.resultInt64(ctx, v);
 }
 
-pub fn currvalFunc(ctx: *Context, argv: []*Mem) void {
+fn currvalOf(ctx: *Context, name: []const u8, _: []*Mem) void {
     const db = api.contextDbHandle(ctx);
-    const name = nameArg(ctx, argv) orelse return;
     const v = currval(db, name) orelse {
-        const msg = std.fmt.allocPrint(db.gpa, "currval of sequence \"{s}\" is not yet defined in this session", .{name}) catch return api.resultErrorNomem(ctx);
+        const msg = std.fmt.allocPrint(db.gpa, "currval of sequence \"{s}\" is not yet defined in this session", .{shortName(name)}) catch return api.resultErrorNomem(ctx);
         defer db.gpa.free(msg);
         return api.resultErrorState(ctx, .of("55000"), msg);
     };
     api.resultInt64(ctx, v);
 }
 
-pub fn setvalFunc(ctx: *Context, argv: []*Mem) void {
+fn setvalOf(ctx: *Context, name: []const u8, argv: []*Mem) void {
     const db = api.contextDbHandle(ctx);
-    const name = nameArg(ctx, argv) orelse return;
     if (api.valueType(argv[1]) == @import("../vdbe/vdbe_int.zig").SQLITE_NULL) return api.resultNull(ctx);
+    if (refused(ctx, db, name, "setval()")) return;
     const is_called = argv.len < 3 or api.valueInt64(argv[2]) != 0;
-    const v = setval(db, catalog.main_schema, name, api.valueInt64(argv[1]), is_called) catch |err| return resultDbError(ctx, db, err);
+    const v = setval(db, schemaOf(name), name, api.valueInt64(argv[1]), is_called) catch |err| return resultDbError(ctx, db, err);
     api.resultInt64(ctx, v);
 }
 
-pub fn lastvalFunc(ctx: *Context, _: []*Mem) void {
+fn lastvalFunc(ctx: *Context, _: []*Mem) void {
     const db = api.contextDbHandle(ctx);
     const v = lastval(db) orelse return api.resultErrorState(ctx, .of("55000"), "lastval is not yet defined in this session");
     api.resultInt64(ctx, v);

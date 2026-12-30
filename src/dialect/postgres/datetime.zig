@@ -16,8 +16,12 @@
 //!    adds its months (clamped to the end of the month: Jan 31 plus a
 //!    month is Feb 29), then its days, then its time; the difference of
 //!    two timestamps is an interval of days and time (justify_hours());
-//!  - a timestamptz is computed in UTC, the session's time zone (SET
-//!    TIME ZONE is shown, not applied);
+//!  - a timestamptz is computed in UTC: what the session's time zone
+//!    changes (its input and output, a day of it across a change of the
+//!    clocks) is dttz.zig's;
+//!  - an infinity (`infinity`, `-infinity`: a text that sorts around
+//!    every other) stays one, and plus or minus an infinite interval is
+//!    one;
 //!  - a time plus or minus an interval wraps around midnight;
 //!  - intervals add field by field; an interval times or divided by a
 //!    number cascades the fraction of months into days (of 30) and of
@@ -52,6 +56,9 @@ pub const parseDate = pgdt.parseDate;
 pub const parseInterval = pgdt.parseInterval;
 pub const parseTime = pgdt.parseTime;
 pub const parseTimestamp = pgdt.parseTimestamp;
+pub const infinity = pgdt.infinity;
+pub const neg_infinity = pgdt.neg_infinity;
+pub const isFinite = pgdt.isFinite;
 pub const usecs_per_day = pgdt.usecs_per_day;
 pub const usecs_per_sec = pgdt.usecs_per_sec;
 
@@ -262,6 +269,10 @@ fn fail(ctx: *Context, err: Error, k: Kind, raw: []const u8, pg: bool) void {
             const msg = std.fmt.bufPrint(&buf, "date/time field value out of range: \"{s}\"", .{shown}) catch "date/time field value out of range";
             api.resultErrorState(ctx, .of("22008"), msg);
         },
+        error.ZoneRange => {
+            const msg = std.fmt.bufPrint(&buf, "time zone displacement out of range: \"{s}\"", .{shown}) catch "time zone displacement out of range";
+            api.resultErrorState(ctx, .of("22009"), msg);
+        },
         error.IntervalRange => if (pg and k == .interval) {
             const msg = std.fmt.bufPrint(&buf, "interval field value out of range: \"{s}\"", .{shown}) catch "interval field value out of range";
             api.resultErrorState(ctx, .of("22015"), msg);
@@ -279,6 +290,8 @@ fn result(ctx: *Context, err: Error) void {
         error.DivisionByZero => api.resultErrorState(ctx, .of("22012"), "division by zero"),
         error.AddInfiniteToTime => api.resultErrorState(ctx, .of("22008"), "cannot add infinite interval to time"),
         error.SubInfiniteFromTime => api.resultErrorState(ctx, .of("22008"), "cannot subtract infinite interval from time"),
+        error.SubInfiniteDates => api.resultErrorState(ctx, .of("22008"), "cannot subtract infinite dates"),
+        error.ZoneRange => api.resultErrorState(ctx, .of("22009"), "time zone displacement out of range"),
         error.Syntax, error.FieldRange => api.resultErrorState(ctx, .of("22007"), "invalid input syntax"),
     }
 }
@@ -403,14 +416,14 @@ fn compute(comptime o: Op, a: Value, b: Value, comptime pg: bool) Error!Value {
     const rounding: Interval.Rounding = if (pg) .pg else .legacy;
     const neg = if (pg) Interval.neg else Interval.negLegacy;
     return switch (o) {
-        .date_pli, .integer_pl_date => .{ .i = std.math.add(i64, a.i, b.i) catch return error.DateRange },
-        .date_mii => .{ .i = std.math.sub(i64, a.i, b.i) catch return error.DateRange },
-        .date_mi => .{ .i = a.i - b.i },
-        .date_pl_interval => .{ .i = try addInterval(a.i * day, b.iv) },
-        .interval_pl_date => .{ .i = try addInterval(b.i * day, a.iv) },
-        .date_mi_interval => .{ .i = try addInterval(a.i * day, try neg(b.iv)) },
-        .datetime_pl => .{ .i = try checkTimestamp(a.i * day + b.i) },
-        .timedate_pl => .{ .i = try checkTimestamp(b.i * day + a.i) },
+        .date_pli, .date_mii => if (!pgdt.isFinite(a.i)) a else .{ .i = (if (o == .date_pli) std.math.add(i64, a.i, b.i) else std.math.sub(i64, a.i, b.i)) catch return error.DateRange },
+        .integer_pl_date => if (!pgdt.isFinite(b.i)) b else .{ .i = std.math.add(i64, a.i, b.i) catch return error.DateRange },
+        .date_mi => if (pgdt.isFinite(a.i) and pgdt.isFinite(b.i)) .{ .i = a.i - b.i } else error.SubInfiniteDates,
+        .date_pl_interval => .{ .i = try addInterval(try midnight(a.i), b.iv) },
+        .interval_pl_date => .{ .i = try addInterval(try midnight(b.i), a.iv) },
+        .date_mi_interval => .{ .i = try addInterval(try midnight(a.i), try neg(b.iv)) },
+        .datetime_pl => .{ .i = if (pgdt.isFinite(a.i)) try checkTimestamp(a.i * day + b.i) else a.i },
+        .timedate_pl => .{ .i = if (pgdt.isFinite(b.i)) try checkTimestamp(b.i * day + a.i) else b.i },
         .timestamp_pl_interval, .timestamptz_pl_interval => .{ .i = try addInterval(a.i, b.iv) },
         .interval_pl_timestamp, .interval_pl_timestamptz => .{ .i = try addInterval(b.i, a.iv) },
         .timestamp_mi_interval, .timestamptz_mi_interval => .{ .i = try addInterval(a.i, try neg(b.iv)) },
@@ -426,6 +439,12 @@ fn compute(comptime o: Op, a: Value, b: Value, comptime pg: bool) Error!Value {
         .mul_d_interval => .{ .iv = try b.iv.mul(a.f, rounding) },
         .interval_div => .{ .iv = try a.iv.div(b.f, rounding) },
     };
+}
+
+/// The timestamp of a date before an interval is added: past a
+/// timestamp's range as it is, addInterval()'s to check.
+fn midnight(days: i64) Error!i64 {
+    return if (pgdt.isFinite(days)) days * usecs_per_day else days;
 }
 
 /// An interval a time is moved by: PostgreSQL 18's error for an infinite
@@ -448,6 +467,8 @@ fn castFunc(ctx: *Context, argv: []*Mem, comptime k: Kind, comptime pg: bool) vo
     var buf: Buf = undefined;
     if (k != .interval) {
         const raw = dfunc.text(ctx, m) orelse return;
+        // (An infinite timestamp has no time of day.)
+        if (k == .time and pgdt.parseInfinity(raw) != null) return api.resultNull(ctx);
         if (special(ctx, raw)) |t| {
             const z = switch (k) {
                 .date => formatDate(@divFloor(t, usecs_per_day), &buf),
@@ -478,7 +499,7 @@ fn timetzFunc(ctx: *Context, argv: []*Mem) void {
         const shown = raw[0..@min(raw.len, 64)];
         if (err == error.Syntax)
             return api.resultErrorState(ctx, .of("22007"), std.fmt.bufPrint(&buf, "invalid input syntax for type time with time zone: \"{s}\"", .{shown}) catch unreachable);
-        return api.resultErrorState(ctx, .of("22008"), std.fmt.bufPrint(&buf, "date/time field value out of range: \"{s}\"", .{shown}) catch unreachable);
+        return fail(ctx, err, .time, raw, true);
     };
     var buf: Buf = undefined;
     api.resultText(ctx, pgdt.formatTimeTz(us, east, &buf), .transient);
@@ -491,6 +512,7 @@ fn timetzOf(ctx: *Context, raw: []const u8) Error!struct { i64, i64 } {
     const us, const east = pgdt.parseTimeTz(raw) catch |err| {
         if (err != error.Syntax) return err;
         const t = parseTimestamp(raw, true) catch return err;
+        if (!pgdt.isFinite(t)) return err;
         return .{ @mod(t, usecs_per_day), 0 };
     };
     return .{ us, east };

@@ -500,6 +500,34 @@ pub const SubProgram = struct {
     mem: ?std.heap.ArenaAllocator = null,
 };
 
+/// xqlite: the relation in FROM whose column a result column is, as
+/// PostgreSQL's RowDescription tells it (resorigtbl, resorigcol): a view
+/// is one, and not looked through as the origin of the C API is; a
+/// scalar subquery, a compound and an expression name none.
+pub const ColumnSource = struct {
+    /// The name of the database; "" for none.
+    database: []const u8 = "",
+    table: []const u8 = "",
+    /// The column's number in it, from 1; 0 for none.
+    number: i16 = 0,
+
+    /// Copies of `from` in the memory of `a` (an arena).
+    pub fn dupe(a: std.mem.Allocator, from: []const ColumnSource) error{OutOfMemory}![]ColumnSource {
+        const to = try a.dupe(ColumnSource, from);
+        for (to, 0..) |*x, i| {
+            // (Columns of one table share its name.)
+            if (i > 0 and from[i].table.ptr == from[i - 1].table.ptr) {
+                x.database = to[i - 1].database;
+                x.table = to[i - 1].table;
+                continue;
+            }
+            x.database = try a.dupe(u8, x.database);
+            x.table = try a.dupe(u8, x.table);
+        }
+        return to;
+    }
+};
+
 /// Column name slots (COLNAME_*).
 pub const COLNAME_NAME = 0;
 pub const COLNAME_DECLTYPE = 1;
@@ -781,6 +809,10 @@ pub const Vdbe = struct {
     /// where not known; empty if no column's is (so always for SQLite's
     /// dialect). Values, not ids: they do not depend on the connection.
     xq_col_types: []@import("../sql/types.zig").Type = &.{},
+    /// xqlite: the table or view each result column names, where col_meta
+    /// is (ColumnSource): n_res_column entries; empty if none names one,
+    /// and in SQLite's dialect.
+    xq_col_sources: []ColumnSource = &.{},
     /// xqlite: the type of each parameter (by number - 1) where the
     /// statement gives it one (Parse.xq_param_types, sql/typing.zig):
     /// vars.len entries, .unknown where not known; empty if none is known.
@@ -811,7 +843,12 @@ pub const Vdbe = struct {
     /// After those of the statement itself (xq_own_notices), those of the
     /// statements it ran (aux.addNotices()), until it runs again.
     xq_notices: []const int.Notice = &.{},
+    /// Where aux.addNotice() keeps them, with room for more.
+    xq_notices_room: []int.Notice = &.{},
     xq_own_notices: usize = 0,
+    /// xqlite: the microseconds it ran since it was reset, while
+    /// statement_timeout is set (dialect/postgres/timeout.zig).
+    xq_ran: i64 = 0,
     /// The current row (the n_res_column registers of OP_ResultRow), if
     /// the statement is on one.
     result_row: ?[]Mem = null,

@@ -26,7 +26,12 @@ pub fn of(f: server.Session.Failure) Err {
     return .{
         .number = number,
         .sqlstate = sqlstateOf(number),
-        .message = if (f.number == null and number == 1317) "Query execution was interrupted" else null,
+        .message = if (f.number != null) null else switch (number) {
+            1317 => "Query execution was interrupted",
+            1205 => "Lock wait timeout exceeded; try restarting transaction",
+            1213 => "Deadlock found when trying to get lock; try restarting transaction",
+            else => null,
+        },
     };
 }
 
@@ -80,6 +85,7 @@ pub fn sqlstateOf(number: u16) *const [5]u8 {
         1264, 1690 => "22003",
         1292 => "22007",
         1317, 1927 => "70100",
+        1568 => "25001",
         1365 => "22012",
         1406 => "22001",
         1792 => "25006",

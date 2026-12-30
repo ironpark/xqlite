@@ -12,6 +12,8 @@ const std = @import("std");
 const typing = @import("../../sql/typing.zig");
 const int = @import("../../sql/sqlite_int.zig");
 const operand = @import("operand.zig");
+const dtcast = @import("dtcast.zig");
+const dttz = @import("dttz.zig");
 
 const TK = int.TK;
 const Expr = int.Expr;
@@ -55,6 +57,14 @@ fn call(c: *Ctx, e: *Expr) Oom!typing.TypeId {
     return typing.unknown;
 }
 
+/// Whether `e` (a column, or json_extract() of one) is an element unnest()
+/// gives, as the array keeps it: its text.
+pub fn isElement(c: *Ctx, e: *const Expr) Oom!bool {
+    if (e.op != TK.COLUMN and !operand.calls(e, "json_extract")) return false;
+    const rows = rowsOf(c, e) orelse return false;
+    return operand.calls(rows, "xq_pg_rows_unnest");
+}
+
 /// The type of the value of column `e` of a FROM item (the `i`-th of the
 /// functions zipped into it).
 fn column(c: *Ctx, e: *const Expr, i: ?usize) Oom!typing.TypeId {
@@ -66,6 +76,11 @@ fn column(c: *Ctx, e: *const Expr, i: ?usize) Oom!typing.TypeId {
         // value: of the type of start and stop.
         if (e.i_column != 0 or fargs.len < 2 or i != null) return typing.unknown;
         const ops = [_]typing.Operand{ c.operand(fargs[0].expr.?), c.operand(fargs[1].expr.?) };
+        // Of dates or times, which the text did not tell (parser.zig's
+        // seriesOfTimes()): SQLite's would count their years.
+        for (ops) |o| if (dtcast.castName(o.logical()) != null) {
+            c.fail(fargs[0].expr.?, .of("0A000"), "generate_series of timestamps needs a step that says it is an interval", .{}) catch return typing.unknown;
+        };
         return typing.commonOf(c, &ops);
     }
     // json_each()'s value (its column 1) over the rows parser.zig makes.
@@ -85,6 +100,8 @@ fn column(c: *Ctx, e: *const Expr, i: ?usize) Oom!typing.TypeId {
     }
     // (a [, code]): overload.zig adds the code of the array's type.
     if (operand.calls(rows, "xq_pg_rows_unnest")) return elementOf(c, operand.args(rows));
+    if (operand.calls(rows, dttz.series_name ++ "_ts")) return typing.plain(.timestamp);
+    if (operand.calls(rows, dttz.series_name ++ "_tz")) return typing.plain(.timestamp_tz);
     if (operand.calls(rows, "xq_pg_rows_subscripts")) return typing.plain(.int4);
     return typing.unknown;
 }

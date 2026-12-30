@@ -54,6 +54,10 @@ pub fn exec(db: *Sqlite3, sql_arg: []const u8, callback: ?Callback, ctx: ?*anyop
             continue;
         };
         var callback_is_init = false;
+        // xqlite: the parameters of a step are its statement's.
+        if (db.xq.steps_of) |of| for (0..@min(api.bindParameterCount(stmt), of.vars.len)) |i| {
+            _ = api.bindValue(stmt, i + 1, &of.vars[i]);
+        };
         while (true) {
             rc = api.step(stmt);
             if (callback) |cb| if (rc == RC.ROW or (rc == RC.DONE and !callback_is_init and db.flags.NullCallback)) {

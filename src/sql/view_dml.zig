@@ -554,10 +554,13 @@ pub fn returning(p: *Parse, v: *const View, label: []const u8, list_arg: ?*ExprL
     }
     try checkNames(p, v, label, list, false);
     var out: ?*ExprList = null;
+    var numbers: std.ArrayList(i16) = .empty;
+    defer p.xq_returning = .{ .tab = v.tab, .cols = numbers.items };
     for (list.slice()) |*item| {
         const e = item.expr.?;
         if (e.op == TK.ASTERISK or (isStar(e) and ctype.eqlNoCase(e.left.?.token(), label))) {
             for (v.cols, 0..) |c, i| out = try append(p, out, try refValue(p, v, .{ .side = .new, .col = .{ .col = i } }), c.name);
+            for (1..v.cols.len + 1) |i| try numbers.append(p.arena, @intCast(i));
             continue;
         }
         if (!isStar(e)) if (refOf(v, label, e, false)) |ref| {
@@ -568,8 +571,14 @@ pub fn returning(p: *Parse, v: *const View, label: []const u8, list_arg: ?*ExprL
             if (item.e_name) |n| if (item.fg.e_ename == .name) {
                 out.?.last().e_name = n;
             };
+            try numbers.append(p.arena, switch (ref.col) {
+                .col => |i| @intCast(i + 1),
+                .rid => 0,
+            });
             continue;
         };
+        // (A star of the row's other names is expanded later.)
+        if (!isStar(e)) try numbers.append(p.arena, 0);
         out = try append(p, out, if (isStar(e) or direct(e)) e else try over(p, v, label, e, false, rowSide), null);
         out.?.last().e_name = item.e_name;
         out.?.last().fg.e_ename = item.fg.e_ename;
@@ -675,7 +684,7 @@ pub fn update(p: *Parse, v: *const View, label: []const u8, changes: *ExprList, 
         if (direct(e)) {
             // Of the column's type (update.zig's, without a FROM).
             const j = build.columnIndex(v.root, item.e_name.?);
-            if (typing.active(p.db) and j >= 0) typing.assign(p, e, try resolve.tableColumnType(p, v.root, @intCast(j)));
+            if (typing.active(p.db) and j >= 0) typing.assign(p, e, try resolve.tableColumnType(p, v.root, @intCast(j)), v.root.cols[@intCast(j)].name());
             continue;
         }
         const name = try std.fmt.allocPrint(p.arena, "xq_v{d}", .{i + 1});

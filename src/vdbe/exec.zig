@@ -44,6 +44,7 @@ const vi = @import("vdbe_int.zig");
 const mem = @import("mem.zig");
 const aux = @import("aux.zig");
 const int = @import("../sql/sqlite_int.zig");
+const timeout = @import("../dialect/postgres/timeout.zig");
 const util = @import("../sql/util.zig");
 const operand = @import("operand.zig");
 
@@ -274,6 +275,9 @@ pub const Exec = struct {
     /// The run's nProgressLimit as of its last change, for vdbe_return
     /// (the run loop keeps its own copy in a local).
     progress_limit: u64 = std.math.maxInt(u64),
+    /// xqlite: the progress handler's own, while progress_limit is when
+    /// statement_timeout's clock is due.
+    handler_limit: u64 = std.math.maxInt(u64),
 
     // The registers and cursors that typed operands name (operand.zig).
 
@@ -378,6 +382,13 @@ pub const Exec = struct {
             progress_limit = db.n_progress_ops - (prior % db.n_progress_ops);
             e.progress_limit = progress_limit;
         }
+        // xqlite: under statement_timeout the clock is due too.
+        if (db.xq.deadline != 0) {
+            if (timeout.expired(db)) return e.abortDueToError(error.Interrupt, 0);
+            e.handler_limit = progress_limit;
+            progress_limit = @min(progress_limit, timeout.interval);
+            e.progress_limit = progress_limit;
+        }
         const main_ops = v.ops.items.ptr;
         // If threaded, each arm ends in its own dispatch of the next
         // instruction (continue :dispatch), so that each opcode has its own
@@ -457,7 +468,11 @@ pub const Exec = struct {
         const v = e.v;
         const db = e.db;
         const recorded = v.rc != RC.OK and int.codeError(v.rc) == err;
-        if (!recorded) switch (err) {
+        // xqlite: whatever a nested statement made of it.
+        const timed_out = db.xq.timed_out == .statement;
+        if (timed_out) {
+            aux.vdbeErrorState(v, .of("57014"), "{s}", .{timeout.statement_msg});
+        } else if (!recorded) switch (err) {
             error.TooBig => aux.vdbeError(v, "string or blob too big", .{}),
             error.OutOfMemory => {
                 db.oomFault();
@@ -465,7 +480,7 @@ pub const Exec = struct {
             },
             else => {},
         };
-        var rc = int.resultCode(err, v.rc);
+        var rc = if (timed_out) RC.INTERRUPT else int.resultCode(err, v.rc);
         if (db.malloc_failed) rc = RC.NOMEM;
         std.debug.assert(rc != 0);
         if (v.err_msg == null and rc != RC.IOERR_NOMEM) aux.vdbeError(v, "{s}", .{util.errStr(rc)});
@@ -517,6 +532,21 @@ pub const Exec = struct {
         @branchHint(.cold);
         const db = e.db;
         defer e.progress_limit = limit.*;
+        if (db.xq.deadline != 0) {
+            if (timeout.expired(db)) {
+                limit.* = std.math.maxInt(u64);
+                return true;
+            }
+            // The progress handler's own limit, if that is what it was.
+            const at = limit.*;
+            defer limit.* = @min(e.handler_limit, at +| timeout.interval);
+            return at >= e.handler_limit and e.progressHandler(&e.handler_limit);
+        }
+        return e.progressHandler(limit);
+    }
+
+    fn progressHandler(e: *Exec, limit: *u64) bool {
+        const db = e.db;
         const f = db.progress orelse {
             limit.* = std.math.maxInt(u64);
             return false;

@@ -108,6 +108,9 @@ pub const Cursor = struct {
     /// connection).
     names: [][]u8,
     types: []typing.TypeId,
+    /// The tables its columns are of (Vdbe.xq_col_sources), in `arena`.
+    sources: []vi.ColumnSource = &.{},
+    arena: std.heap.ArenaAllocator,
     /// The rows, `names.len` values each (copies).
     values: []*Mem,
     nrows: usize,
@@ -136,6 +139,7 @@ pub const Cursor = struct {
     fn destroy(c: *Cursor, gpa: std.mem.Allocator) void {
         for (c.values) |v| api.valueFree(v);
         gpa.free(c.values);
+        c.arena.deinit();
         for (c.names) |n| gpa.free(n);
         gpa.free(c.names);
         gpa.free(c.types);
@@ -480,6 +484,8 @@ fn declare(ps: *Parser) Error!void {
         if (scroll == true) return readOnly(ps, .of("0A000"), "DECLARE SCROLL CURSOR ... {s} is not supported", l, "Scrollable");
         if (sensitive == false) return readOnly(ps, .of("42P11"), "DECLARE INSENSITIVE CURSOR ... {s} is not valid", l, "Insensitive");
     }
+    p.xq_command.locks = shape.locks;
+    p.xq_command.nowait = shape.nowait;
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(a, "SELECT 1 WHERE xq_pg_cursor_declare(");
     try literal(&text, a, name.text);
@@ -538,16 +544,20 @@ const Shape = struct {
     /// ExecSupportsBackwardScan()): no aggregate, grouping, window,
     /// DISTINCT, set operation, join, semi-join or locking clause.
     scrollable: bool = true,
+    /// Its FOR UPDATE ... and NOWAIT, those of its subqueries too.
+    locks: @import("../../sql/command.zig").Command.Locks = .none,
+    nowait: bool = false,
 };
 
 /// The Shape of the query at `at` (FOR UPDATE/SHARE: `locked`).
 fn analyze(ps: *Parser, at: usize, locked: bool) Error!Shape {
     var sub = Parser.init(ps.arena, ps.c.sql, at, null, .{}) catch return .{ .scrollable = false };
     sub.p = ps.p;
+    try @import("longname.zig").statement(&sub, false);
     const st = sub.statement() catch return .{ .scrollable = false };
     if (st != .select) return .{ .scrollable = false };
     const s = st.select;
-    var shape: Shape = .{ .scrollable = !locked and scrollable(s) };
+    var shape: Shape = .{ .scrollable = !locked and scrollable(s), .locks = sub.locks, .nowait = sub.locks_nowait };
     if (s.with != null or (s.order_by.len > 0 and !locked)) return shape;
     const core = switch (s.body.*) {
         .core => |c| c,
@@ -754,6 +764,10 @@ fn fetchStmt(ps: *Parser, move: bool) Error!void {
     p.xq_binary_rows = c.binary;
     var l: lower.Lowerer = .init(p, ps.c.sql);
     try l.statement(.{ .select = sel });
+    // Its columns are the query's.
+    if (p.vdbe) |v| if (v.col_meta.len > 0 and c.sources.len == v.n_res_column) {
+        v.xq_col_sources = try vi.ColumnSource.dupe(v.alloc(), c.sources);
+    };
 }
 
 fn list(a: std.mem.Allocator, items: []const *Expr) error{OutOfMemory}![]*Expr {
@@ -890,7 +904,7 @@ fn materialize(ctx: *Context, db: *int.Sqlite3, query: []const u8, params: []*Me
     const all = api.columnCount(stmt);
     const n = if (rowid and all > 0) all - 1 else all;
     const c = gpa.create(Cursor) catch return failNomem(ctx);
-    c.* = .{ .name = &.{}, .statement = &.{}, .hold = false, .no_scroll = false, .in_tx = false, .created = 0, .names = &.{}, .types = &.{}, .values = &.{}, .nrows = 0 };
+    c.* = .{ .name = &.{}, .statement = &.{}, .hold = false, .no_scroll = false, .in_tx = false, .created = 0, .names = &.{}, .types = &.{}, .values = &.{}, .nrows = 0, .arena = .init(gpa) };
     fill(c, db, stmt, n, rowid and all > 0) catch |err| {
         c.destroy(gpa);
         if (err == error.OutOfMemory) return failNomem(ctx);
@@ -911,6 +925,7 @@ fn fill(c: *Cursor, db: *int.Sqlite3, stmt: *vi.Vdbe, n: usize, with_rowid: bool
         c.names[i] = try gpa.dupe(u8, api.columnName(stmt, i) orelse "?column?");
         c.types[i] = try columnType(db, stmt, i);
     }
+    if (stmt.xq_col_sources.len >= n) c.sources = try vi.ColumnSource.dupe(c.arena.allocator(), stmt.xq_col_sources[0..n]);
     var values: std.ArrayList(*Mem) = .empty;
     errdefer {
         for (values.items) |x| api.valueFree(x);
@@ -1075,7 +1090,7 @@ fn jsonString(gpa: std.mem.Allocator, out: *std.ArrayList(u8), z: []const u8) er
 }
 
 /// `us` microseconds since 1970 as 'YYYY-MM-DD HH:MM:SS.ffffff' (UTC).
-fn timestamp(gpa: std.mem.Allocator, out: *std.ArrayList(u8), us: i64) error{OutOfMemory}!void {
+pub fn timestamp(gpa: std.mem.Allocator, out: *std.ArrayList(u8), us: i64) error{OutOfMemory}!void {
     const secs: u64 = @intCast(@max(@divFloor(us, 1_000_000), 0));
     const frac: u64 = @intCast(@mod(us, 1_000_000));
     const es: std.time.epoch.EpochSeconds = .{ .secs = secs };

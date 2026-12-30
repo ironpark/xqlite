@@ -1,0 +1,463 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-orm-catalog-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 06535b24e6ec491d DEFAULT texts
+relname|attname|pg_get_expr
+d|a1|CURRENT_TIMESTAMP
+d|a2|now()
+d|a3|CURRENT_TIMESTAMP
+d|a4|LOCALTIMESTAMP
+d|a5|CURRENT_DATE
+d|a6|LOCALTIME
+d|a7|CURRENT_TIMESTAMP(3)
+d|a8|CURRENT_TIMESTAMP(3)
+d|a9|(now() AT TIME ZONE 'utc'::text)
+d|a10|CURRENT_TIME
+d|a11|now()
+d|a12|now()
+d|a13|now()
+d|a14|clock_timestamp()
+d|a15|transaction_timestamp()
+d|a16|statement_timestamp()
+n|n1|'0'::numeric
+n|n2|0
+n|n3|1.50
+n|n4|1.50
+n|n5|0.0
+n|n6|5
+n|n7|5
+n|n8|'-5'::integer
+n|n9|'7'::bigint
+n|n10|7
+n|n11|3
+n|n12|1.5
+n|n13|'1.5'::double precision
+n|n14|0
+n|n15|'-1.5'::numeric
+n|n16|'-3'::numeric
+n|n17|(1 + 2)
+n|n18|'-3'::integer
+n|n19|0
+n|n20|'10000000000'::bigint
+n|n21|'1000'::numeric
+n|n23|'3'::smallint
+s|s1|'x'::text
+s|s2|'x'::character varying
+s|s3|''::character varying
+s|s4|'a'::bpchar
+s|s5|'it''s'::text
+s|s6|('a'::text || 'b'::text)
+s|s7|true
+s|s8|false
+s|s9|false
+s|s10|'{}'::jsonb
+s|s11|'[]'::json
+s|s12|'{"a": 1}'::jsonb
+s|s13|gen_random_uuid()
+s|s14|'00000000-0000-0000-0000-000000000000'::uuid
+s|s15|'a'::mood
+s|s16|'{}'::text[]
+s|s17|'{1,2}'::integer[]
+s|s18|ARRAY[1, 2]
+s|s19|'\x00'::bytea
+s|s20|'2020-01-01'::date
+s|s21|'2020-01-01 10:00:00'::timestamp without time zone
+s|s22|'2020-01-01 10:00:00+00'::timestamp with time zone
+s|s23|'1 day'::interval
+s|s26|upper('a'::text)
+s|s27|upper('a'::text)
+s|s28|CURRENT_USER
+s|s29|'1.2.3.4'::inet
+s|s30|5
+s|s31|'x'::text
+s|s32|'x'::character varying
+s|s33|'b'::mood
+s|s35|'10:00:00'::time without time zone
+s|s36|ARRAY[]::text[]
+s|s37|'1 day'::interval
+s|s38|(1 = 1)
+s|s39|'back\slash'::text
+s|s40|'nl
+'::text
+s|s41|(now())::text
+s|s42|'[]'::json
+s|s43|md5((random())::text)
+s|s44|SESSION_USER
+s|s45|lower('A'::text)
+(80 rows)
+column_name|column_default
+a1|CURRENT_TIMESTAMP
+a2|now()
+a3|CURRENT_TIMESTAMP
+a4|LOCALTIMESTAMP
+a5|CURRENT_DATE
+a6|LOCALTIME
+a7|CURRENT_TIMESTAMP(3)
+a8|CURRENT_TIMESTAMP(3)
+a9|(now() AT TIME ZONE 'utc'::text)
+a10|CURRENT_TIME
+a11|now()
+a12|now()
+a13|now()
+a14|clock_timestamp()
+a15|transaction_timestamp()
+a16|statement_timestamp()
+(16 rows)
+column_default
+'0'::numeric
+(1 row)
+column_name|column_default
+s1|'x'::text
+s2|'x'::character varying
+s10|'{}'::jsonb
+s42|'[]'::json
+(4 rows)
+==== case b88d8421c5fad083 defaults through ALTER TABLE
+ERROR:  default for column "f" cannot be cast automatically to type integer
+a|b|c|dd|e|f|g|length|i|k|l|m|n
+0.00|5|x|t|true|1|{"a": 1}|36|1|7.00|1.5|{}|
+0.00|5|x|t|true|3|{"a": 1}|36|2|7.00|1.5|{}|1
+(2 rows)
+column_name|column_default
+a|'0'::numeric
+b|
+c|
+d|CURRENT_TIMESTAMP
+e|true
+f|3
+g|'{"a": 1}'::jsonb
+h|gen_random_uuid()
+i|nextval('t_i_seq'::regclass)
+j|CURRENT_DATE
+k|7
+l|1.5
+m|ARRAY[]::text[]
+n|2
+o|(now() AT TIME ZONE 'utc'::text)
+(15 rows)
+pg_get_expr|pg_get_expr
+(now() + '1 day'::interval)|(now() + '1 day'::interval)
+timezone('utc'::text, now())|timezone('utc'::text, now())
+(now())::text|now()::text
+(0)::bigint|0::bigint
+('now'::text)::timestamp with time zone|'now'::text::timestamp with time zone
+LOCALTIME(0)|LOCALTIME(0)
+USER|USER
+'-5'::integer|'-5'::integer
+0.00::numeric(10,2)|0.00::numeric(10,2)
+EXTRACT(epoch FROM now())|EXTRACT(epoch FROM now())
+((EXTRACT(epoch FROM now()) * (1000)::numeric))::bigint|(EXTRACT(epoch FROM now()) * 1000::numeric)::bigint
+('a'::text || 'b'::text)|'a'::text || 'b'::text
+'a'::character varying(3)|'a'::character varying(3)
+(now())::date|now()::date
+'1000'::numeric|'1000'::numeric
+'2147483648'::bigint|'2147483648'::bigint
+'-2147483648'::integer|'-2147483648'::integer
+'2019-12-31 19:00:00+00'::timestamp with time zone|'2019-12-31 19:00:00+00'::timestamp with time zone
+(18 rows)
+==== case 530c8c9a2922a572 jsonb casts and paths
+jsonb_path_query_first
+1
+
+(2 rows)
+jsonb_path_query_first
+1
+
+(2 rows)
+count
+1
+(1 row)
+ERROR:  cannot cast jsonb numeric to type boolean
+int4|int4|numeric|float8|float4|bool|int4|bool|numeric|numeric
+2|3|1.5|1.5|1.5|t|||123456789012345678901|1.5
+(1 row)
+ERROR:  cannot cast jsonb string to type integer
+ERROR:  cannot cast jsonb array to type bigint
+ERROR:  cannot cast jsonb object to type numeric
+ERROR:  cannot cast jsonb boolean to type double precision
+ERROR:  bigint out of range
+ERROR:  smallint out of range
+ERROR:  cannot cast jsonb numeric to type boolean
+ERROR:  cannot cast jsonb string to type integer
+ERROR:  new row for relation "jg" violates check constraint "jg_a_check"
+DETAIL:  Failing row contains ({"n": -3}, -3, -3.00).
+a|b|c
+{"n": 3.7, "t": true}|4|3.70
+(1 row)
+x|y|z
+4|3.7|t
+(1 row)
+ERROR:  type "integer" does not exist
+LINE 1: select '"integer"'::regtype;
+               ^
+ERROR:  type "public.int4" does not exist
+LINE 1: select 'public."int4"'::regtype;
+               ^
+id|b
+1|1
+6|2
+(2 rows)
+pg_get_serial_sequence
+public.sn_x
+(1 row)
+ERROR:  relation "sn_x" already exists
+id
+1
+(1 row)
+nextval
+2
+(1 row)
+ERROR:  relation "sn_x" does not exist
+LINE 1: select nextval('sn_x');
+                       ^
+==== case 8b543e22f897a755 default expressions not shown as constants
+attname|attcollation
+c|950
+d|950
+(2 rows)
+==== case 871fdfd4c963c4d8 identity and generated columns
+column_name|column_default|is_identity|identity_generation|identity_start|identity_increment|identity_maximum|identity_minimum|identity_cycle|is_generated|generation_expression
+a||YES|ALWAYS|5|2|2147483647|1|YES|NEVER|
+b||YES|BY DEFAULT|1|1|2147483647|1|NO|NEVER|
+c|nextval('t_c_seq'::regclass)|NO||||||NO|NEVER|
+d||NO||||||NO|ALWAYS|((b * 2) + 1)
+e||NO||||||NO|ALWAYS|upper(f)
+f|'q'::text|NO||||||NO|NEVER|
+g|'x'::m|NO||||||NO|NEVER|
+h|'{1}'::integer[]|NO||||||NO|NEVER|
+i||NO||||||NO|NEVER|
+(9 rows)
+column_name|column_default|is_identity|is_generated|generation_expression
+a||NO|NEVER|
+b||NO|NEVER|
+c||NO|NEVER|
+d||NO|NEVER|
+e||NO|NEVER|
+f||NO|NEVER|
+g||NO|NEVER|
+h||NO|NEVER|
+i||NO|NEVER|
+(9 rows)
+regtype|regtype|regtype|regtype|regtype
+integer[]|integer[]|text[]|m[]|m[]
+(1 row)
+==== case 7a298ea9c7a51de2 types, sequence names and ALTER TYPE RENAME TO
+ERROR:  type "taken" already exists
+ERROR:  type "t" already exists
+ERROR:  type "nope" does not exist
+id|m|ms
+2|happy|{sad}
+1|ok|{sad}
+4|ok|{sad}
+3|sad|{sad}
+(4 rows)
+m|gt
+ok|f
+ok|f
+happy|t
+(3 rows)
+pg_typeof|pg_typeof
+"Mood X"|"Mood X"[]
+(1 row)
+ERROR:  invalid input value for enum "Mood X": "bad"
+LINE 1: insert into t(id,m) values (9,'bad');
+                                      ^
+ERROR:  invalid input value for enum "Mood X": "bad"
+LINE 1: insert into t(id,ms) values (9,'{bad}');
+                                       ^
+ERROR:  type "mood" does not exist
+LINE 1: select 'ok'::mood;
+                     ^
+?column?
+t
+(1 row)
+column_name|column_default|udt_name|data_type|datetime_precision|interval_type
+id||int4|integer||
+m|'ok'::"Mood X"|Mood X|USER-DEFINED||
+ms|'{sad}'::"Mood X"[]|_Mood X|ARRAY||
+c||text|text||
+i1||interval|interval|6|
+i2||interval|interval|3|
+i3||interval|interval|6|YEAR TO MONTH
+i4||interval|interval|2|DAY TO SECOND(2)
+(8 rows)
+id|m|ms
+3|sad|{sad}
+1|ok|{sad}
+4|ok|{sad}
+2|happy|{sad}
+5|new|
+(5 rows)
+id|m
+5|fresh
+(1 row)
+attname|attndims
+id|0
+m|0
+ms|1
+c|0
+i1|0
+i2|0
+i3|0
+i4|0
+(8 rows)
+attname|attndims
+ms|0
+(1 row)
+z
+ok
+(1 row)
+mood
+ok
+(1 row)
+ERROR:  type "z" does not exist
+LINE 1: select 'ok'::z;
+                     ^
+==== case 543992876d307a01 index options
+ERROR:  data type json has no default operator class for access method "btree"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.
+ERROR:  data type text has no default operator class for access method "gin"
+HINT:  You must specify an operator class for the index or define a default operator class for the data type.
+ERROR:  operator class "gin_trgm_ops" does not exist for access method "gin"
+ERROR:  access method "gin" does not support ASC/DESC options
+ERROR:  access method "hash" does not support unique indexes
+ERROR:  access method "hash" does not support multicolumn indexes
+ERROR:  operator class "jsonb_ops" does not accept data type text
+ERROR:  access method "gin" does not support NULLS FIRST/LAST options
+relname|indoption|relam|indclass|indcollation
+i1|1 0|403|1978 3126|0 100
+i2|2 3|403|1978 3126|0 100
+i3|3 0|403|1978 3126|0 100
+i4|0|2742|10090|0
+i5|0|2742|10091|0
+i6|0 0|2742|10064 10090|100 0
+i7|0|405|10037|100
+i8|0 1|403|4218 4217|100 100
+i9|0 0|403|4217 3126|100 100
+i9b|0 1|403|3126 1978|950 0
+(10 rows)
+indexname|indexdef
+i1|CREATE INDEX i1 ON public.t USING btree (a DESC NULLS LAST, b)
+i2|CREATE INDEX i2 ON public.t USING btree (a NULLS FIRST, b DESC)
+i3|CREATE INDEX i3 ON public.t USING btree (a DESC, b)
+i4|CREATE INDEX i4 ON public.t USING gin (jb)
+i5|CREATE INDEX i5 ON public.t USING gin (jb jsonb_path_ops) WHERE (a > 1)
+i6|CREATE INDEX i6 ON public.t USING gin (ar, jb)
+i7|CREATE INDEX i7 ON public.t USING hash (b)
+i8|CREATE INDEX i8 ON public.t USING btree (v varchar_pattern_ops, b text_pattern_ops DESC NULLS LAST)
+i9|CREATE INDEX i9 ON public.t USING btree (lower(b) text_pattern_ops, v)
+i9b|CREATE INDEX i9b ON public.t USING btree (b COLLATE "C", ((a + 1)) DESC NULLS LAST)
+(10 rows)
+a
+2
+1
+
+(3 rows)
+a
+
+2
+1
+(3 rows)
+a|b
+|y
+(1 row)
+indexname|indexdef
+i1|CREATE INDEX i1 ON public.t2 USING btree (a DESC NULLS LAST, b)
+i2|CREATE INDEX i2 ON public.t2 USING btree (a NULLS FIRST, b DESC)
+i3|CREATE INDEX i3 ON public.t2 USING btree (a DESC, b)
+i4|CREATE INDEX i4 ON public.t2 USING gin (jb2)
+i55|CREATE INDEX i55 ON public.t2 USING gin (jb2 jsonb_path_ops) WHERE (a > 1)
+i6|CREATE INDEX i6 ON public.t2 USING gin (ar, jb2)
+i7|CREATE INDEX i7 ON public.t2 USING hash (b)
+i9b|CREATE INDEX i9b ON public.t2 USING btree (b COLLATE "C", ((a + 1)) DESC NULLS LAST)
+(8 rows)
+relname|amname
+i1|btree
+i2|btree
+i3|btree
+i4|gin
+i55|gin
+i6|gin
+i7|hash
+i9b|btree
+(8 rows)
+==== case deb2a3c2aae2b74e with a temporary table
+table_name|column_default|column_name|data_type|character_maximum_length|is_identity
+Cu||e|bigint||NO
+Cu||i|integer||YES
+Cu||v|character varying|7|NO
+Cu|nextval('"Idq"'::regclass)|x|integer||NO
+(4 rows)
+==== case 020b3b9da4515580 UPDATE and DELETE FROM functions
+id|name|v
+1|x|x
+2|y|y
+(2 rows)
+id|name|v
+1|q|q
+(1 row)
+id|v
+1|x
+2|y
+(2 rows)
+id|name|id|v
+(0 rows)
+id|name
+1|ab
+2|cd
+3|zz
+(3 rows)
+id|name|id|v
+1|x|1|x
+2|y|2|y
+(2 rows)
+id|x|id|name|id|v
+2|y!|2|yy|2|y
+(1 row)
+?column?
+t
+t
+t
+(3 rows)
+name|v|name|name
+y|y|n|y
+(1 row)
+id|z
+2|w
+(1 row)
+id|v
+2|y
+(1 row)
+count
+1
+(1 row)
+id|name
+1|x
+3|x
+(2 rows)
+ERROR:  column "nosuch" does not exist
+LINE 1: ... t set name = 'x' from u where u.id = t.id returning nosuch;
+                                                                ^
+name|v
+x|x
+(1 row)
+id|name
+3|x
+(1 row)
+name|id
+par|3
+(1 row)
+id|name|v
+3|vv|
+(1 row)
+id|name|id|v
+3|vv|3|
+(1 row)
+r
+ABC
+(1 row)
+user
+postgres
+(1 row)
+user|current_user
+postgres|postgres
+(1 row)

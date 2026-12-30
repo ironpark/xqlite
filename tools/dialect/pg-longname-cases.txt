@@ -1,0 +1,60 @@
+-- Differential cases of identifiers longer than 63 bytes: cut at a whole
+-- character with NOTICE 42622, and found by the long name and the cut one
+-- (src/dialect/postgres/longname.zig).
+-- Run: zig-out/bin/xqt dialect-diff pg tools/dialect/pg-longname-cases.txt
+
+-- case: table, column and constraint
+CREATE TABLE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu (id int PRIMARY KEY, c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz int CONSTRAINT ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy CHECK (c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz > 0));
+INSERT INTO t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu (id, c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) VALUES (1, 5);
+INSERT INTO t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu VALUES (2, -1);
+SELECT c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz FROM t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+SELECT t.c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz AS c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz FROM t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu t WHERE t.c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz = 5;
+SELECT relname FROM pg_class WHERE relname = 't_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu';
+SELECT attname FROM pg_attribute WHERE attrelid = 't_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu'::regclass AND attnum > 0 ORDER BY attnum;
+SELECT conname, length(conname) FROM pg_constraint WHERE conrelid = 't_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu'::regclass AND contype = 'c';
+SELECT count(*) FROM pg_constraint WHERE conname IN ('ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy', 'x');
+CREATE TABLE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu (i int);
+CREATE TABLE IF NOT EXISTS t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu (i int);
+ALTER TABLE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu DROP CONSTRAINT ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy;
+INSERT INTO t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu VALUES (2, -1);
+ALTER TABLE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu RENAME COLUMN c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz TO v;
+ALTER TABLE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu RENAME TO ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy;
+SELECT * FROM ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ORDER BY id;
+DROP TABLE ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy;
+
+-- case: index
+CREATE TABLE t (id int, a int, b int);
+CREATE INDEX idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end ON t (a);
+CREATE INDEX idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_enx ON t (b);
+CREATE INDEX IF NOT EXISTS idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end ON t (a);
+SELECT indexname, length(indexname) FROM pg_indexes WHERE tablename = 't';
+SELECT to_regclass('idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end') = 'idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi'::regclass;
+DROP INDEX idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi;
+DROP INDEX idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end;
+DROP INDEX IF EXISTS idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end;
+
+-- case: characters are not cut
+CREATE TABLE "t_가나다라마바사아자차가나다라마바사아자차가나다라마바사아자차" ("t_가나다라마바사아자차가나다라마바사아자차가나다라마바사아자차" int);
+SELECT relname, octet_length(relname) FROM pg_class WHERE oid = 't_가나다라마바사아자차가나다라마바사아자차가나다라마바사아자차'::regclass;
+SELECT "t_가나다라마바사아자차가나다라마바사아자차가나다라마바사아자차" FROM "t_가나다라마바사아자차가나다라마바사아자차가나다라마바사아자차";
+SELECT 1 AS "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé";
+SELECT 1 AS "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé";
+SELECT 1 AS "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+-- case: other names
+CREATE SEQUENCE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+SELECT nextval('t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu'), currval('t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu');
+CREATE SCHEMA ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy;
+CREATE TABLE ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz (i int);
+SELECT count(*) FROM ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy.c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz;
+SELECT nspname FROM pg_namespace WHERE nspname = 'ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy';
+CREATE TYPE idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end AS ENUM ('a', 'b');
+SELECT 'b'::idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij_end;
+CREATE VIEW vt_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu AS SELECT 1 AS c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz;
+SELECT * FROM vt_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+WITH t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu AS (SELECT 3 AS c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz) SELECT c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz FROM t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+PREPARE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu AS SELECT 7;
+EXECUTE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+DEALLOCATE t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu;
+SELECT 't_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu'::name;
+SELECT 't_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu' AS s;

@@ -69,7 +69,7 @@ const columns =
     \\SELECT current_database() AS table_catalog,
 ++ " " ++ schema_of ++ " AS table_schema, " ++ bare("m.name") ++ " AS table_name," ++
     \\  c.name AS column_name, (c.cid + 1)::integer AS ordinal_position,
-++ " xq_pg_column_default(c.dflt_value, k.value) AS column_default," ++
+++ " CASE WHEN i.value IS NULL AND c.hidden NOT IN (2, 3) THEN coalesce(f.value, xq_pg_column_default(c.dflt_value, k.value)) END AS column_default," ++
     \\
     \\  CASE WHEN c."notnull" <> 0 OR c.pk <> 0 THEN 'NO' ELSE 'YES' END AS is_nullable,
     \\  CASE WHEN u.col = k.value THEN 'USER-DEFINED' ELSE xq_pg_data_type(k.value, c.type) END AS data_type,
@@ -78,8 +78,8 @@ const columns =
     \\  xq_pg_num_precision(k.value, c.type)::integer AS numeric_precision,
     \\  CASE WHEN xq_pg_num_precision(k.value, c.type) IS NULL THEN NULL WHEN xq_pg_data_type(k.value, c.type) = 'numeric' THEN 10 ELSE 2 END::integer AS numeric_precision_radix,
     \\  xq_pg_num_scale(k.value, c.type)::integer AS numeric_scale,
-    \\  CASE WHEN xq_pg_data_type(k.value, c.type) LIKE 'time%' THEN coalesce(xq_pg_dt_precision(k.value, c.type), 6) WHEN xq_pg_data_type(k.value, c.type) IN ('date', 'interval') THEN 0 END::integer AS datetime_precision,
-    \\  NULL AS interval_type, NULL::integer AS interval_precision,
+    \\  CASE WHEN xq_pg_data_type(k.value, c.type) LIKE 'time%' THEN coalesce(xq_pg_dt_precision(k.value, c.type), 6) WHEN xq_pg_data_type(k.value, c.type) = 'interval' THEN coalesce(xq_pg_dt_precision(k.value, c.type), 6) WHEN xq_pg_data_type(k.value, c.type) = 'date' THEN 0 END::integer AS datetime_precision,
+    \\  CASE WHEN k.value LIKE 'interval %' THEN upper(substr(k.value, 10)) END AS interval_type, NULL::integer AS interval_precision,
     \\  NULL AS character_set_catalog, NULL AS character_set_schema, NULL AS character_set_name,
     \\  NULL AS collation_catalog, NULL AS collation_schema, NULL AS collation_name,
     \\  NULL AS domain_catalog, NULL AS domain_schema, NULL AS domain_name,
@@ -89,18 +89,24 @@ const columns =
     \\  NULL::integer AS maximum_cardinality, (c.cid + 1)::text AS dtd_identifier, 'NO' AS is_self_referencing,
     \\  CASE WHEN i.value IS NULL THEN 'NO' ELSE 'YES' END AS is_identity,
     \\  CASE i.value WHEN 'always' THEN 'ALWAYS' WHEN 'by default' THEN 'BY DEFAULT' END AS identity_generation,
-    \\  NULL AS identity_start, NULL AS identity_increment, NULL AS identity_maximum, NULL AS identity_minimum, 'NO' AS identity_cycle,
+    \\  q.start_value::text AS identity_start, q.increment::text AS identity_increment, q.max_value::text AS identity_maximum, q.min_value::text AS identity_minimum,
+    \\  CASE WHEN q.cycle <> 0 THEN 'YES' ELSE 'NO' END AS identity_cycle,
     \\  CASE WHEN c.hidden IN (2, 3) THEN 'ALWAYS' ELSE 'NEVER' END AS is_generated,
-    \\  NULL AS generation_expression,
+    \\  CASE WHEN c.hidden IN (2, 3) THEN (SELECT pg_get_expr(d.adbin, d.adrelid) FROM pg_attrdef d WHERE d.adrelid =
+++ " " ++ rel_oid ++ " AND d.adnum = c.cid + 1) END AS generation_expression," ++
+    \\
     \\  CASE WHEN m.type = 'view' AND NOT
 ++ " pg_column_is_updatable(" ++ rel_oid ++ ", (c.cid + 1)::smallint, false) THEN 'NO' ELSE 'YES' END AS is_updatable" ++
     \\
-    \\FROM sqlite_schema m, pragma_table_xinfo(m.name) c
+    \\FROM sqlite_schema m, pragma_table_xinfo(m.name, 'main') c
     \\  LEFT JOIN (SELECT tbl, col, value FROM {cat} WHERE key = 'type'
     \\    UNION ALL SELECT v.tbl, v.col, coalesce(v.enumtype, format_type(v.typid::oid, v.typmod::integer))
     \\    FROM xq_pg_view_columns v) k ON k.tbl = m.name AND k.col = c.name
     \\  LEFT JOIN {cat} u ON u.tbl = '' AND u.key = 'enum' AND (u.col = k.value OR u.col || '[]' = k.value)
     \\  LEFT JOIN {cat} i ON i.tbl = m.name AND i.col = c.name AND i.key = 'identity_kind'
+    \\  LEFT JOIN {cat} y ON i.value IS NOT NULL AND y.tbl = m.name AND y.col = c.name AND y.key = 'identity'
+    \\  LEFT JOIN {seq} q ON q.name = y.value
+    \\  LEFT JOIN {cat} f ON f.tbl = m.name AND f.col = c.name AND f.key = 'default' AND c.dflt_value IS NOT NULL
 ++ nsJoin("m.name") ++
     \\
     \\WHERE m.type IN ('table', 'view') AND c.hidden <> 1 AND
@@ -135,7 +141,12 @@ const sequences =
     \\  s.max_value::text AS maximum_value, s.increment::text AS increment,
     \\  CASE WHEN s.cycle <> 0 THEN 'YES' ELSE 'NO' END AS cycle_option
     \\FROM {seq} s
-++ nsJoin("s.name");
+++ nsJoin("s.name") ++
+    \\ UNION ALL SELECT current_database(), 'pg_temp_1', substr(s.name, 9), 'bigint', 64, 2, 0,
+    \\  s.start_value::text, s.min_value::text, s.max_value::text, s.increment::text,
+    \\  CASE WHEN s.cycle <> 0 THEN 'YES' ELSE 'NO' END
+    \\FROM {tseq} s
+;
 
 const pg_matviews =
     \\SELECT n.nspname AS schemaname, c.relname AS matviewname, pg_get_userbyid(c.relowner) AS matviewowner,
@@ -176,7 +187,11 @@ const pg_sequences =
     \\  s.cycle <> 0 AS cycle, 1 AS cache_size,
     \\  CASE WHEN s.is_called <> 0 THEN s.last_value END AS last_value
     \\FROM {seq} s
-++ nsJoin("s.name");
+++ nsJoin("s.name") ++
+    \\ UNION ALL SELECT 'pg_temp_1', substr(s.name, 9), 'postgres', 'bigint', s.start_value, s.min_value, s.max_value, s.increment,
+    \\  s.cycle <> 0, 1, CASE WHEN s.is_called <> 0 THEN s.last_value END
+    \\FROM {tseq} s
+;
 
 /// information_schema.table_constraints: PRIMARY KEY, UNIQUE, FOREIGN
 /// KEY and CHECK constraints of pg_constraint (NOT NULL ones are CHECK).
@@ -275,18 +290,47 @@ const pg_statio_all_tables =
 
 const pg_statio_user_tables = "SELECT * FROM pg_statio_all_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')";
 
-/// pg_extension: plpgsql, which PostgreSQL installs in every database.
+/// pg_extension: plpgsql, which PostgreSQL installs in every database,
+/// and those of CREATE EXTENSION (extension.zig).
 const pg_extension =
     \\SELECT 13603::oid AS oid, 'plpgsql'::name AS extname, 10::oid AS extowner, 11::oid AS extnamespace,
     \\  false AS extrelocatable, '1.0' AS extversion, NULL::oid[] AS extconfig, NULL::text[] AS extcondition
+    \\UNION ALL SELECT k.o::oid, e.col::name, 10::oid, 2200::oid, true, e.value, NULL::oid[], NULL::text[]
+    \\FROM {cat} e JOIN (VALUES
+++ known_extensions ++
+    \\) AS k(n, o, v, t) ON k.n = e.col WHERE e.tbl = '' AND e.key = 'extension'
 ;
 
-/// pg_available_extensions: plpgsql, the one there is (pg_extension).
+/// extension.zig's extensions as rows: name, OID, version, comment.
+const known_extensions = blk: {
+    var z: []const u8 = "";
+    for (@import("extension.zig").known, 0..) |k, i| {
+        z = z ++ std.fmt.comptimePrint("{s}('{s}', {d}, '{s}', '{s}')", .{ if (i > 0) ", " else " ", k.name, k.oid, k.version, k.comment });
+    }
+    break :blk z;
+};
+
+/// pg_available_extensions: those there are (pg_extension).
 /// The function pg_available_extensions() is its name, default_version
 /// and comment (parser.zig).
 const pg_available_extensions =
     \\SELECT 'plpgsql'::name AS name, '1.0'::text AS default_version, '1.0'::text AS installed_version,
     \\  'PL/pgSQL procedural language'::text AS comment
+    \\UNION ALL SELECT k.n::name, k.v::text, (SELECT x.extversion FROM pg_extension x WHERE x.extname = k.n), k.t::text
+    \\FROM (VALUES
+++ known_extensions ++
+    \\) AS k(n, o, v, t)
+;
+
+/// pg_timezone_names, pg_timezone_abbrevs: the zones a session knows
+/// (dttz.zig).
+const pg_timezone_names =
+    \\SELECT r->>0 AS name, r->>1 AS abbrev, (r->>2)::interval AS utc_offset, (r->>3)::boolean AS is_dst
+    \\FROM json_array_elements(xq_pg_rows_tz_names()) AS t(r)
+;
+const pg_timezone_abbrevs =
+    \\SELECT r->>0 AS abbrev, (r->>1)::interval AS utc_offset, (r->>2)::boolean AS is_dst
+    \\FROM json_array_elements(xq_pg_rows_tz_abbrevs()) AS t(r)
 ;
 
 /// pg_range: PostgreSQL's range types (systypes.zig), which pg_type
@@ -365,9 +409,20 @@ const pg_cursors =
     \\  is_binary boolean, is_scrollable boolean, creation_time timestamp with time zone)
 ;
 
+/// The advisory locks of the server's sessions (advisory.zig): the
+/// others are SQLite's, of the database's file.
+const pg_locks =
+    \\SELECT 'advisory'::text AS locktype, 5::oid AS database, NULL::oid AS relation, NULL::integer AS page,
+    \\  NULL::smallint AS tuple, NULL::text AS virtualxid, NULL::text AS transactionid, x.classid::oid AS classid,
+    \\  x.objid::oid AS objid, x.objsubid::smallint AS objsubid, NULL::text AS virtualtransaction, x.pid, x.mode,
+    \\  x.granted, false AS fastpath, x.waitstart
+    \\FROM json_to_recordset(xq_pg_locks()::json) AS x(classid bigint, objid bigint, objsubid integer, pid integer,
+    \\  mode text, granted boolean, waitstart timestamp with time zone)
+;
+
 const pg_settings = blk: {
     var z: []const u8 =
-        \\SELECT n AS name, current_setting(n) AS setting, u AS unit, cat AS category, d AS short_desc,
+        \\SELECT n AS name, CASE WHEN u = 'ms' THEN (extract(epoch FROM current_setting(n)::interval) * 1000)::bigint::text ELSE current_setting(n) END AS setting, u AS unit, cat AS category, d AS short_desc,
         \\  NULL AS extra_desc, ctx AS context, vt AS vartype,
         \\  CASE WHEN current_setting(n) = b THEN 'default' ELSE 'session' END AS source,
         \\  NULL AS min_val, NULL AS max_val, NULL AS enumvals, b AS boot_val, b AS reset_val,
@@ -414,7 +469,7 @@ fn rel(comptime name: []const u8) []const u8 {
 
 const empty_catalog = "(SELECT NULL AS tbl, NULL AS col, NULL AS key, NULL AS value WHERE false)";
 const empty_sequence = "(SELECT NULL AS name, NULL AS last_value, NULL AS start_value, NULL AS increment, NULL AS min_value, NULL AS max_value, NULL AS cycle, NULL AS is_called WHERE false)";
-const namespaces = "(SELECT col AS nspname, value AS nspowner, 16383 + row_number() OVER (ORDER BY col) AS oid FROM xq_catalog WHERE tbl = '' AND key = '" ++ catalog.schemas.key ++ "')";
+const namespaces = "(SELECT col AS nspname, value AS nspowner, 16383 + row_number() OVER (ORDER BY col) AS oid FROM main.xq_catalog WHERE tbl = '' AND key = '" ++ catalog.schemas.key ++ "')";
 const empty_namespaces = "(SELECT NULL AS nspname, NULL AS nspowner, NULL AS oid WHERE false)";
 
 const Def = struct { schema: []const u8, name: []const u8, text: []const u8 };
@@ -458,6 +513,7 @@ const defs = [_]Def{
     .{ .schema = "pg_catalog", .name = "pg_language", .text = pg_language },
     .{ .schema = "pg_catalog", .name = "pg_settings", .text = pg_settings },
     .{ .schema = "pg_catalog", .name = "pg_cursors", .text = pg_cursors },
+    .{ .schema = "pg_catalog", .name = "pg_locks", .text = pg_locks },
     .{ .schema = "pg_catalog", .name = "pg_description", .text = rel("pg_description") },
     .{ .schema = "pg_catalog", .name = "pg_shdescription", .text = empty(&.{ .{ "objoid", .oid }, .{ "classoid", .oid }, .{ "description", .text } }) },
     .{ .schema = "pg_catalog", .name = "pg_inherits", .text = empty(&.{ .{ "inhrelid", .oid }, .{ "inhparent", .oid }, .{ "inhseqno", .int4 }, .{ "inhdetachpending", .bool } }) },
@@ -488,6 +544,8 @@ const defs = [_]Def{
     .{ .schema = "pg_catalog", .name = "pg_enum", .text = rel("pg_enum") },
     .{ .schema = "pg_catalog", .name = "pg_extension", .text = pg_extension },
     .{ .schema = "pg_catalog", .name = "pg_available_extensions", .text = pg_available_extensions },
+    .{ .schema = "pg_catalog", .name = "pg_timezone_names", .text = pg_timezone_names },
+    .{ .schema = "pg_catalog", .name = "pg_timezone_abbrevs", .text = pg_timezone_abbrevs },
     .{ .schema = "pg_catalog", .name = "pg_auth_members", .text = empty(&.{ .{ "oid", .oid }, .{ "roleid", .oid }, .{ "member", .oid }, .{ "grantor", .oid }, .{ "admin_option", .bool }, .{ "inherit_option", .bool }, .{ "set_option", .bool } }) },
     .{ .schema = "pg_catalog", .name = "pg_partitioned_table", .text = empty(&.{
         .{ "partrelid", .oid },  .{ "partstrat", .char },     .{ "partnatts", .int2 }, .{ "partdefid", .oid }, .{ "partattrs", .text },
@@ -511,17 +569,18 @@ pub fn definition(p: *int.Parse, schema: ?[]const u8, name: []const u8) error{Ou
         const has_catalog = catalog.exists(p.db, catalog.main_schema);
         const has_sequences = catalog.sequence.exists(p.db, catalog.main_schema);
         return try template.expand(Key, p.arena, d.text, .init(.{
-            .cat = if (has_catalog) catalog.table_name else empty_catalog,
+            .cat = if (has_catalog) "main." ++ catalog.table_name else empty_catalog,
             .ns = if (has_catalog) namespaces else empty_namespaces,
-            .seq = if (has_sequences) catalog.sequence.table_name else empty_sequence,
+            .seq = if (has_sequences) "main." ++ catalog.sequence.table_name else empty_sequence,
+            .tseq = if (catalog.sequence.exists(p.db, "temp")) "temp." ++ catalog.sequence.table_name else empty_sequence,
         }));
     }
     return null;
 }
 
 /// The holes of the view texts: xq_catalog, the namespaces it lists, and
-/// xq_sequence, or empty tables of the same columns without them.
-const Key = enum { cat, ns, seq };
+/// xq_sequence (`tseq`: of the temporary ones, "pg_temp.s"), or empty tables of the same columns without them.
+const Key = enum { cat, ns, seq, tseq };
 
 comptime {
     for (defs) |d| template.check(Key, d.text);

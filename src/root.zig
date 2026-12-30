@@ -16,6 +16,7 @@ pub const Stmt = api.Stmt;
 pub const Savepoint = api.Savepoint;
 pub const Script = api.Script;
 pub const Origin = api.Origin;
+pub const ColumnSource = api.ColumnSource;
 pub const TypeName = api.TypeName;
 pub const ColumnConstraints = api.ColumnConstraints;
 pub const Backup = api.Backup;
@@ -42,6 +43,8 @@ pub const FunctionOptions = api.FunctionOptions;
 pub const Args = api.Args;
 pub const types = api.types;
 pub const pg_types = api.pg_types;
+/// What the sessions of a PostgreSQL server share (Db.setPeers()).
+pub const pg_peers = Db.pg_peers;
 pub const UserType = api.UserType;
 pub const display = api.display;
 pub const decimal = api.decimal;

@@ -1,0 +1,112 @@
+-- Differential cases of the advisory locks and NOTIFY as one session has
+-- them, and of the hash functions that make a lock's key of a name (xqt dialect-diff pg tools/dialect/pg-advisory-cases.txt), in the
+-- format of pg-cases.txt. What the sessions of a server see of each other
+-- is tested in src/server/pg/test.zig. (pg_locks has the sessions of
+-- PostgreSQL's other databases too: hence the pid.) The expected output
+-- is PostgreSQL 18's.
+
+-- case: advisory locks: held, counted, released
+SELECT pg_try_advisory_lock(1), pg_try_advisory_lock(1), pg_try_advisory_lock_shared(1), pg_try_advisory_lock(1, 2);
+SELECT pg_advisory_lock(-1), pg_advisory_lock(9223372036854775807), pg_advisory_lock(-1, -2);
+SELECT locktype, classid, objid, objsubid, mode, granted, waitstart IS NULL AS w FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY classid, objid, objsubid, mode;
+SELECT pg_advisory_unlock(1);
+SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objid = 1;
+SELECT pg_advisory_unlock(1);
+SELECT pg_advisory_unlock(1);
+SELECT pg_advisory_unlock_shared(1), pg_advisory_unlock_shared(1);
+SELECT pg_advisory_unlock(1, 2), pg_advisory_unlock(2, 1);
+SELECT pg_advisory_unlock_all();
+SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid();
+
+-- case: advisory locks: of the transaction
+BEGIN;
+SELECT pg_advisory_xact_lock(1), pg_try_advisory_xact_lock(2), pg_advisory_xact_lock_shared(3), pg_try_advisory_xact_lock_shared(4, 5);
+SAVEPOINT s;
+SELECT pg_advisory_xact_lock(6), pg_advisory_lock(7);
+SELECT objid, mode FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY objid;
+SELECT pg_advisory_unlock(1);
+ROLLBACK TO s;
+SELECT objid, mode FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY objid;
+COMMIT;
+SELECT objid, mode FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() ORDER BY objid;
+DISCARD ALL;
+SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid();
+
+-- case: advisory locks: arguments
+SELECT pg_try_advisory_lock(NULL), pg_advisory_lock(1, NULL) IS NULL, pg_advisory_unlock(NULL);
+SELECT pg_try_advisory_lock('12'), pg_try_advisory_lock(12::smallint), pg_try_advisory_lock('1', '2');
+SELECT pg_advisory_lock(1.5);
+SELECT pg_advisory_lock('x');
+SELECT pg_advisory_lock();
+SELECT pg_advisory_lock(1, 2, 3);
+SELECT pg_advisory_lock(1::bigint, 2);
+SELECT pg_try_advisory_lock('x'::text);
+SELECT pg_try_advisory_lock(1, '99999999999');
+SELECT pg_typeof(pg_advisory_unlock_all()), pg_typeof(pg_try_advisory_lock(1));
+SELECT pg_advisory_unlock_all();
+
+-- case: advisory locks: a lock for each row
+CREATE TABLE job (id int PRIMARY KEY, done bool DEFAULT false);
+INSERT INTO job (id) VALUES (1), (2), (3);
+SELECT id FROM job WHERE NOT done AND pg_try_advisory_lock(id) ORDER BY id;
+SELECT id, pg_advisory_unlock(id) FROM job ORDER BY id;
+SELECT id, pg_advisory_unlock(id) FROM job ORDER BY id;
+
+-- case: NOTIFY and UNLISTEN
+NOTIFY ch;
+NOTIFY ch, 'x';
+NOTIFY "A b", '';
+SELECT pg_notify('ch', 'x'), pg_notify('ch', NULL);
+SELECT pg_typeof(pg_notify('ch', 'x'));
+SELECT pg_notify('', 'x');
+SELECT pg_notify(NULL, 'x');
+SELECT pg_notify(repeat('c', 63), repeat('x', 7999));
+SELECT pg_notify(repeat('c', 64), '');
+SELECT pg_notify('c', repeat('x', 8000));
+SELECT pg_notify('c');
+UNLISTEN ch;
+UNLISTEN *;
+SELECT * FROM pg_listening_channels();
+SELECT pg_notification_queue_usage();
+BEGIN;
+NOTIFY ch, 'x';
+ROLLBACK;
+
+-- case: LISTEN, NOTIFY and UNLISTEN: syntax
+LISTEN;
+LISTEN *;
+LISTEN 'x';
+LISTEN a.b;
+NOTIFY;
+NOTIFY ch, x;
+NOTIFY ch 'x';
+UNLISTEN;
+
+-- case: hashtext and hashtextextended: every length up to 40
+SELECT n, hashtext(left('The quick brown fox jumps over the lazy dog', n)), hashtextextended(left('The quick brown fox jumps over the lazy dog', n), 0), hashtextextended(left('The quick brown fox jumps over the lazy dog', n), n * -4294967311) FROM generate_series(0, 40) n;
+SELECT n, hashtext(left('한글 é漢字😀 ß я', n)), hashtextextended(left('한글 é漢字😀 ß я', n), 42) FROM generate_series(1, 13) n;
+SELECT hashtext(repeat('xy', 5000)), hashtext(repeat('é', 40001)), hashtextextended(repeat('xyz', 5000), 9223372036854775807), hashtextextended('a', -9223372036854775808);
+
+-- case: hashint4 and hashint8
+SELECT hashint4(0), hashint4(1), hashint4(-1), hashint4(2147483647), hashint4(-2147483648), hashint4(5::smallint), hashint4('7');
+SELECT hashint8(0), hashint8(1), hashint8(-1), hashint8(4294967296), hashint8(-4294967297), hashint8(9223372036854775807), hashint8(-9223372036854775808), hashint8(7), hashint8('7');
+
+-- case: hash functions: arguments and results
+SELECT hashtext(NULL), hashtextextended('a', NULL), hashtextextended(NULL, 1), hashint4(NULL), hashint8(NULL);
+SELECT hashtext('a '::char(5)) = hashtext('a'), hashtext('a '::varchar(5)) = hashtext('a '), hashtextextended('a', '5') = hashtextextended('a', 5::smallint);
+SELECT pg_typeof(hashtext('a')), pg_typeof(hashtextextended('a', 1)), pg_typeof(hashint4(1)), pg_typeof(hashint8(1));
+SELECT hashtext(1);
+SELECT hashtext('a'::bytea);
+SELECT hashtext();
+SELECT hashtextextended('a');
+SELECT hashtextextended('a', 1.5);
+SELECT hashtextextended('a', 'x');
+SELECT hashint4(1::bigint);
+SELECT hashint4('99999999999');
+SELECT hashint8('a'::text);
+CREATE TABLE t (a text, h int GENERATED ALWAYS AS (hashtext(a)) STORED, CHECK (hashtext(a) <> 0));
+CREATE INDEX t_h ON t (hashtext(a));
+INSERT INTO t VALUES ('a'), ('b'), ('job:1');
+SELECT * FROM t WHERE hashtext(a) = hashtext('job:1');
+SELECT pg_try_advisory_xact_lock(hashtext('job:1')), pg_try_advisory_lock(hashtext('a'), hashtext('b')), pg_try_advisory_lock(hashtextextended('a', 0));
+SELECT pg_advisory_unlock_all();

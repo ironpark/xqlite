@@ -1,0 +1,343 @@
+-- Differential cases of PostgreSQL's time zones and infinite dates (xqt
+-- dialect-diff pg tools/dialect/pg-timezone-cases.txt), in the format of
+-- pg-cases.txt. The zones are those of the system or of the table in the
+-- binary (docs/postgres/internals.md): the dates are ones whose rules
+-- no release of the tz database is likely to change.
+
+-- case: SET TIME ZONE and what SHOW says
+SET TIME ZONE 'asia/seoul'; SHOW TimeZone;
+SET TIME ZONE 'America/New_York'; SHOW TimeZone;
+SET TIME ZONE 9; SHOW TimeZone;
+SET TIME ZONE -8.5; SHOW TimeZone;
+SET TIME ZONE INTERVAL '-05:30' HOUR TO MINUTE; SHOW TimeZone;
+SET TIME ZONE '+5'; SHOW TimeZone; SELECT timestamptz '2024-01-01 00:00+00';
+SET TIME ZONE 'EST5EDT,M3.2.0,M11.1.0'; SHOW TimeZone; SELECT timestamptz '2024-07-01 00:00+00';
+SET TIME ZONE '<+0330>-3:30'; SHOW TimeZone; SELECT timestamptz '2024-07-01 00:00+00';
+SET TimeZone = 'utc'; SHOW TimeZone;
+SELECT set_config('timezone', 'europe/paris', false), current_setting('TimeZone');
+SET TIME ZONE LOCAL; SET TIME ZONE DEFAULT; RESET timezone;
+
+-- case: a time zone that is none
+SET TIME ZONE 'Mars/Phobos';
+SET TIME ZONE 'KST';
+SET TIME ZONE '';
+SET TIME ZONE '../../etc/passwd';
+SET TIME ZONE '/etc/localtime';
+SET TIME ZONE 168;
+SET TIME ZONE INTERVAL '1 day';
+SHOW TimeZone;
+SELECT now() AT TIME ZONE 'Mars/Phobos';
+SELECT timestamp '2024-01-01' AT TIME ZONE '../UTC';
+SELECT timestamptz '2024-01-01 00:00 Mars/Phobos';
+SELECT timestamptz '2024-01-01 00:00 nope';
+SELECT date_trunc('day', now(), 'nope');
+
+-- case: a timestamptz in the zones of the session
+SET TIME ZONE 'Asia/Seoul';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'America/Chicago';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'America/Los_Angeles';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'America/St_Johns';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Europe/London';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Europe/Paris';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Europe/Moscow';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Asia/Kolkata';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Asia/Kathmandu';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Asia/Tehran';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Australia/Lord_Howe';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Australia/Sydney';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Pacific/Kiritimati';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Pacific/Apia';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Pacific/Chatham';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'America/Sao_Paulo';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Africa/Cairo';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Africa/Monrovia';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Asia/Manila';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Antarctica/Troll';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Asia/Gaza';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'Etc/GMT+5';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'UTC';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'EST5EDT';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+SET TIME ZONE 'US/Eastern';
+SELECT timestamptz '2024-01-15 12:00+00', timestamptz '2024-07-15 12:00+00', timestamptz '1970-01-01 00:00+00', timestamptz '1850-06-01 00:00+00', timestamptz '1987-10-10 12:00', timestamptz '2024-01-15 12:00', timestamptz '2023-07-15';
+
+-- case: AT TIME ZONE of many zones
+SELECT z, timestamptz '2024-01-15 12:00+00' AT TIME ZONE z, timestamptz '2024-07-15 12:00+00' AT TIME ZONE z, timestamp '2024-01-15 12:00' AT TIME ZONE z, timestamp '2023-07-15 12:00' AT TIME ZONE z, timestamptz '1900-01-01 00:00+00' AT TIME ZONE z, timestamptz '2090-07-01 00:00+00' AT TIME ZONE z FROM (VALUES ('Asia/Seoul'), ('America/New_York'), ('America/Chicago'), ('America/Los_Angeles'), ('America/St_Johns'), ('Europe/London'), ('Europe/Paris'), ('Europe/Moscow'), ('Asia/Kolkata'), ('Asia/Kathmandu'), ('Asia/Tehran'), ('Australia/Lord_Howe'), ('Australia/Sydney'), ('Pacific/Kiritimati'), ('Pacific/Apia'), ('Pacific/Chatham'), ('America/Sao_Paulo'), ('Africa/Cairo'), ('Africa/Monrovia'), ('Asia/Manila'), ('Antarctica/Troll'), ('Asia/Gaza'), ('Etc/GMT+5'), ('UTC'), ('EST5EDT'), ('US/Eastern'), ('america/new_york'), ('KST'), ('EST'), ('edt'), ('PST'), ('cest'), ('IST'), ('+3'), ('-3'), ('UTC+3'), ('ABC-3'), ('<X>-4:30'), ('Z'), ('GMT'), ('+05:30')) v(z);
+
+-- case: local times of a gap and of a repeated hour
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2024-03-10 02:00', timestamptz '2024-03-10 02:15', timestamptz '2024-03-10 02:30', timestamptz '2024-03-10 02:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2024-03-10 00:00', timestamp '2024-03-10 04:00', interval '30 min') x;
+SELECT timestamptz '2024-11-03 01:00', timestamptz '2024-11-03 01:15', timestamptz '2024-11-03 01:30', timestamptz '2024-11-03 01:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2024-11-03 00:00', timestamp '2024-11-03 04:00', interval '30 min') x;
+SET TIME ZONE 'Europe/Paris';
+SELECT timestamptz '2024-03-31 02:00', timestamptz '2024-03-31 02:15', timestamptz '2024-03-31 02:30', timestamptz '2024-03-31 02:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2024-03-31 00:00', timestamp '2024-03-31 04:00', interval '30 min') x;
+SELECT timestamptz '2024-10-27 02:00', timestamptz '2024-10-27 02:15', timestamptz '2024-10-27 02:30', timestamptz '2024-10-27 02:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2024-10-27 00:00', timestamp '2024-10-27 04:00', interval '30 min') x;
+SET TIME ZONE 'Australia/Lord_Howe';
+SELECT timestamptz '2023-10-01 02:00', timestamptz '2023-10-01 02:15', timestamptz '2023-10-01 02:30', timestamptz '2023-10-01 02:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2023-10-01 00:00', timestamp '2023-10-01 04:00', interval '30 min') x;
+SELECT timestamptz '2024-04-07 01:00', timestamptz '2024-04-07 01:15', timestamptz '2024-04-07 01:30', timestamptz '2024-04-07 01:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2024-04-07 00:00', timestamp '2024-04-07 04:00', interval '30 min') x;
+SET TIME ZONE 'America/Sao_Paulo';
+SELECT timestamptz '2018-11-04 00:00', timestamptz '2018-11-04 00:15', timestamptz '2018-11-04 00:30', timestamptz '2018-11-04 00:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2018-11-04 00:00', timestamp '2018-11-04 04:00', interval '30 min') x;
+SELECT timestamptz '2018-02-17 23:00', timestamptz '2018-02-17 23:15', timestamptz '2018-02-17 23:30', timestamptz '2018-02-17 23:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2018-02-17 00:00', timestamp '2018-02-17 04:00', interval '30 min') x;
+SET TIME ZONE 'Pacific/Apia';
+SELECT timestamptz '2011-12-30 12:00', timestamptz '2011-12-30 12:15', timestamptz '2011-12-30 12:30', timestamptz '2011-12-30 12:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2011-12-30 00:00', timestamp '2011-12-30 04:00', interval '30 min') x;
+SELECT timestamptz '2012-04-01 03:00', timestamptz '2012-04-01 03:15', timestamptz '2012-04-01 03:30', timestamptz '2012-04-01 03:59:59.5';
+SELECT x, x::timestamptz, x::timestamptz::timestamp = x AS same FROM generate_series(timestamp '2012-04-01 00:00', timestamp '2012-04-01 04:00', interval '30 min') x;
+
+-- case: the hours around a change are told apart
+SET TIME ZONE 'America/New_York';
+CREATE TABLE a (k int, z timestamptz);
+INSERT INTO a VALUES (1, '2024-11-03 01:30 EDT'), (2, '2024-11-03 01:30 EST'), (3, '2024-11-03 01:30-04'), (4, '2024-11-03 01:30-05'), (5, '2024-11-03 01:30');
+SELECT * FROM a ORDER BY z, k;
+SELECT count(DISTINCT z), min(z), max(z), max(z) - min(z) FROM a;
+SELECT z, count(*) FROM a GROUP BY z ORDER BY z;
+SELECT k FROM a WHERE z = '2024-11-03 01:30' ORDER BY k;
+
+-- case: interval arithmetic over a change
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2024-03-09 02:30' + interval '1 day', timestamptz '2024-03-09 02:30' + interval '24 hours', timestamptz '2024-03-09 12:00' + interval '1 day', timestamptz '2024-03-10 12:00' - interval '1 day', timestamptz '2024-03-10 12:00' - interval '24 hours';
+SELECT timestamptz '2024-11-02 01:30' + interval '1 day', timestamptz '2024-11-03 01:30' + interval '1 hour', timestamptz '2024-10-03 01:30' + interval '1 month', timestamptz '2024-01-31 00:00' + interval '1 month', interval '1 month 1 day 1 hour' + timestamptz '2024-02-10 02:30';
+SELECT timestamptz '2024-11-04' - timestamptz '2024-11-03', timestamptz '2024-03-11' - timestamptz '2024-03-10', age(timestamptz '2024-11-04', timestamptz '2024-03-10'), date '2024-11-04' - timestamptz '2024-11-03';
+SELECT date_add(timestamptz '2024-10-31 00:00+00', '1 month', 'Europe/Warsaw'), date_subtract(timestamptz '2024-11-01 00:00+00', '1 day', 'Europe/Warsaw'), date_add(timestamptz '2024-03-09 12:00', '1 day');
+SELECT * FROM generate_series(timestamptz '2024-03-09 00:00', '2024-03-12 00:00', '1 day');
+SELECT * FROM generate_series(timestamptz '2024-11-03 00:00', '2024-11-03 03:00', '30 min');
+SELECT * FROM generate_series(timestamptz '2024-10-26 00:00', '2024-10-29 00:00', '1 day', 'Europe/Paris');
+SELECT * FROM generate_series(date '2024-11-02', date '2024-11-04', '1 day');
+
+-- case: casts between a timestamptz and the others
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE a (k int, z timestamptz, x timestamp, d date);
+INSERT INTO a VALUES (1, '2024-01-01 20:00+00', '2024-01-01 20:00', '2024-01-01'), (2, '2024-06-30 15:30+00', '2024-06-30 15:30', '2024-06-30');
+SELECT z, z::date, z::time, z::timetz, z::timestamp, z::text, date(z), CAST(z AS varchar) FROM a ORDER BY k;
+SELECT x::timestamptz, d::timestamptz, d::timestamptz::date = d, x::timestamptz::timestamp = x FROM a ORDER BY k;
+SELECT now()::date = current_date, localtimestamp = now()::timestamp, current_timestamp = now(), localtime = now()::time, current_time = now()::timetz;
+SET TIME ZONE 'America/Los_Angeles';
+SELECT z, z::date, z::time, z::timetz, z::timestamp, date(z), x::timestamptz, d::timestamptz FROM a ORDER BY k;
+
+-- case: comparisons with literals, dates and timestamps
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE a (k int PRIMARY KEY, z timestamptz, x timestamp, d date);
+CREATE INDEX a_z ON a (z);
+INSERT INTO a VALUES (1, '2024-01-01', '2024-01-01', '2024-01-01'), (2, '2024-01-01 09:00', '2024-01-01 09:00', '2024-01-01'), (3, '2024-01-01 00:00+00', '2024-01-02', '2024-01-02');
+SELECT k FROM a WHERE z = '2024-01-01' ORDER BY k;
+SELECT k FROM a WHERE z = '2024-01-01 09:00' ORDER BY k;
+SELECT k FROM a WHERE z >= '2024-01-01' AND z < '2024-01-01 09:00' ORDER BY k;
+SELECT k, z = d, z = x, d = z, z < d, z::date = d, z IN (x, d), z BETWEEN d AND x FROM a ORDER BY k;
+SELECT k FROM a WHERE z IN ('2024-01-01 09:00', '2024-01-05') ORDER BY k;
+SELECT k FROM a WHERE z = ANY ('{2024-01-01 09:00,2024-01-01}') ORDER BY k;
+SELECT k FROM a WHERE (z, k) > ('2024-01-01 09:00', 2) ORDER BY k;
+SELECT coalesce(NULL, z, '2020-01-01'), greatest(z, '2024-01-01 01:00'), least(z, d), nullif(z, '2024-01-01'), CASE WHEN k = 1 THEN z ELSE '2024-02-02' END FROM a ORDER BY k;
+SELECT z FROM a WHERE k = 1 UNION SELECT '2024-01-01' UNION SELECT '2024-01-01 09:00' ORDER BY 1;
+SELECT count(*) FROM a JOIN a b ON a.z = b.x;
+UPDATE a SET z = '2024-03-03' WHERE z = '2024-01-01'; SELECT k, z FROM a ORDER BY k;
+DELETE FROM a WHERE z = '2024-01-01 09:00'; SELECT k FROM a;
+
+-- case: values of other types stored into the columns
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE i (z timestamptz, x timestamp, d date, h time, t text, a timestamptz[], b timestamp[]);
+INSERT INTO i VALUES (timestamptz '2024-01-01', timestamptz '2024-01-01', timestamptz '2024-01-01 01:00', timestamptz '2024-01-01', timestamptz '2024-01-01', array[timestamptz '2024-01-01'], array[timestamptz '2024-01-01']),
+ ('2024-01-01', '2024-01-01', '2024-01-01', '10:00', 'abc', '{2024-01-01}', '{2024-01-01}'),
+ (NULL, NULL, NULL, NULL, NULL, NULL, NULL), (DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT, DEFAULT),
+ (date '2024-01-01', date '2024-01-01', timestamp '2024-01-01 01:00', time '10:00', date '2024-01-01', array[timestamp '2024-01-01'], array[timestamp '2024-01-01']);
+SELECT * FROM i;
+INSERT INTO i (z, t) VALUES (date '2024-01-01', '1'); INSERT INTO i (z, t) SELECT timestamp '2024-01-01', '2'; INSERT INTO i (d, z) SELECT z, d FROM i WHERE t = '1';
+SELECT z, x, d, t FROM i ORDER BY t, d;
+CREATE TABLE u (k int PRIMARY KEY, z timestamptz, x timestamp, d date, t text);
+INSERT INTO u VALUES (1), (2);
+UPDATE u SET z = i.z, x = i.z, d = i.z, t = i.z FROM i WHERE i.t = '1'; SELECT * FROM u ORDER BY k;
+UPDATE u SET z = i.d, x = i.d, t = i.d FROM i WHERE i.t = '1'; SELECT * FROM u ORDER BY k;
+INSERT INTO u (k, z) VALUES (1, '2024-05-05') ON CONFLICT (k) DO UPDATE SET z = excluded.z + interval '1 day', x = excluded.z RETURNING *;
+UPDATE u SET (z, x) = (SELECT '2024-06-06'::timestamptz, '2024-06-06'::timestamptz) WHERE k = 2 RETURNING z, x, z::date;
+
+-- case: DEFAULT of the current time and of a literal
+SET TIME ZONE 'Pacific/Kiritimati';
+CREATE TABLE a (k int, z timestamptz DEFAULT now(), d date DEFAULT current_date, x timestamp DEFAULT localtimestamp, l timestamptz DEFAULT '2024-01-01 09:00', dz timestamptz DEFAULT current_date, e timestamptz DEFAULT now() + interval '1 day', f date DEFAULT now(), g timestamptz DEFAULT date '2024-01-01');
+INSERT INTO a (k) VALUES (1);
+SELECT d = current_date, x - localtimestamp < '1 min', l, dz = current_date, e - z, f = current_date, g FROM a;
+SET TIME ZONE 'Asia/Seoul';
+INSERT INTO a (k) VALUES (2);
+SELECT k, l, d = z::date, dz = z::date, x = z::timestamp FROM a WHERE k = 2;
+
+-- case: parts, truncation and to_char
+SET TIME ZONE 'America/New_York';
+CREATE TABLE a (z timestamptz);
+INSERT INTO a VALUES ('2024-07-01 02:30:15.123+00'), ('2024-01-01 03:00+00'), ('0044-03-15 12:00 BC');
+SELECT extract(year FROM z), extract(month FROM z), extract(day FROM z), extract(hour FROM z), extract(second FROM z), extract(dow FROM z), extract(doy FROM z), extract(week FROM z), extract(isoyear FROM z) FROM a;
+SELECT extract(timezone FROM z), extract(timezone_hour FROM z), extract(timezone_minute FROM z), extract(epoch FROM z), date_part('hour', z), date_part('epoch', z) FROM a;
+SELECT date_trunc('day', z), date_trunc('hour', z), date_trunc('month', z), date_trunc('week', z), date_trunc('day', z, 'Asia/Seoul'), date_trunc('day', z, 'UTC') FROM a;
+SELECT date_trunc('day', timestamptz '2024-03-10 12:00'), date_trunc('hour', timestamptz '2024-11-03 01:30-05'), date_trunc('hour', timestamptz '2024-11-03 01:30-04'), date_bin('1 day', timestamptz '2024-07-04 12:00', '2024-01-01');
+SELECT to_char(z, 'YYYY-MM-DD HH24:MI:SS.MS TZ tz OF TZH:TZM BC') FROM a;
+SELECT to_timestamp('2024-07-01 10:00', 'YYYY-MM-DD HH24:MI'), to_timestamp('2024-07-01 10:00 +09', 'YYYY-MM-DD HH24:MI TZH'), to_timestamp(0), to_timestamp('2024-07-01 10:00 KST', 'YYYY-MM-DD HH24:MI TZ');
+SELECT make_timestamptz(2024, 7, 1, 10, 0, 0), make_timestamptz(2024, 7, 1, 10, 0, 0, 'Asia/Seoul'), make_timestamptz(2024, 3, 10, 2, 30, 0), make_timestamptz(2024, 7, 1, 10, 0, 0, 'nope');
+SELECT to_char(timestamptz '2024-07-01 00:00+00', 'TZ OF'), to_char(timestamptz '1850-01-01 00:00+00', 'TZ OF TZH:TZM');
+SET TIME ZONE 'Asia/Kolkata';
+SELECT to_char(timestamptz '2024-07-01 00:00+00', 'TZ OF TZH:TZM'), extract(timezone_minute FROM timestamptz '2024-07-01 00:00+00');
+
+-- case: a timestamptz in JSON, arrays, rows and text
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE a (z timestamptz, x timestamp, d date);
+INSERT INTO a VALUES ('2024-01-01 20:00+00', '2024-01-01 20:00', '2024-01-01');
+SELECT to_json(z), to_jsonb(z), json_build_object('z', z, 'x', x), json_agg(z), jsonb_agg(z) FROM a GROUP BY z, x, d;
+SELECT row_to_json(a) FROM a;
+SELECT array[z], array[z]::text, array_agg(z), array_to_json(array[z]), array_to_string(array[z], ','), array[z]::date[], array[z]::timestamp[], (array[z])[1] FROM a GROUP BY z;
+SELECT '{2024-01-01 09:00,NULL,2024-01-01 00:00+00}'::timestamptz[];
+SELECT array[z] = '{2024-01-02 05:00}', array[z] && '{2024-01-02 05:00}', array[z] @> '{2024-01-02 05:00}', array_position(array[z], '2024-01-02 05:00'), array_append(array[z], '2024-01-03'), array[z] || '2024-01-03 00:00'::timestamptz FROM a;
+SELECT z || '', concat(z, '|', x), concat_ws(',', z, d), quote_literal(z), string_agg(z::text, ';') FROM a GROUP BY z, x, d;
+SELECT to_json(timestamptz '2024-01-01 00:00:00.5+00'), to_json(timestamptz '0044-03-15 00:00+00 BC');
+SELECT lag(z, 1, '2024-01-01') OVER (ORDER BY z), first_value(z) OVER () FROM a;
+SELECT (z, z + interval '1 hour') OVERLAPS ('2024-01-02 05:30', '2024-01-02 06:30'), (z, z) OVERLAPS ('2024-01-01 20:00', '2024-01-01 21:00') FROM a;
+
+-- case: times with a time zone
+SET TIME ZONE 'Asia/Seoul';
+SELECT timetz '10:00', timetz '10:00+03', timetz '10:00 UTC', timetz '2024-07-01 10:00 America/New_York', timetz '2024-01-01 10:00 America/New_York', time '10:00' AT TIME ZONE 'UTC';
+SELECT timetz '10:00+09' AT TIME ZONE 'UTC', timetz '10:00+09' AT TIME ZONE interval '-3 hours', timetz '10:00+09' + interval '3 hours', timetz '23:00-05' + interval '3 hours';
+SELECT timetz '10:00 America/New_York';
+SELECT date '2024-01-01' + timetz '10:00+03', extract(timezone FROM timetz '10:00+03'), extract(hour FROM timetz '10:00+03');
+SELECT timetz '10:00+17';
+
+-- case: literals with zones of every form
+SET TIME ZONE 'America/New_York';
+SELECT timestamptz '2024-07-01 10:00 Asia/Seoul', timestamptz '2024-07-01 10:00 asia/seoul', timestamptz '2024-07-01 10:00 KST', timestamptz '2024-07-01 10:00 EST', timestamptz '2024-01-01 10:00 EDT', timestamptz '2024-07-01 10:00Z', timestamptz '2024-07-01 10:00 +0930', timestamptz '2024-07-01 10:00-03:30:15';
+SELECT timestamptz '2024-07-01', timestamptz 'epoch', timestamptz '2024-07-01 10:00 PM', timestamptz '2024-12-31 24:00';
+SELECT timestamp '2024-07-01 10:00 Asia/Seoul', timestamp '2024-07-01 10:00+09', date '2024-07-01 23:00+09';
+SELECT timestamptz '2024-07-01 10:00+17:00';
+SELECT timestamptz '2024-07-01 25:00';
+
+-- case: infinite dates and timestamps: input, order, tests
+CREATE TABLE a (k int PRIMARY KEY, d date, x timestamp, z timestamptz);
+CREATE INDEX a_d ON a (d); CREATE INDEX a_z ON a (z);
+INSERT INTO a VALUES (1, 'infinity', 'infinity', 'infinity'), (2, '-infinity', '-infinity', '-infinity'), (3, '2024-01-01', '2024-01-01', '2024-01-01'), (4, '0044-03-15 BC', '0044-03-15 BC', '0044-03-15 BC'), (5, '9999-12-31', '9999-12-31', '9999-12-31'), (6, NULL, NULL, NULL), (7, '+infinity', ' INFINITY ', 'inf');
+SELECT * FROM a WHERE k <> 4 ORDER BY d, k; SELECT k FROM a WHERE k <> 4 ORDER BY z DESC, k; SELECT k FROM a WHERE d > '2024-01-01' ORDER BY k; SELECT k FROM a WHERE z < '2024-01-01' AND k <> 4 ORDER BY k;
+SELECT k, isfinite(d), isfinite(x), isfinite(z), d = 'infinity', x > '9999-12-31', z = d, x = d FROM a ORDER BY k;
+SELECT min(d), max(d), min(z), max(z) FROM a;
+SELECT d::timestamp, d::timestamptz, x::date, x::timestamptz, z::date, z::timestamp, d::text, x::text, z::text FROM a WHERE k < 3 ORDER BY k;
+SELECT to_json(d), to_json(x), to_json(z), array[z, NULL], array[d], to_char(x, 'YYYY'), to_char(z, 'YYYY') FROM a WHERE k < 3 ORDER BY k;
+SELECT z AT TIME ZONE 'Asia/Seoul', x AT TIME ZONE 'Asia/Seoul', date_trunc('day', x), date_trunc('day', z), greatest(d, '2024-01-01') FROM a WHERE k < 3 ORDER BY k;
+
+-- case: infinite dates and timestamps: arithmetic and parts
+SELECT date 'infinity' + 1, date '-infinity' - 1, date 'infinity' + interval '1 day', timestamp 'infinity' - interval '1 year', timestamptz '-infinity' + interval '1 month', date 'infinity' + time '10:00';
+SELECT timestamp 'infinity' - timestamp '2024-01-01', timestamp '2024-01-01' - timestamp 'infinity', timestamptz '-infinity' - timestamptz '2024-01-01', timestamp '2024-01-01' + interval 'infinity', timestamptz '2024-01-01' - interval 'infinity';
+SELECT date 'infinity' - date '2024-01-01';
+SELECT timestamp 'infinity' - timestamp 'infinity';
+SELECT timestamp 'infinity' + interval '-infinity';
+SELECT extract(year FROM timestamp 'infinity'), extract(epoch FROM timestamptz '-infinity'), extract(day FROM date 'infinity'), extract(hour FROM timestamp 'infinity'), date_part('year', timestamp '-infinity'), date_part('epoch', timestamptz 'infinity');
+SELECT age(timestamp 'infinity', timestamp '2024-01-01'), age(timestamptz '2024-01-01', timestamptz 'infinity');
+SELECT date_bin('1 day', timestamp 'infinity', timestamp '2024-01-01'), date_bin('1 day', timestamp '2024-01-01', timestamp 'infinity');
+SELECT timestamp 'infinity'::time;
+SELECT time 'infinity';
+SELECT isfinite(date '2024-01-01'), isfinite(interval 'infinity'), isfinite(timestamp '-infinity');
+SELECT to_timestamp(double precision 'Infinity'), to_timestamp(double precision '-Infinity');
+
+-- case: what depends on the session is not IMMUTABLE
+CREATE TABLE a (z timestamptz, x timestamp, d date, s text);
+CREATE INDEX ON a ((z::date));
+CREATE INDEX ON a ((z::text));
+CREATE INDEX ON a (date(z));
+CREATE INDEX ON a (date_trunc('day', z));
+CREATE INDEX ON a ((x::timestamptz));
+CREATE INDEX ON a (extract(hour FROM z));
+CREATE INDEX ON a ((z + interval '1 day'));
+CREATE INDEX ON a (to_char(z, 'YYYY'));
+CREATE INDEX ON a ((s::timestamptz));
+CREATE INDEX ON a (z) WHERE z > d;
+CREATE TABLE b (z timestamptz, g date GENERATED ALWAYS AS (z::date) STORED);
+CREATE INDEX a1 ON a (date_trunc('day', z, 'Asia/Seoul'));
+CREATE INDEX a2 ON a ((z AT TIME ZONE 'Asia/Seoul'));
+CREATE INDEX a3 ON a (((z AT TIME ZONE 'Asia/Seoul')::date));
+CREATE INDEX a4 ON a (date(x));
+CREATE INDEX a5 ON a (extract(hour FROM x));
+CREATE INDEX a6 ON a (z) WHERE z > '2024-01-01';
+CREATE TABLE c (z timestamptz, g date GENERATED ALWAYS AS ((z AT TIME ZONE 'Asia/Seoul')::date) STORED);
+INSERT INTO c VALUES ('2024-01-01 20:00+00'); SELECT g FROM c;
+INSERT INTO a (z) VALUES ('2024-01-01 20:00+00'), ('2024-01-02 20:00+00');
+SET TIME ZONE 'America/New_York';
+INSERT INTO a (z) VALUES ('2024-01-01 21:00+00');
+SELECT z FROM a WHERE (z AT TIME ZONE 'Asia/Seoul')::date = '2024-01-02' ORDER BY z;
+SELECT z FROM a WHERE date_trunc('day', z, 'Asia/Seoul') = '2024-01-02 00:00+09' ORDER BY z;
+
+-- case: views and constraints read in another zone
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE a (k int, z timestamptz CHECK (z > '2024-01-01'), d date, CHECK (z <> d));
+INSERT INTO a VALUES (1, '2024-01-01 01:00', '2024-01-01'), (2, '2024-01-02 05:00', '2024-01-01');
+CREATE VIEW v AS SELECT k, z::date AS zd, z::text AS zt, extract(hour FROM z) AS h, date_trunc('day', z) AS dt, to_char(z, 'HH24 TZ') AS tc, z + interval '1 month' AS zm, z > '2024-01-01 01:30' AS gt, coalesce(z, d) AS co, array[z]::text AS ar, to_json(z) AS j, z AT TIME ZONE 'America/New_York' AS ny, z IN ('2024-01-01 01:00', '2024-01-05') AS i, z - d AS df, date(z) AS dz FROM a;
+SELECT * FROM v ORDER BY k;
+SET TIME ZONE 'America/New_York';
+SELECT * FROM v ORDER BY k;
+INSERT INTO a VALUES (3, '2023-12-31 10:00', '2023-12-31');
+INSERT INTO a VALUES (4, '2023-12-31 10:01', '2023-12-31');
+INSERT INTO a VALUES (5, '2024-01-05', '2024-01-05');
+SELECT k, z FROM a ORDER BY k;
+
+-- case: prepared statements of another zone
+SET TIME ZONE 'Asia/Seoul';
+CREATE TABLE a (k int, z timestamptz, x timestamp, d date);
+INSERT INTO a VALUES (1, '2024-01-01 09:00', '2024-01-01 09:00', '2024-01-01'), (2, 'infinity', '-infinity', 'infinity');
+PREPARE p (timestamptz) AS SELECT $1 AS p, $1::date, $1::text, z FROM a WHERE k = 1 AND z = $1;
+EXECUTE p ('2024-01-01 09:00');
+EXECUTE p ('2024-01-01 00:00+00');
+EXECUTE p ('nope');
+PREPARE q (timestamptz) AS SELECT k FROM a WHERE z >= $1 AND z < $1 + interval '1 day';
+EXECUTE q ('2024-01-01');
+SET TIME ZONE 'UTC';
+EXECUTE q ('2024-01-01');
+EXECUTE p ('2024-01-01 00:00');
+
+-- case: pg_timezone_names and pg_timezone_abbrevs
+SET TIME ZONE 'UTC';
+SELECT count(*) > 500 AS many FROM pg_timezone_names;
+SELECT name, abbrev, utc_offset, is_dst FROM pg_timezone_names WHERE name IN ('Asia/Seoul', 'UTC', 'Etc/GMT+5', 'Asia/Kolkata', 'Asia/Tokyo') ORDER BY name;
+SELECT * FROM pg_timezone_abbrevs WHERE abbrev IN ('EST', 'EDT', 'KST', 'UTC', 'PST', 'CEST', 'IST') ORDER BY abbrev;
+SELECT pg_typeof(utc_offset), pg_typeof(is_dst) FROM pg_timezone_names LIMIT 1;
+
+-- case: an abbreviation the zone of the session has
+SET TIME ZONE 'Asia/Kolkata';
+SELECT timestamptz '2024-01-01 00:00 IST', timestamp '2024-01-01 00:00' AT TIME ZONE 'IST', timestamptz '2024-01-01 00:00+00' AT TIME ZONE 'IST';
+SET TIME ZONE 'Asia/Manila';
+CREATE TABLE a (z timestamptz, x timestamp, y text);
+CREATE INDEX a1 ON a (timezone(y, z));
+INSERT INTO a VALUES ('2024-01-01 00:00+00', '2024-01-01', 'PST'), ('2024-01-01 00:00+00', '2024-01-01', 'UTC');
+SELECT y, z AT TIME ZONE y, x AT TIME ZONE y, date_trunc('day', z, y) FROM a ORDER BY y;
+SET TIME ZONE 'UTC';
+SELECT y, z AT TIME ZONE y, x AT TIME ZONE y FROM a ORDER BY y;
+
+-- case: the definition of a view that compares moments of several types
+SET TIME ZONE 'UTC';
+CREATE TABLE vm (z timestamptz, y timestamp, d date);
+CREATE VIEW vmv AS SELECT z > y AS a, y <= d AS b, d = z AS c, now()::date = current_date AS e, z::date = d AS f, z::timestamp = y AS g FROM vm;
+SELECT pg_get_viewdef('vmv'::regclass);
+INSERT INTO vm VALUES ('2024-01-02', '2024-01-01 12:00', '2024-01-02');
+SELECT * FROM vmv;
+SET TIME ZONE 'America/New_York';
+SELECT * FROM vmv;

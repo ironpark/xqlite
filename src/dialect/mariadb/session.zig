@@ -26,6 +26,7 @@ const vi = @import("../../vdbe/vdbe_int.zig");
 const dialect = @import("../dialect.zig");
 const dfunc = @import("../func.zig");
 const parser = @import("parser.zig");
+const txn = @import("txn.zig");
 const state = @import("state.zig");
 const lexer = @import("lexer.zig");
 const frontend = @import("frontend.zig");
@@ -47,7 +48,7 @@ const Var = struct {
     const Value = union(enum) { text: []const u8, int: i64, dynamic: Dynamic };
 
     /// The variables whose value is the session's (sysvarFunc()).
-    const Dynamic = enum { sql_mode, autocommit, foreign_key_checks, warning_count, last_insert_id, in_transaction };
+    const Dynamic = enum { sql_mode, autocommit, foreign_key_checks, warning_count, last_insert_id, in_transaction, read_only };
 };
 
 /// The system variables a MariaDB session can read; SET accepts the
@@ -82,8 +83,8 @@ const vars = [_]Var{
     .{ .name = "auto_increment_offset", .value = .{ .int = 1 }, .settable = false },
     .{ .name = "tx_isolation", .value = .{ .text = "SERIALIZABLE" } },
     .{ .name = "transaction_isolation", .value = .{ .text = "SERIALIZABLE" } },
-    .{ .name = "tx_read_only", .value = .{ .int = 0 } },
-    .{ .name = "transaction_read_only", .value = .{ .int = 0 } },
+    .{ .name = "tx_read_only", .value = .{ .dynamic = .read_only } },
+    .{ .name = "transaction_read_only", .value = .{ .dynamic = .read_only } },
     .{ .name = "unique_checks", .value = .{ .int = 1 } },
     .{ .name = "sql_notes", .value = .{ .int = 1 } },
     .{ .name = "sql_warnings", .value = .{ .int = 0 } },
@@ -152,6 +153,7 @@ pub fn sysvarFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
                 api.resultText(ctx, db.xq.mariadb.sql_mode.format(&buf), .transient);
             },
             .autocommit => api.resultInt64(ctx, @intFromBool(db.xq.mariadb.autocommit)),
+            .read_only => api.resultInt64(ctx, @intFromBool(db.xq.mariadb.read_only)),
             .in_transaction => api.resultInt64(ctx, @intFromBool(!db.auto_commit)),
             .foreign_key_checks => api.resultInt64(ctx, @intFromBool(db.flags.ForeignKeys)),
             .warning_count => api.resultInt64(ctx, db.xq.mariadb.n_warnings),
@@ -201,6 +203,10 @@ pub fn setSysvarFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
         }
         return api.resultNull(ctx);
     }
+    if (eq(name, "tx_read_only") or eq(name, "transaction_read_only")) {
+        txn.setDefault(db, !is_default and truthy(argv[1]));
+        return api.resultNull(ctx);
+    }
     // Accepted and ignored.
     api.resultNull(ctx);
 }
@@ -235,14 +241,20 @@ pub fn setUservarFunc(ctx: *dfunc.Context, argv: []*dfunc.Mem) void {
 /// SET assignments, SET NAMES, SET CHARACTER SET, SET TRANSACTION.
 pub fn set(s: *Parser) Error!void {
     try s.c.expectKw("SET");
-    var scope_global = false;
-    if (s.c.eatKw("GLOBAL")) {
-        scope_global = true;
-    } else _ = s.c.eatKw("SESSION") or s.c.eatKw("LOCAL");
+    const scope_global = s.c.eatKw("GLOBAL");
+    const scope_session = !scope_global and (s.c.eatKw("SESSION") or s.c.eatKw("LOCAL"));
     if (s.c.eatKw("TRANSACTION")) {
-        // ISOLATION LEVEL ... / READ ONLY|WRITE: accepted, ignored
-        // (transactions are serializable).
-        while (!s.atStmtEnd()) s.c.skip();
+        // The isolation level is accepted and ignored (transactions are
+        // serializable).
+        const pos = s.c.here();
+        const m = try txn.modes(s, false);
+        if (scope_global) {
+            if (m.read_only != null) return s.c.fail(null, "xqlite: SET GLOBAL is not supported", .{});
+            return emptyStatement(s);
+        }
+        const value: ?*tree.Expr = if (m.read_only) |b| try s.int_(pos, @intFromBool(b)) else null;
+        if (!scope_session) return codeEval(s, &.{try s.func(pos, "xq_maria_next_tx", &.{value orelse try s.mk(pos, .null)})});
+        if (value) |v| return codeEval(s, &.{try s.func(pos, "xq_set_sysvar", &.{ try s.str(pos, "transaction_read_only"), v })});
         return emptyStatement(s);
     }
     if (scope_global) return s.c.fail(null, "xqlite: SET GLOBAL is not supported", .{});
@@ -268,8 +280,11 @@ pub fn set(s: *Parser) Error!void {
             try calls.append(s.a, try s.func(pos, "xq_set_uservar", &.{ try s.str(pos, name), v }));
         } else {
             var name_text: []const u8 = undefined;
+            // SET @@x: of the next transaction, if x is of transactions.
+            var next = false;
             if ((s.c.peek().kind == .variable and s.c.peek().sub == .system)) {
                 name_text = s.c.text(s.c.peek())[2..];
+                next = std.mem.indexOfScalar(u8, name_text, '.') == null;
                 for ([_][]const u8{ "global.", "session.", "local." }) |scope| {
                     if (std.ascii.startsWithIgnoreCase(name_text, scope)) {
                         if (scope[0] == 'g') return s.c.fail(null, "xqlite: SET GLOBAL is not supported", .{});
@@ -298,7 +313,8 @@ pub fn set(s: *Parser) Error!void {
                 s.c.skip();
             } else value = try s.expr();
             if (eq(v.name, "autocommit")) sets_autocommit = true;
-            try calls.append(s.a, try s.func(pos, "xq_set_sysvar", &.{ try s.str(pos, v.name), value }));
+            next = next and (eq(v.name, "tx_read_only") or eq(v.name, "transaction_read_only"));
+            try calls.append(s.a, if (next) try s.func(pos, "xq_maria_next_tx", &.{value}) else try s.func(pos, "xq_set_sysvar", &.{ try s.str(pos, v.name), value }));
         }
         if (!s.c.eatOp(",")) break;
     }
@@ -399,8 +415,7 @@ fn beginTransaction(s: *Parser) Error!void {
 /// SAVEPOINT, RELEASE SAVEPOINT.
 pub fn transaction(s: *Parser) Error!void {
     if (try s.c.optKws(&.{ "START", "TRANSACTION" })) {
-        while (!s.atStmtEnd()) s.c.skip(); // READ ONLY|WRITE, WITH CONSISTENT SNAPSHOT
-        ir.stmt.command(s.p, .{ .verb = .begin });
+        ir.stmt.command(s.p, .{ .verb = .begin, .modes = try txn.modes(s, true) });
         return beginTransaction(s);
     }
     if (s.c.eatKw("BEGIN")) {
@@ -463,6 +478,18 @@ fn chainRelease(s: *Parser) Error!bool {
 /// LOCK TABLES ... / UNLOCK TABLES: accepted, nothing to do (the
 /// database file is locked by transactions).
 pub fn lockTables(s: *Parser) Error!void {
+    if (s.c.eatKw("LOCK")) {
+        s.c.skip(); // TABLE[S]
+        ir.stmt.readSchema(s.p) catch return error.ParseFailed;
+        while (!s.atStmtEnd()) {
+            const rel = try s.relation(try s.qualifiedName());
+            while (!s.atStmtEnd() and !s.c.isOp(",")) {
+                if (s.c.isKw("WRITE") and !txn.isTemp(s.p.db, rel.find(s.p.db))) s.p.xq_command.locks = .update;
+                s.c.skip();
+            }
+            if (!s.c.eatOp(",")) break;
+        }
+    }
     while (!s.atStmtEnd()) s.c.skip();
     return emptyStatement(s);
 }

@@ -48,17 +48,25 @@ const lexer = @import("lexer.zig");
 const types = @import("types.zig");
 const views = @import("catalog_views.zig");
 const catalog = @import("../../catalog/catalog.zig");
+const defaults = @import("defaults.zig");
+const ddl = @import("ddl.zig");
 const nsp = catalog.schemas;
 const pg_state = @import("state.zig");
 const json = @import("json.zig");
 const array = @import("array.zig");
+const bytea = @import("bytea.zig");
 const uuid = @import("uuid.zig");
+const dtcast = @import("dtcast.zig");
+const dttz = @import("dttz.zig");
 const ivinput = @import("ivinput.zig");
 const ctypes = @import("../../sql/types.zig");
 const Children = @import("jtype.zig").Children;
 const enums = @import("enums.zig");
 const dml = @import("dml.zig");
+const funcs = @import("funcs.zig");
+const Command = @import("../../sql/command.zig").Command;
 const viewdml = @import("viewdml.zig");
+const fromfunc = @import("fromfunc.zig");
 
 const Token = lexer.Token;
 const keywords = lexer.keywords;
@@ -155,13 +163,22 @@ pub const Parser = struct {
     schema_read: bool = false,
     /// The registered schemas (catalog/schema.zig), read once.
     schemas: ?[]const nsp.Info = null,
+    /// The data-modifying WITH is a temporary function's (tempfunc.zig).
+    catching: bool = false,
     /// The names of the WITH queries of the statement: an unqualified
     /// relation with one of these names is not looked up in search_path.
     cte_names: std.ArrayList([]const u8) = .empty,
     /// The table CREATE TABLE creates (its REFERENCES may name it).
     creating: ?nsp.Target = null,
     /// The table of a SELECT ... INTO (the statement is a CREATE TABLE AS).
-    select_into: ?struct { q: QName, temp: bool, pos: usize } = null,
+    select_into: ?struct { q: QName, temp: bool, pos: usize, end: usize } = null,
+    /// What a CREATE TABLE AS (or SELECT ... INTO) says besides its tree:
+    /// the text of the query, the names of the columns, WITH NO DATA
+    /// (ctas.zig).
+    create_as: ?struct { query: []const u8, cols: []const Name = &.{}, data: bool = true } = null,
+    /// The long names of the statement were told where it was read first
+    /// (EXECUTE, COPY of a query: longname.zig).
+    quiet_names: bool = false,
     /// Unqualified names are not looked up in search_path (the text of a
     /// catalog view).
     no_path: bool = false,
@@ -192,8 +209,20 @@ pub const Parser = struct {
     /// The WITH clause about to be read is the statement's (where a
     /// data-modifying statement may be).
     top_with: bool = false,
-    /// The statement has a FOR UPDATE, FOR SHARE ...
-    locks_rows: bool = false,
+    /// The statement has a FOR UPDATE, FOR SHARE ...: the first one, and
+    /// whether it is NOWAIT.
+    locks: Command.Locks = .none,
+    locks_nowait: bool = false,
+    /// The statement calls nextval() or setval() (frontend.zig makes it
+    /// one that writes).
+    advances: bool = false,
+    /// The statement's expressions are kept in the schema (CREATE, ALTER).
+    stored: bool = false,
+    /// BEGIN's and START TRANSACTION's modes, and which it is.
+    modes: Command.Modes = .{},
+    starts: bool = false,
+    /// An EXPLAIN ANALYZE.
+    analyzes: bool = false,
     /// The statement is a MERGE (dml.zig), read here; stmtInto() returns
     /// a placeholder.
     merge: ?*dml.Merge = null,
@@ -212,6 +241,9 @@ pub const Parser = struct {
     /// COMMIT or ROLLBACK AND CHAIN: a new transaction begins at once
     /// (frontend.zig marks the statement's OP_AutoCommit).
     chain: bool = false,
+    /// The function about to be read is that of ROWS FROM (...), whose
+    /// parenthesis closes after its call (fromfunc.zig).
+    rows_from: bool = false,
 
     /// Lex the statement that starts at `pos` (blank text and leading
     /// semicolons are skipped), its strings as `options` read them (a
@@ -241,6 +273,21 @@ pub const Parser = struct {
     /// decimal digits, a parameter's number, an operator itself.
     pub fn val(p: *const Parser, t: Token) []const u8 {
         return lexer.value(p.c.sql, &p.values, t);
+    }
+
+    /// The text `z` of tokens `toks` (to eof), with the names cut where one
+    /// was (longname.zig).
+    pub fn identifiersText(p: *const Parser, toks: []const Token, z: []const u8) Error![]const u8 {
+        for (toks) |t| {
+            if ((t.kind == .word or t.kind == .quoted_ident) and t.end - t.start > 63) break;
+        } else return z;
+        var out: std.ArrayList(u8) = .empty;
+        for (toks) |t| switch (t.kind) {
+            .eof => break,
+            .word, .quoted_ident => try out.print(p.arena, " {f}", .{@import("../dialect.zig").Quoted('"'){ .z = p.val(t) }}),
+            else => try out.appendSlice(p.arena, t.text(p.c.sql)),
+        };
+        return out.items;
     }
 
     /// Whether `t` is an operator of PostgreSQL's (`[`, `]`, `:` and
@@ -298,11 +345,11 @@ pub const Parser = struct {
         return p.c.failState(pos, .of("0A000"), "{s} is not supported", .{what});
     }
 
-    fn new(p: *Parser, comptime T: type, v: T) Error!*T {
+    pub fn new(p: *Parser, comptime T: type, v: T) Error!*T {
         return tree.new(p.arena, T, v);
     }
 
-    fn expr(p: *Parser, pos: u32, kind: tree.Kind) Error!*Expr {
+    pub fn expr(p: *Parser, pos: u32, kind: tree.Kind) Error!*Expr {
         return tree.expr(p.arena, pos, p.c.lastEnd(), kind);
     }
 
@@ -368,6 +415,11 @@ pub const Parser = struct {
 
     pub const Lookup = enum { relation, index, sequence };
 
+    /// The temporary sequence `n` (catalog/sequence.zig's temp_prefix).
+    fn tempSequence(p: *Parser, n: Name) Error!nsp.Target {
+        return .{ .db = "temp", .name = try std.mem.concat(p.arena, u8, &.{ catalog.sequence.temp_prefix, n.text }), .bare = n.text };
+    }
+
     /// An unqualified name looked up in search_path: `keep` it (an object
     /// of public or pg_temp, a WITH query, or not found while public is
     /// on the path: SQLite's lookup gives the same answer), the `target`
@@ -383,9 +435,12 @@ pub const Parser = struct {
         const path = try p.searchPath();
         var has_public = false;
         for (path) |e| has_public = has_public or eql(e, "public");
-        if (schemas.len == 0 and has_public) return .keep;
         const db = ps.db;
-        if (kind != .sequence and objectExists(db, kind, "temp", n.text)) return .keep;
+        if (schemas.len == 0 and has_public and (kind != .sequence or !catalog.sequence.exists(db, "temp"))) return .keep;
+        if (kind == .sequence) {
+            const t = try p.tempSequence(n);
+            if (objectExists(db, kind, "temp", t.name)) return .{ .target = t };
+        } else if (objectExists(db, kind, "temp", n.text)) return .keep;
         for (path) |e| {
             if (eql(e, "public")) {
                 if (objectExists(db, kind, "main", n.text)) return .keep;
@@ -438,12 +493,18 @@ pub const Parser = struct {
     /// sequence functions take as is.
     fn sequenceArg(p: *Parser, e: *Expr) Error!*Expr {
         const text = e.kind.string;
+        const name = try p.sequenceName(text, e.pos) orelse return e;
+        return p.expr(e.pos, .{ .string = name });
+    }
+
+    /// sequenceArg() of the text itself; null if it is no name.
+    pub fn sequenceName(p: *Parser, text: []const u8, pos: u32) Error!?[]const u8 {
         var parts: std.ArrayList(Name) = .empty;
         var cur: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         while (i <= text.len) : (i += 1) {
             if (i == text.len or text[i] == '.') {
-                try parts.append(p.arena, .{ .text = cur.items, .pos = e.pos });
+                try parts.append(p.arena, .{ .text = cur.items, .pos = pos });
                 cur = .empty;
                 continue;
             }
@@ -462,18 +523,24 @@ pub const Parser = struct {
             try cur.append(p.arena, std.ascii.toLower(text[i]));
         }
         const n = parts.items;
-        if (n.len > 3 or n[n.len - 1].text.len == 0) return e;
-        const name: []const u8 = if (n.len == 1) switch (try p.unqualified(n[0], .sequence)) {
+        if (p.p) |ps| for (n) |*x| {
+            if (x.text.len > 63) {
+                try p.readSchema();
+                x.text = @import("longname.zig").read(ps.db, x.text);
+            }
+        };
+        if (n.len > 3 or n[n.len - 1].text.len == 0) return null;
+        return if (n.len == 1) switch (try p.unqualified(n[0], .sequence)) {
             .keep, .missing => n[0].text,
             .target => |t| t.name,
         } else blk: {
             const t = try p.qualified(n[n.len - 2], n[n.len - 1]);
             if (t.mangled) break :blk t.name;
+            if (eql(t.db, "temp")) break :blk (try p.tempSequence(n[n.len - 1])).name;
             // public.q: q if it exists, else the name as written (not found).
             if (p.p) |ps| if (eql(t.db, "main") and !objectExists(ps.db, .sequence, "main", t.bare)) break :blk text;
             break :blk t.bare;
         };
-        return p.expr(e.pos, .{ .string = name });
     }
 
     /// `q` resolved (see unqualified()); an unqualified name missing from
@@ -507,7 +574,7 @@ pub const Parser = struct {
 
     /// The query standing for an information_schema or pg_catalog view
     /// (null: not one).
-    fn catalogView(p: *Parser, q: QName) Error!?*tree.Select {
+    pub fn catalogView(p: *Parser, q: QName) Error!?*tree.Select {
         const ps = p.p orelse return null;
         try p.readSchema();
         const schema: ?[]const u8 = if (q.schema) |s| s.text else null;
@@ -615,12 +682,14 @@ pub const Parser = struct {
     }
 
     fn stmt(p: *Parser) Error!tree.Stmt {
+        const start = p.c.peek().start;
         const s = try p.stmtInto();
         if (p.select_into) |x| {
             // SELECT ... INTO t: CREATE TABLE t AS SELECT ...
             if (s != .select) return p.c.failState(x.pos, .of("42601"), "SELECT ... INTO is not allowed here", .{});
             const dest = try p.createTarget(x.q, x.temp);
             const temp = x.temp or eql(dest.db, "temp");
+            p.create_as = .{ .query = try std.mem.concat(p.arena, u8, &.{ p.c.sql[start..x.pos], p.c.sql[x.end..p.c.prev().end] }) };
             return .{ .create_table = try p.new(tree.CreateTable, .{
                 .temp = temp,
                 .name = .{
@@ -639,31 +708,33 @@ pub const Parser = struct {
         if (t.kind == .lparen) return .{ .select = try p.select() };
         if (t.kind != .word) return p.c.syntaxError();
         const w = p.val(t);
+        p.stored = eql(w, "create") or eql(w, "alter");
         if (eql(w, "select") or eql(w, "values") or eql(w, "table")) return .{ .select = try p.select() };
         if (eql(w, "with")) {
             p.top_with = true;
             const with = try p.withClause();
             if (p.c.isKw("insert")) return .{ .insert = try p.insert(with) };
-            if (p.c.isKw("update")) return .{ .update = try p.update(with) };
-            if (p.c.isKw("delete")) return .{ .delete = try p.delete(with) };
+            if (p.c.isKw("update")) return .{ .update = try p.update(with, t.start, true) };
+            if (p.c.isKw("delete")) return .{ .delete = try p.delete(with, t.start, true) };
             if (p.c.isKw("merge")) return p.mergeStmt(with, t.start);
             const s = try p.selectAfterWith(with, t.start);
             return .{ .select = s };
         }
         if (eql(w, "merge")) return p.mergeStmt(null, t.start);
         if (eql(w, "insert")) return .{ .insert = try p.insert(null) };
-        if (eql(w, "update")) return .{ .update = try p.update(null) };
-        if (eql(w, "delete")) return .{ .delete = try p.delete(null) };
+        if (eql(w, "update")) return .{ .update = try p.update(null, t.start, true) };
+        if (eql(w, "delete")) return .{ .delete = try p.delete(null, t.start, true) };
         if (eql(w, "begin")) {
             p.c.skip();
             _ = p.c.eatKw("work") or p.c.eatKw("transaction");
-            try p.transactionModes();
+            p.modes = try p.transactionModes();
             return .begin;
         }
         if (eql(w, "start")) {
             p.c.skip();
             try p.c.expectKw("transaction");
-            try p.transactionModes();
+            p.modes = try p.transactionModes();
+            p.starts = true;
             return .begin;
         }
         if (eql(w, "commit") or eql(w, "end")) {
@@ -694,7 +765,6 @@ pub const Parser = struct {
         if (eql(w, "create")) return p.create();
         if (eql(w, "drop")) return .{ .drop = try p.drop() };
         if (eql(w, "alter")) return .{ .alter_table = try p.alterTable() };
-        if (eql(w, "truncate")) return .{ .truncate = try p.truncate() };
         if (eql(w, "explain")) {
             p.c.skip();
             if (p.c.peek().kind == .lparen) {
@@ -702,6 +772,11 @@ pub const Parser = struct {
                 var depth: usize = 0;
                 while (true) {
                     const x = p.c.advance();
+                    if (depth == 1 and x.isAnyKw(&.{ "analyze", "analyse" })) {
+                        const o = p.c.peek();
+                        const off = o.kind == .rparen or o.kind == .comma or o.kind == .eof or funcs.parseBool(p.val(o)) != false;
+                        p.analyzes = off;
+                    }
                     if (x.kind == .lparen) depth += 1;
                     if (x.kind == .rparen) {
                         depth -= 1;
@@ -710,7 +785,7 @@ pub const Parser = struct {
                     if (x.kind == .eof) return p.c.syntaxError();
                 }
             } else {
-                _ = p.c.eatKw("analyze") or p.c.eatKw("analyse");
+                p.analyzes = p.c.eatKw("analyze") or p.c.eatKw("analyse");
                 _ = p.c.eatKw("verbose");
             }
             const inner = try p.new(tree.Stmt, try p.stmt());
@@ -719,17 +794,36 @@ pub const Parser = struct {
         return p.c.syntaxError();
     }
 
-    fn transactionModes(p: *Parser) Error!void {
+    /// The modes of a transaction, with or without commas between them:
+    /// of each kind the last one counts.
+    pub fn transactionModes(p: *Parser) Error!Command.Modes {
+        var m: Command.Modes = .{};
+        var comma = false;
         while (true) {
             if (try p.c.optKws(&.{ "isolation", "level" })) {
-                if (p.c.eatKw("serializable")) {} else if (try p.c.optKws(&.{ "repeatable", "read" })) {} else if (p.c.eatKw("read")) {
-                    if (!p.c.eatKw("committed")) try p.c.expectKw("uncommitted");
+                if (p.c.eatKw("serializable")) {
+                    m.isolation = .serializable;
+                } else if (try p.c.optKws(&.{ "repeatable", "read" })) {
+                    m.isolation = .repeatable_read;
+                } else if (p.c.eatKw("read")) {
+                    if (p.c.eatKw("committed")) {
+                        m.isolation = .read_committed;
+                    } else {
+                        try p.c.expectKw("uncommitted");
+                        m.isolation = .read_uncommitted;
+                    }
                 } else return p.c.syntaxError();
             } else if (p.c.eatKw("read")) {
-                if (!p.c.eatKw("write")) try p.c.expectKw("only");
-            } else if (p.c.eatKws(&.{ "not", "deferrable" })) {} else if (p.c.eatKw("deferrable")) {} else break;
-            _ = p.c.eat(.comma);
+                m.read_only = !p.c.eatKw("write");
+                if (m.read_only.?) try p.c.expectKw("only");
+            } else if (p.c.eatKws(&.{ "not", "deferrable" })) {
+                m.deferrable = false;
+            } else if (p.c.eatKw("deferrable")) {
+                m.deferrable = true;
+            } else if (comma) return p.c.syntaxError() else break;
+            comma = p.c.eat(.comma);
         }
+        return m;
     }
 
     fn andChain(p: *Parser) Error!void {
@@ -802,12 +896,13 @@ pub const Parser = struct {
                     s.with_ties = true;
                 } else try p.c.expectKw("only");
             } else if (p.c.isKw("for")) {
-                // FOR UPDATE/SHARE: a no-op, writers are serialized.
-                p.locks_rows = true;
+                // FOR UPDATE/SHARE: no code of its own; the wire server
+                // takes the write lock first (sql/txnwait.zig).
                 p.c.skip();
-                if (p.c.eatKw("update")) {} else if (p.c.eatKw("share")) {} else if (try p.c.optKws(&.{ "no", "key", "update" })) {} else if (try p.c.optKws(&.{ "key", "share" })) {} else return p.c.syntaxError();
+                const l: Command.Locks = if (p.c.eatKw("update")) .update else if (p.c.eatKw("share")) .share else if (try p.c.optKws(&.{ "no", "key", "update" })) .no_key_update else if (try p.c.optKws(&.{ "key", "share" })) .key_share else return p.c.syntaxError();
+                if (p.locks == .none) p.locks = l;
                 if (p.c.eatKw("of")) _ = try p.nameList();
-                if (p.c.eatKw("nowait")) {} else if (p.c.eatKw("skip")) try p.c.expectKw("locked");
+                if (p.c.eatKw("nowait")) p.locks_nowait = true else if (p.c.eatKw("skip")) try p.c.expectKw("locked");
             } else break;
         }
         // A parenthesized query alone is that query.
@@ -843,16 +938,21 @@ pub const Parser = struct {
                 const st: tree.Stmt = if (at.isKw("insert"))
                     .{ .insert = try p.insert(null) }
                 else if (at.isKw("update"))
-                    .{ .update = try p.update(null) }
+                    .{ .update = try p.update(null, at.start, false) }
                 else if (at.isKw("delete"))
-                    .{ .delete = try p.delete(null) }
+                    .{ .delete = try p.delete(null, at.start, false) }
                 else blk: {
                     // MERGE: read into merge_ctes, the statement a
                     // placeholder.
                     try p.merge_ctes.put(p.arena, cte.name.pos, try p.mergeParse(null, at.start));
                     break :blk .begin;
                 };
-                cte.dml = try p.new(tree.Stmt, st);
+                // An UPDATE or DELETE run as a MERGE (dml.fromReturning()).
+                if (p.merge) |m| if (m.as != .merge) {
+                    try p.merge_ctes.put(p.arena, cte.name.pos, m);
+                    p.merge = null;
+                };
+                cte.dml = try p.new(tree.Stmt, if (p.merge_ctes.contains(cte.name.pos)) .begin else st);
                 cte.body = p.c.sql[at.start..p.c.prev().end];
                 cte.select = try dml.placeholder(p.arena, at.start);
                 _ = try p.c.expect(.rparen);
@@ -948,7 +1048,8 @@ pub const Parser = struct {
             var temp = false;
             if (p.c.eatKw("temp") or p.c.eatKw("temporary")) temp = true else _ = p.c.eatKw("unlogged");
             _ = p.c.eatKw("table");
-            p.select_into = .{ .q = try p.qname(), .temp = temp, .pos = into_pos };
+            const q = try p.qname();
+            p.select_into = .{ .q = q, .temp = temp, .pos = into_pos, .end = p.c.prev().end };
         }
         if (p.c.eatKw("from")) c.from = try p.fromList();
         if (p.c.eatKw("where")) c.where = try p.expr0();
@@ -1283,7 +1384,7 @@ pub const Parser = struct {
     /// (FigureColname()): the column, the function, the type of a cast of
     /// a constant, "case", "exists" ..., or "?column?". Null for a column
     /// reference, which SQLite names after the column itself.
-    fn columnName(p: *const Parser, e: *const Expr) ?[]const u8 {
+    pub fn columnName(p: *const Parser, e: *const Expr) ?[]const u8 {
         if (p.figs.get(e)) |f| return switch (f) {
             .call => |n| n,
             .cast => |c| c.strong orelse types.internalName(c.type_name),
@@ -1294,7 +1395,6 @@ pub const Parser = struct {
             .case => p.strongName(e) orelse "case",
             .exists => "exists",
             .row => "row",
-            .boolean => "bool",
             .subquery => |s| p.subqueryName(s),
             else => "?column?",
         };
@@ -1511,7 +1611,7 @@ pub const Parser = struct {
         return false;
     }
 
-    fn namesColumn(e: *const Expr) bool {
+    pub fn namesColumn(e: *const Expr) bool {
         switch (e.kind) {
             .column, .subquery, .exists, .in_select => return true,
             else => {},
@@ -1550,12 +1650,15 @@ pub const Parser = struct {
             if (try p.alias(true)) |al| item.alias = al;
             return item;
         }
-        _ = p.c.eatKw("only");
+        if (fromfunc.atRowsFrom(p)) if (try fromfunc.rowsFrom(p)) |item| return item;
+        if (fromfunc.atForm(p)) return fromfunc.form(p);
+        const only = p.c.eatKw("only");
         const name = try p.qname();
-        if (p.c.peek().kind == .lparen) {
+        if (p.c.peek().kind == .lparen and !only) {
             if (arraySrfKind(name)) |k| return p.arraySrf(name, k);
             if (name.schema == null) if (srfKind(name.name.text)) |k| return p.jsonSrf(name.name, k);
             if (name.schema == null and eql(name.name.text, "pg_input_error_info")) return p.inputErrorSrf(name.name);
+            const rows_from = p.takeRowsFrom();
             const c = try p.funcCall(name.name, name.schema);
             if (eql(c.name.text, "pg_partition_ancestors") and c.args.len == 1) {
                 const ord = p.c.isKw("with") and p.c.isKwAt(1, "ordinality");
@@ -1565,17 +1668,56 @@ pub const Parser = struct {
                 }
                 return p.partitionAncestors(c, try p.alias(true), ord);
             }
-            const al = try p.alias(true);
-            if (eql(c.name.text, "generate_series")) return p.generateSeries(c, al);
-            if (eql(c.name.text, "pg_available_extensions") and c.args.len == 0) return p.availableExtensions(c, al);
-            const f = try p.new(tree.Func, .{ .name = c.name, .args = c.args });
-            return .{ .source = .{ .func = f }, .alias = al };
+            if (eql(c.name.text, "generate_series")) {
+                try p.endRowsFrom(rows_from);
+                const ord = p.c.eatKws(&.{ "with", "ordinality" });
+                return p.generateSeries(c, ord, try p.alias(true));
+            }
+            if (eql(c.name.text, "pg_available_extensions") and c.args.len == 0) return p.availableExtensions(c, try p.alias(true));
+            if (p.isTableFunction(c.name.text)) {
+                const f = try p.new(tree.Func, .{ .name = c.name, .args = c.args });
+                return .{ .source = .{ .func = f }, .alias = try p.alias(true) };
+            }
+            const e = try p.callExpr(c.name.pos, c);
+            try fromfunc.check(p, e);
+            return fromfunc.finish(p, &.{e});
         }
         _ = p.c.eatOp("*");
         var item = try p.tableItem(name);
         if (try p.alias(true)) |al| item.alias = al;
         if (p.c.isKw("tablesample")) return p.unsupported(p.c.peek().start, "TABLESAMPLE");
         return item;
+    }
+
+    /// Whether `name` is a table-valued function of the engine (json_tree(),
+    /// a PRAGMA's, a module of the connection), not one of a value.
+    fn isTableFunction(p: *const Parser, name: []const u8) bool {
+        if (std.mem.startsWith(u8, name, "pragma_") or std.mem.startsWith(u8, name, "xq_")) return true;
+        return if (p.p) |ps| ps.db.modules.get(name) != null else false;
+    }
+
+    /// Whether the next tokens call a function that returns rows, which
+    /// fromPrimaryOf() reads as such.
+    pub fn returnsRows(p: *const Parser) bool {
+        const t = p.c.peek();
+        if (t.kind != .word and t.kind != .quoted_ident) return false;
+        const name: Name = .{ .text = p.val(t) };
+        const qualifier = p.c.peekAt(1).kind == .dot;
+        const f: QName = if (qualifier) .{ .schema = name, .name = .{ .text = p.val(p.c.peekAt(2)) } } else .{ .name = name };
+        if (p.c.peekAt(if (qualifier) 3 else 1).kind != .lparen) return false;
+        return arraySrfKind(f) != null or srfKind(f.name.text) != null or eql(f.name.text, "generate_series");
+    }
+
+    /// rows_from, for the call about to be read; endRowsFrom() after it.
+    fn takeRowsFrom(p: *Parser) bool {
+        defer p.rows_from = false;
+        return p.rows_from;
+    }
+
+    fn endRowsFrom(p: *Parser, taken: bool) Error!void {
+        if (!taken) return;
+        if (p.c.isKw("as")) return p.unsupported(p.c.peek().start, "a column definition list in ROWS FROM");
+        _ = try p.c.expect(.rparen);
     }
 
     /// pg_partition_ancestors(rel) [WITH ORDINALITY] in FROM: the relation
@@ -1621,20 +1763,27 @@ pub const Parser = struct {
     /// generate_series(...) in FROM: its column is named after the
     /// function or the alias, as in PostgreSQL (SQLite's is "value"):
     /// (SELECT value AS col FROM generate_series(...)) AS alias.
-    fn generateSeries(p: *Parser, c: Call, al: ?tree.Alias) Error!tree.FromItem {
+    fn generateSeries(p: *Parser, c: Call, ord: bool, al: ?tree.Alias) Error!tree.FromItem {
         const alias_cols: []const Name = if (al) |a| a.cols else &.{};
-        if (alias_cols.len > 1) return p.c.failState(alias_cols[1].pos, .of("42601"), "too many column aliases for generate_series", .{});
-        const col: []const u8 = if (alias_cols.len == 1) alias_cols[0].text else if (al) |a| a.name.text else "generate_series";
-        const f = try p.new(tree.Func, .{ .name = .{ .text = "generate_series", .pos = c.name.pos }, .args = c.args });
+        const n: usize = if (ord) 2 else 1;
+        const label: Name = if (al) |a| a.name else .{ .text = "generate_series", .pos = c.name.pos };
+        try fromfunc.aliasCount(p, al, label, n);
+        const col: []const u8 = if (alias_cols.len > 0) alias_cols[0].text else if (al) |a| a.name.text else "generate_series";
+        // Of timestamps: the rows as a JSON array (dttz.zig).
+        const rows: ?*Expr = if (seriesOfTimes(c.args)) try p.call(c.name.pos, dttz.series_name, null, c.args) else null;
+        const f = try p.new(tree.Func, .{ .name = .{ .text = if (rows != null) "json_each" else "generate_series", .pos = c.name.pos }, .args = if (rows) |r| try p.list(&.{r}) else c.args });
         var from = try p.arena.alloc(tree.FromItem, 1);
         from[0] = .{ .source = .{ .func = f } };
-        var cols = try p.arena.alloc(tree.ResultCol, 1);
+        var cols = try p.arena.alloc(tree.ResultCol, n);
         const value = try p.arena.alloc(Name, 1);
         value[0] = .{ .text = "value", .pos = c.name.pos };
         cols[0] = .{ .expr = .{ .e = try tree.expr(p.arena, c.name.pos, c.name.pos, .{ .column = value }), .alias = .{ .text = col } } };
+        if (ord) {
+            const f_row = try p.new(tree.Func, .{ .name = .{ .text = "row_number", .pos = c.name.pos }, .over = try p.new(tree.WindowSpec, .{}) });
+            cols[1] = .{ .expr = .{ .e = try p.expr(c.name.pos, .{ .func = f_row }), .alias = .{ .text = if (alias_cols.len > 1) alias_cols[1].text else "ordinality" } } };
+        }
         const body = try p.new(tree.Body, .{ .core = try p.new(tree.Core, .{ .cols = cols, .from = from, .pos = c.name.pos }) });
         const sub = try p.new(tree.Select, .{ .body = body, .pos = c.name.pos });
-        const label: Name = if (al) |a| a.name else .{ .text = "generate_series", .pos = c.name.pos };
         return .{ .source = .{ .subquery = sub }, .alias = .{ .name = label } };
     }
 
@@ -1647,6 +1796,7 @@ pub const Parser = struct {
     /// references to them).
     fn jsonSrf(p: *Parser, name: Name, kind: SrfKind) Error!tree.FromItem {
         const fname = name.text;
+        const rows_from = p.takeRowsFrom();
         var args: []*Expr = &.{};
         var base: ?QName = null;
         if (kind == .populate) {
@@ -1662,6 +1812,7 @@ pub const Parser = struct {
             const c = try p.funcCall(name, null);
             args = c.args;
         }
+        try p.endRowsFrom(rows_from);
         const want: usize = switch (kind) {
             .path => 2,
             else => 1,
@@ -1728,7 +1879,7 @@ pub const Parser = struct {
                 rows_fn = "xq_pg_rows_records";
                 try p.recordColumns(base.?, &cols);
             },
-            .unnest, .subscripts, .expand, .re_matches, .re_split => unreachable,
+            .unnest, .subscripts, .expand, .re_matches, .re_split, .channels => unreachable,
         }
         if (kind == .path) {
             try rows_args.append(p.arena, args[1]);
@@ -1759,13 +1910,16 @@ pub const Parser = struct {
     fn arraySrf(p: *Parser, q: QName, kind: SrfKind) Error!tree.FromItem {
         const name = q.name;
         const fname = name.text;
+        const rows_from = p.takeRowsFrom();
         const c = try p.funcCall(name, q.schema);
+        try p.endRowsFrom(rows_from);
         const args = c.args;
         const pos = name.pos;
         const ok = switch (kind) {
             .unnest => args.len >= 1,
             .subscripts => args.len == 2 or args.len == 3,
             .re_matches, .re_split => args.len == 2 or args.len == 3,
+            .channels => args.len == 0,
             else => args.len == 1,
         };
         if (!ok) return p.c.failState(pos, .of("42883"), "function {s} with {d} arguments does not exist", .{ fname, args.len });
@@ -1784,10 +1938,14 @@ pub const Parser = struct {
         var cols: std.ArrayList(SrfCol) = .empty;
         var rows: *Expr = undefined;
         switch (kind) {
+            .channels => {
+                rows = try p.channelRows(pos);
+                try cols.append(p.arena, .{ .name = if (has_alias and !ordinality) label.text else fname });
+            },
             .unnest => {
                 if (args.len == 1) {
                     rows = try p.call(pos, "xq_pg_rows_unnest", null, &.{args[0]});
-                    try cols.append(p.arena, .{ .name = if (has_alias and !ordinality) label.text else fname });
+                    try cols.append(p.arena, .{ .name = if (has_alias) label.text else fname });
                 } else {
                     var each: std.ArrayList(*Expr) = .empty;
                     for (args, 0..) |a, i| {
@@ -1799,11 +1957,11 @@ pub const Parser = struct {
             },
             .subscripts => {
                 rows = try p.call(pos, "xq_pg_rows_subscripts", null, &.{ args[0], args[1], if (args.len > 2) args[2] else try p.expr(pos, .{ .integer = "0" }) });
-                try cols.append(p.arena, .{ .name = if (has_alias and !ordinality) label.text else fname });
+                try cols.append(p.arena, .{ .name = if (has_alias) label.text else fname });
             },
             .re_matches, .re_split => {
                 rows = try p.regexpRows(pos, kind, args);
-                try cols.append(p.arena, .{ .name = if (has_alias and !ordinality) label.text else fname, .cast = if (kind == .re_matches) text_array else null });
+                try cols.append(p.arena, .{ .name = if (has_alias) label.text else fname, .cast = if (kind == .re_matches) text_array else null });
             },
             else => {
                 rows = try p.call(pos, "xq_pg_rows_expand", null, &.{ args[0], try p.expr(pos, .{ .integer = "0" }) });
@@ -1817,6 +1975,11 @@ pub const Parser = struct {
         const f = try p.new(tree.Func, .{ .name = .{ .text = "json_each", .pos = pos }, .args = try p.list(&.{rows}) });
         try p.srfs.put(p.arena, f, .{ .cols = cols.items });
         return .{ .source = .{ .func = f }, .alias = .{ .name = label } };
+    }
+
+    /// The rows of pg_listening_channels(): of an array (notify.zig).
+    fn channelRows(p: *Parser, pos: u32) Error!*Expr {
+        return p.call(pos, "xq_pg_rows_unnest", null, &.{try p.call(pos, "xq_pg_listening_channels", null, &.{})});
     }
 
     /// The rows of regexp_matches(s, p [, flags]) or
@@ -1903,7 +2066,12 @@ pub const Parser = struct {
         var cols: std.ArrayList(SrfCol) = .empty;
         for (found.items, 0..) |e, i| {
             const f = e.kind.func;
-            const kind = srfKind(f.name.text).?;
+            const kind = srfKind(f.name.text) orelse {
+                // generate_series() of timestamps (findSrfs()).
+                try rows.append(p.arena, try p.call(e.pos, dttz.series_name, null, f.args));
+                try cols.append(p.arena, .{ .name = f.name.text, .index = if (found.items.len > 1) @intCast(i) else null });
+                continue;
+            };
             switch (kind) {
                 .each, .records, .populate => return p.unsupported(e.pos, "a record-returning function in a select list"),
                 .re_matches, .re_split => {
@@ -1917,14 +2085,15 @@ pub const Parser = struct {
                     });
                     continue;
                 },
-                .unnest, .subscripts, .expand => {
+                .unnest, .subscripts, .expand, .channels => {
                     const n = f.args.len;
-                    if (!(if (kind == .subscripts) n == 2 or n == 3 else n == 1)) {
+                    if (!(if (kind == .subscripts) n == 2 or n == 3 else n == @intFromBool(kind != .channels))) {
                         return p.c.failState(f.name.pos, .of("42883"), "function {s} with {d} arguments does not exist", .{ f.name.text, n });
                     }
                     const zero = try p.expr(e.pos, .{ .integer = "0" });
                     const r = switch (kind) {
                         .unnest => try p.call(e.pos, "xq_pg_rows_unnest", null, &.{f.args[0]}),
+                        .channels => try p.channelRows(e.pos),
                         .subscripts => try p.call(e.pos, "xq_pg_rows_subscripts", null, &.{ f.args[0], f.args[1], if (n > 2) f.args[2] else zero }),
                         else => try p.call(e.pos, "xq_pg_rows_expand", null, &.{ f.args[0], try p.expr(e.pos, .{ .integer = "1" }) }),
                     };
@@ -1984,10 +2153,10 @@ pub const Parser = struct {
     }
 
     /// The set-returning calls in `e` (not in subqueries).
-    fn findSrfs(p: *Parser, e: *Expr, found: *std.ArrayList(*Expr)) Error!void {
+    pub fn findSrfs(p: *Parser, e: *Expr, found: *std.ArrayList(*Expr)) Error!void {
         if (e.kind == .func) {
             const f = e.kind.func;
-            if (f.dialect == null and f.over == null and srfKind(f.name.text) != null) {
+            if (f.dialect == null and f.over == null and (srfKind(f.name.text) != null or (eql(f.name.text, "generate_series") and seriesOfTimes(f.args)))) {
                 try found.append(p.arena, e);
                 return;
             }
@@ -2084,6 +2253,19 @@ pub const Parser = struct {
         return p.expr(lit.pos, .{ .blob = try std.fmt.allocPrint(p.arena, "{x}", .{b}) });
     }
 
+    /// The DEFAULT LOCALTIMESTAMP or LOCALTIME of a column of dates or
+    /// times is now()'s or CURRENT_TIME's, whose text sqlite3 reads
+    /// (dtcast.zig's defaultValue() says the session's).
+    fn currentDefault(p: *Parser, ty: types.TypeName, e: *Expr) Error!*Expr {
+        if (e.kind != .cast or e.kind.cast.mode != .func or ty.array) return e;
+        const now_ = e.kind.cast.e;
+        if (now_.kind != .func or !eql(now_.kind.func.name.text, "strftime")) return e;
+        const to = e.kind.cast.target_type;
+        if (std.mem.startsWith(u8, to, "timestamp") and (std.mem.startsWith(u8, ty.name, "timestamp") or eql(ty.name, "date") or std.mem.startsWith(u8, ty.name, "time"))) return now_;
+        if (std.mem.startsWith(u8, to, "time ") and std.mem.startsWith(u8, ty.name, "time ")) return p.call(e.pos, "current_time", null, &.{});
+        return e;
+    }
+
     /// A DEFAULT that is a string literal, of a column of a type that
     /// reads it (boolean 'f', integer '0', a date, an inet, an array ...):
     /// the value the type's input makes of it, computed now, as
@@ -2092,7 +2274,8 @@ pub const Parser = struct {
     /// constant the column stores (SQLite's ADD COLUMN takes no other).
     /// The types of a literal of their own (text, json, uuid, numeric,
     /// interval: jsonDefault() ...) keep it.
-    fn foldDefault(p: *Parser, ty: types.TypeName, e: *Expr) Error!*Expr {
+    fn foldDefault(p: *Parser, ty: types.TypeName, e_arg: *Expr) Error!*Expr {
+        const e = try p.currentDefault(ty, e_arg);
         // 1.5 of an integer column is its 2 (numeric's rounding).
         const number = if (e.kind == .unary and e.kind.unary.op == .neg) e.kind.unary.e else e;
         if (number.kind == .float and (eql(ty.name, "smallint") or eql(ty.name, "integer") or eql(ty.name, "bigint"))) {
@@ -2101,13 +2284,22 @@ pub const Parser = struct {
             const whole = try tree.expr(p.arena, number.pos, number.end, .{ .integer = try std.fmt.allocPrint(p.arena, "{d}", .{@as(i64, @intFromFloat(v))}) });
             return if (number == e) whole else tree.expr(p.arena, e.pos, e.end, .{ .unary = .{ .op = .neg, .e = whole } });
         }
-        if (e.kind != .string) return e;
         const ps = p.p orelse return e;
+        const col = @import("../../sql/types.zig").parse(.postgres, ty.name).logical;
+        if (!ty.array and dtcast.chosenDefault(e, col)) {
+            try @import("ddltype.zig").defaultExpr(ps, p.c.sql, p.arena, e, col);
+            return e;
+        }
+        if (e.kind != .string) return e;
         if (!ty.array) {
-            const own = [_][]const u8{ "text", "character varying", "character", "name", "json", "jsonb", "uuid", "numeric", "interval", "bytea" };
+            const own = [_][]const u8{ "text", "character varying", "character", "name", "json", "jsonb", "uuid", "numeric", "interval" };
             for (own) |n| if (eql(ty.name, n)) return e;
         }
         const cast = try p.castExpr(e.pos, e, ty);
+        // (In the session's zone.)
+        if (!ty.array) if (dtcast.defaultInput(col)) |f| {
+            cast.kind.cast.mode = .{ .func = f };
+        };
         const text = @import("../../ir/render.zig").expr(ps, p.c.sql, cast) catch return e;
         const db = ps.db;
         var q = catalog.Query.initFmt(db, "SELECT %s", &.{.{ .str = text }}) catch return e;
@@ -2140,6 +2332,40 @@ pub const Parser = struct {
     fn jsonbStored(p: *Parser, ty: types.TypeName, e: *Expr) Error!*Expr {
         if (ty.array or !eql(ty.name, "jsonb") or e.kind == .null) return e;
         return p.call(e.pos, "xq_pg_jsonb_bin", null, &.{e});
+    }
+
+    /// String literal `e` as a bytea: the blob constant of its bytes.
+    fn byteaConst(p: *Parser, pos: u32, e: *Expr) Error!*Expr {
+        return switch (try bytea.input(p.arena, e.kind.string)) {
+            .bytes => |b| tree.expr(p.arena, pos, e.end, .{ .blob = try std.fmt.allocPrint(p.arena, "{x}", .{b}) }),
+            .failed => |f| p.c.failState(e.pos, .{ .sqlstate = f.state }, "{s}", .{f.msg}),
+        };
+    }
+
+    /// String literal `e` as a bytea[]: its elements in hex (one no array
+    /// for the array's input to fail); the literals of an ARRAY[...], each
+    /// a bytea; another expression as it is.
+    fn byteaArray(p: *Parser, e: *Expr) Error!*Expr {
+        if (e.kind == .func and eql(e.kind.func.name.text, "xq_pg_array")) {
+            const args = try p.arena.dupe(*Expr, e.kind.func.args);
+            for (args) |*a| a.* = if (a.*.kind == .string) try p.byteaConst(a.*.pos, a.*) else if (a.*.kind == .func) try p.byteaArray(a.*) else a.*;
+            var f = e.kind.func;
+            f.args = args;
+            return tree.expr(p.arena, e.pos, e.end, .{ .func = f });
+        }
+        if (e.kind != .string) return e;
+        return switch (try bytea.arrayInput(p.arena, e.kind.string)) {
+            .text => |z| tree.expr(p.arena, e.pos, e.end, .{ .string = z }),
+            .failed => |f| p.c.failState(e.pos, .{ .sqlstate = f.state }, "{s}", .{f.msg}),
+            .malformed => e,
+        };
+    }
+
+    /// The DEFAULT (or generated value) of a bytea column: a string literal
+    /// its bytes, another expression as written.
+    fn byteaStored(p: *Parser, ty: types.TypeName, e: *Expr) Error!*Expr {
+        if (ty.array or !eql(ty.name, "bytea") or e.kind != .string) return e;
+        return p.byteaConst(e.pos, e);
     }
 
     /// The DEFAULT of a uuid column: a string literal (or its cast to
@@ -2274,7 +2500,7 @@ pub const Parser = struct {
     }
 
     /// `[AS] alias [(cols)]`.
-    fn alias(p: *Parser, allow_cols: bool) Error!?tree.Alias {
+    pub fn alias(p: *Parser, allow_cols: bool) Error!?tree.Alias {
         var name: Name = undefined;
         if (p.c.eatKw("as")) {
             name = try p.colId();
@@ -2597,8 +2823,8 @@ pub const Parser = struct {
                 try p.setFig(x, .{ .call = p.val(t) });
                 return x;
             },
-            // The session's zone, UTC.
-            .at_local => p.call(l.pos, "timezone", .postgres, &.{ try p.stringAt(l.pos, "UTC"), l }),
+            // The session's zone.
+            .at_local => p.call(l.pos, "timezone", .postgres, &.{l}),
             else => unreachable,
         };
     }
@@ -2761,16 +2987,19 @@ pub const Parser = struct {
                 if (strong) |n| try p.setFig(e, .{ .call = n });
             }
         }
-        if (std.mem.eql(u8, ty.name, "bytea") and !ty.array and e.kind == .string and std.mem.startsWith(u8, e.kind.string, "\\x")) {
-            const hex = e.kind.string[2..];
-            for (hex) |ch| if (!std.ascii.isHex(ch)) return p.c.failState(pos, .of("22023"), "invalid hexadecimal digit: \"{c}\"", .{ch});
-            if (hex.len % 2 != 0) return p.c.failState(pos, .of("22023"), "invalid hexadecimal data: odd number of digits", .{});
-            x = try p.expr(pos, .{ .blob = hex });
+        // 'x'::name is cut as an identifier is.
+        if (!ty.array and eql(ty.name, "name") and e.kind == .string and e.kind.string.len > 63) if (p.p) |ps| {
+            try p.readSchema();
+            e = try tree.expr(p.arena, e.pos, e.end, .{ .string = @import("longname.zig").read(ps.db, e.kind.string) });
+        };
+        if (std.mem.eql(u8, ty.name, "bytea") and !ty.array and e.kind == .string) {
+            x = try p.byteaConst(pos, e);
         } else if (ty.array) {
             // An array's text, read as its elements' type reads them
             // (array.zig): `'{1, 01}'::int[]` is `{1,1}`.
             if (!types.arrayElement(ty)) return p.typeError(ty, error.UnknownType);
             const name = try types.format(p.arena, ty);
+            if (eql(ty.name, "bytea")) e = try p.byteaArray(e);
             if (ty.labels) |labels| {
                 // Of an enum: each element one of the labels.
                 x = try enums.castTree(p.arena, e, .{ .name = ty.name, .labels = labels, .array = true });
@@ -2939,7 +3168,7 @@ pub const Parser = struct {
         };
     }
 
-    fn primary(p: *Parser) Error!*Expr {
+    pub fn primary(p: *Parser) Error!*Expr {
         const t = p.c.peek();
         switch (t.kind) {
             .integer => {
@@ -3046,7 +3275,7 @@ pub const Parser = struct {
                 p.c.skip();
                 p.c.skip();
             }
-            return p.callExpr(t.start, .{ .name = .{ .text = if (eql(w, "user")) "current_user" else w, .pos = t.start } });
+            return p.callExpr(t.start, .{ .name = .{ .text = if (eql(w, "user")) "current_user" else w, .pos = t.start }, .label = w });
         }
         // A typed literal: DATE '2024-01-01', INTERVAL '1 day' ...
         if (isTypeWord(w)) {
@@ -3192,10 +3421,21 @@ pub const Parser = struct {
             }
         };
         const b: B = .{ .p = p, .at = at };
-        const s1 = l.kind.row[0];
-        const s2 = r.kind.row[0];
-        const e1 = try b.end(s1, l.kind.row[1]);
-        const e2 = try b.end(s2, r.kind.row[1]);
+        // A literal is of the type of the others (`CASE WHEN FALSE THEN
+        // z ELSE '2024-01-01' END`), as PostgreSQL finds one function
+        // for the four.
+        var ends = [4]*Expr{ l.kind.row[0], l.kind.row[1], r.kind.row[0], r.kind.row[1] };
+        const typed: ?*Expr = for (ends) |x| {
+            if (x.kind != .string and x.kind != .null and !(x.kind == .cast and std.mem.startsWith(u8, x.kind.cast.target_type, "interval"))) break x;
+        } else null;
+        if (typed) |t| for (&ends) |*x| if (x.*.kind == .string) {
+            const lit = x.*;
+            x.* = try b.case(&.{ try b.lit(false), t }, lit);
+        };
+        const s1 = ends[0];
+        const s2 = ends[2];
+        const e1 = try b.end(s1, ends[1]);
+        const e2 = try b.end(s2, ends[3]);
         const lo1 = try b.lo(s1, e1);
         const hi1 = try b.hi(s1, e1);
         const lo2 = try b.lo(s2, e2);
@@ -3220,6 +3460,15 @@ pub const Parser = struct {
             return p.c.failState(s.pos, .of("3F000"), "schema \"{s}\" does not exist", .{s.text});
         };
         _ = try p.c.expect(.lparen);
+        // A function of an extension installed (extension.zig).
+        if (p.c.peek().kind == .rparen) if (try @import("extension.zig").function(p, name)) |real| {
+            p.c.skip();
+            if (eql(real, name.text)) {
+                const nil = try tree.expr(p.arena, name.pos, name.pos, .{ .string = "00000000-0000-0000-0000-000000000000" });
+                return p.finishCall(.{ .name = .{ .text = "xq_pg_uuid", .pos = name.pos }, .args = try p.arena.dupe(*Expr, &.{nil}), .label = name.text });
+            }
+            return p.finishCall(.{ .name = .{ .text = real, .pos = name.pos }, .label = name.text });
+        };
         var f: Call = .{ .name = name };
         const n = name.text;
         if (eql(n, "substring") or eql(n, "position") or eql(n, "extract")) f.label = n;
@@ -3631,14 +3880,11 @@ pub const Parser = struct {
                 .now => blk: {
                     if (c.args.len != 0) return p.c.failState(c.name.pos, .of("42883"), "function {s} does not exist", .{n});
                     const x = try p.now(pos);
-                    if (eql(n, "localtimestamp")) x.kind.func.result_type = "timestamp without time zone";
-                    break :blk x;
+                    break :blk if (eql(n, "localtimestamp")) try p.castExpr(pos, x, .{ .name = "timestamp without time zone", .pos = pos }) else x;
                 },
-                .localtime => blk: {
-                    const x = try p.call(pos, "current_time", null, &.{});
-                    x.kind.func.result_type = "time without time zone";
-                    break :blk x;
-                },
+                .localtime => try p.castExpr(pos, try p.now(pos), .{ .name = "time without time zone", .pos = pos }),
+                // (dtcast.zig makes it the session's.)
+                .current => try p.call(pos, n, null, &.{}),
                 .current_user => try p.call(pos, "current_user", .postgres, &.{}),
                 .current_database => try p.call(pos, "current_database", .postgres, &.{}),
                 .date_part => try p.datePart(pos, c),
@@ -3654,7 +3900,13 @@ pub const Parser = struct {
                 // and pg_get_expr() write it.
                 const arg = c.args[0];
                 const lit = if (arg.kind == .cast and eql(arg.kind.cast.target_type, "regclass")) arg.kind.cast.e else arg;
-                if (lit.kind == .string) c.args[0] = try p.sequenceArg(lit);
+                if (lit.kind == .string) c.args[0] = try p.sequenceArg(lit) else if (!p.stored) {
+                    // Known when it runs: a parameter, the result of
+                    // pg_get_serial_sequence().
+                    c.args[0] = try p.expr(arg.pos, .{ .func = try p.new(tree.Func, .{ .name = .{ .text = "xq_pg_sequence_name", .pos = arg.pos }, .dialect = .postgres, .args = try p.arena.dupe(*Expr, &.{arg}) }) });
+                }
+                const temp = c.args[0].kind == .string and !eql(catalog.sequence.schemaOf(c.args[0].kind.string), "main");
+                if (!eql(mapped, "currval") and !temp) p.advances = true;
             }
             const f = try p.new(tree.Func, .{
                 .name = name,
@@ -3741,7 +3993,7 @@ pub const Parser = struct {
     /// DAY TO MINUTE, DAY TO SECOND[(p)], HOUR TO MINUTE, HOUR TO
     /// SECOND[(p)], MINUTE TO SECOND[(p)]: ty.fields, the precision
     /// ty.mods.
-    fn intervalFields(p: *Parser, ty: *types.TypeName) Error!void {
+    pub fn intervalFields(p: *Parser, ty: *types.TypeName) Error!void {
         const iv_words = [_][]const u8{ "year", "month", "day", "hour", "minute", "second" };
         const first = p.c.peek();
         const a = for (iv_words) |w| {
@@ -4172,10 +4424,16 @@ pub const Parser = struct {
         };
     }
 
-    fn update(p: *Parser, with: ?*tree.With) Error!*tree.Update {
+    /// UPDATE; the statement (its WITH) starts at `start`. One whose
+    /// RETURNING names a column of its FROM is left in p.merge too
+    /// (dml.fromReturning()).
+    fn update(p: *Parser, with: ?*tree.With, start: u32, top: bool) Error!*tree.Update {
         const pos = p.c.advance().start; // UPDATE
         _ = p.c.eatKw("only");
-        const rel = try p.relation(try p.qname());
+        const name_at = p.c.peek().start;
+        const name = try p.qname();
+        const name_end = p.c.prev().end;
+        const rel = try p.relation(name);
         var u: tree.Update = .{ .with = with, .table = rel.q, .alias = rel.alias, .sets = &.{}, .pos = pos };
         _ = p.c.eatOp("*");
         if (p.c.eatKw("as")) {
@@ -4188,25 +4446,54 @@ pub const Parser = struct {
             }
         }
         try p.c.expectKw("set");
+        const set_at = p.c.peek().start;
         u.sets = try p.setList();
+        const set_end = p.c.prev().end;
         try p.setColumns(u.table, rel.alias orelse u.table.name, u.sets);
-        if (p.c.eatKw("from")) u.from = try p.targetFromList();
+        var from_text: []const u8 = "";
+        if (p.c.eatKw("from")) {
+            const at = p.c.peek().start;
+            u.from = try p.targetFromList();
+            from_text = p.c.sql[at..p.c.prev().end];
+        }
+        const where_at = p.c.peekAt(1).start;
+        const current = p.c.isKw("where") and p.c.isKwAt(1, "current") and p.c.isKwAt(2, "of");
         if (p.c.eatKw("where")) {
             u.where = if (p.c.isKw("current") and p.c.isKwAt(1, "of")) try @import("cursor.zig").currentOf(p, rel.q, u.alias) else try p.expr0();
         }
         if (p.c.eatKw("returning")) {
             u.returning_pos = p.c.prev().start;
+            const where_end = p.c.prev().start;
             u.returning = try p.returningList(rel.q, if (u.alias) |a| a.text else rel.q.name.text);
+            if (u.from.len > 0 and !current) if (try dml.fromReturning(p, .{
+                .as = .update,
+                .with = with,
+                .with_text = if (with != null and top) p.c.sql[start..pos] else "",
+                .target = rel.q,
+                .target_text = p.c.sql[name_at..name_end],
+                .alias = if (u.alias) |a| a.text else name.name.text,
+                .source = u.from[0],
+                .source_text = from_text,
+                .source_alias = "",
+                .on_text = if (u.where != null) p.c.sql[where_at..where_end] else "true",
+                .returning = u.returning,
+                .returning_pos = u.returning_pos,
+                .pos = pos,
+            }, u.from, .{ .update = p.c.sql[set_at..set_end] }, u.sets)) return p.new(tree.Update, u);
         }
         try viewdml.update(p, &u);
         return p.new(tree.Update, u);
     }
 
-    fn delete(p: *Parser, with: ?*tree.With) Error!*tree.Delete {
+    /// DELETE, as update() UPDATE.
+    fn delete(p: *Parser, with: ?*tree.With, start: u32, top: bool) Error!*tree.Delete {
         const pos = p.c.advance().start; // DELETE
         try p.c.expectKw("from");
         _ = p.c.eatKw("only");
-        const rel = try p.relation(try p.qname());
+        const name_at = p.c.peek().start;
+        const name = try p.qname();
+        const name_end = p.c.prev().end;
+        const rel = try p.relation(name);
         var d: tree.Delete = .{ .with = with, .table = rel.q, .alias = rel.alias, .pos = pos };
         _ = p.c.eatOp("*");
         if (p.c.eatKw("as")) {
@@ -4218,13 +4505,36 @@ pub const Parser = struct {
                 d.alias = .{ .text = p.val(a), .pos = a.start };
             }
         }
-        if (p.c.eatKw("using")) d.using = try p.targetFromList();
+        var from_text: []const u8 = "";
+        if (p.c.eatKw("using")) {
+            const at = p.c.peek().start;
+            d.using = try p.targetFromList();
+            from_text = p.c.sql[at..p.c.prev().end];
+        }
+        const where_at = p.c.peekAt(1).start;
+        const current = p.c.isKw("where") and p.c.isKwAt(1, "current") and p.c.isKwAt(2, "of");
         if (p.c.eatKw("where")) {
             d.where = if (p.c.isKw("current") and p.c.isKwAt(1, "of")) try @import("cursor.zig").currentOf(p, rel.q, d.alias) else try p.expr0();
         }
         if (p.c.eatKw("returning")) {
             d.returning_pos = p.c.prev().start;
+            const where_end = p.c.prev().start;
             d.returning = try p.returningList(rel.q, if (d.alias) |a| a.text else rel.q.name.text);
+            if (d.using.len > 0 and !current) if (try dml.fromReturning(p, .{
+                .as = .delete,
+                .with = with,
+                .with_text = if (with != null and top) p.c.sql[start..pos] else "",
+                .target = rel.q,
+                .target_text = p.c.sql[name_at..name_end],
+                .alias = if (d.alias) |a| a.text else name.name.text,
+                .source = d.using[0],
+                .source_text = from_text,
+                .source_alias = "",
+                .on_text = if (d.where != null) p.c.sql[where_at..where_end] else "true",
+                .returning = d.returning,
+                .returning_pos = d.returning_pos,
+                .pos = pos,
+            }, d.using, .delete, &.{})) return p.new(tree.Delete, d);
         }
         try viewdml.deleteFrom(p, &d);
         return p.new(tree.Delete, d);
@@ -4379,8 +4689,8 @@ pub const Parser = struct {
             var s: tree.CreateSequence = .{ .name = undefined };
             s.if_not_exists = try p.c.ifNotExists();
             const q = try p.qname();
-            const t = try p.createTarget(q, false);
-            if (!eql(t.db, "main")) return p.c.fail(q.schema.?.pos, "xqlite: sequences are only supported in public and in schemas of CREATE SCHEMA", .{});
+            var t = try p.createTarget(q, temp);
+            if (eql(t.db, "temp")) t = try p.tempSequence(q.name) else if (!eql(t.db, "main")) return p.c.fail(q.schema.?.pos, "xqlite: sequences are only supported in public, in schemas of CREATE SCHEMA and in pg_temp", .{});
             s.name = .{ .name = .{ .text = t.name, .pos = q.name.pos } };
             var more: SeqMore = .{};
             s.opts = try p.seqOptions(&more);
@@ -4461,6 +4771,22 @@ pub const Parser = struct {
         return o;
     }
 
+    /// Whether `(a, b) AS` follows: the names of the columns of a CREATE
+    /// TABLE AS, no definitions.
+    fn namesThenAs(p: *Parser) bool {
+        if (p.c.peek().kind != .lparen) return false;
+        var i: usize = 1;
+        while (true) : (i += 2) {
+            const t = p.c.peekAt(i);
+            if (t.kind != .word and t.kind != .quoted_ident) return false;
+            switch (p.c.peekAt(i + 1).kind) {
+                .comma => {},
+                .rparen => return p.c.isKwAt(i + 2, "as"),
+                else => return false,
+            }
+        }
+    }
+
     fn createTable(p: *Parser, temp_arg: bool) Error!*tree.CreateTable {
         p.c.skip(); // TABLE
         const if_not_exists = try p.c.ifNotExists();
@@ -4478,10 +4804,16 @@ pub const Parser = struct {
             .strict = true,
         };
         const table = q.name.text;
+        const names: []const Name = if (p.namesThenAs()) try p.parenNameList() else &.{};
         if (p.c.eatKw("as")) {
+            const start = p.c.peek().start;
+            p.top_with = true;
             ct.as_select = try p.select();
+            p.top_with = false;
+            if (p.select_into) |x| return p.c.failState(x.pos, .of("42601"), "SELECT ... INTO is not allowed here", .{});
+            p.create_as = .{ .query = p.c.sql[start..p.c.prev().end], .cols = names };
             if (p.c.eatKw("with")) {
-                _ = p.c.eatKw("no");
+                p.create_as.?.data = !p.c.eatKw("no");
                 try p.c.expectKw("data");
             }
             return p.new(tree.CreateTable, ct);
@@ -4526,7 +4858,7 @@ pub const Parser = struct {
         ct.columns = cols.items;
         ct.constraints = cons.items;
         // The identity sequences are in the table's schema.
-        if (dest.mangled) for (ct.columns) |c| for (c.constraints) |*cc| if (cc.kind == .identity) {
+        if (dest.mangled) for (ct.columns) |c| for (c.constraints) |*cc| if (cc.kind == .identity and cc.kind.identity.named != .qualified) {
             cc.kind.identity.sequence = try std.fmt.allocPrint(p.arena, "{s}{s}", .{ prefixOf(dest), cc.kind.identity.sequence });
         };
         // Storage options are ignored.
@@ -4548,9 +4880,14 @@ pub const Parser = struct {
         return p.new(tree.CreateTable, ct);
     }
 
+    /// SEQUENCE NAME of an identity column.
+    const SequenceName = struct { name: []const u8, qualified: bool };
+
     /// A column constraint as written.
     const RawConstraint = struct {
         name: ?Name = null,
+        /// Of a DEFAULT: PostgreSQL's text of it (defaults.zig).
+        shown: ?defaults.Shown = null,
         kind: union(enum) {
             not_null,
             null,
@@ -4559,7 +4896,7 @@ pub const Parser = struct {
             primary_key,
             unique,
             references: tree.Ref,
-            identity: struct { always: bool, opts: tree.SeqOpts },
+            identity: struct { always: bool, opts: tree.SeqOpts, sequence: ?SequenceName = null },
             /// GENERATED ALWAYS AS (expr) STORED
             generated: *Expr,
         },
@@ -4604,7 +4941,9 @@ pub const Parser = struct {
                 _ = try p.c.expect(.rparen);
                 _ = try p.c.optKws(&.{ "no", "inherit" });
             } else if (p.c.eatKw("default")) {
+                const at = p.c.mark();
                 cc.kind = .{ .default = try p.otherExpr() };
+                cc.shown = try defaults.shown(p, ty, at, p.c.prev().end);
             } else if (p.c.eatKw("unique")) {
                 try p.nullsDistinct();
                 cc.kind = .unique;
@@ -4620,14 +4959,18 @@ pub const Parser = struct {
                 try p.c.expectKw("as");
                 if (p.c.eatKw("identity")) {
                     var opts: tree.SeqOpts = .{};
+                    var sequence: ?SequenceName = null;
                     if (p.c.peek().kind == .lparen) {
                         p.c.skip();
                         var more: SeqMore = .{};
                         opts = try p.seqOptions(&more);
-                        if (more.name) |q| return p.c.failState(q.name.pos, .of("0A000"), "SEQUENCE NAME of a column of CREATE TABLE is not supported", .{});
+                        if (more.name) |q| sequence = .{
+                            .name = if (q.schema == null) q.name.text else (try p.createTarget(q, false)).name,
+                            .qualified = q.schema != null,
+                        };
                         _ = try p.c.expect(.rparen);
                     }
-                    cc.kind = .{ .identity = .{ .always = always, .opts = opts } };
+                    cc.kind = .{ .identity = .{ .always = always, .opts = opts, .sequence = sequence } };
                 } else {
                     if (!always) return p.c.syntaxError();
                     _ = try p.c.expect(.lparen);
@@ -4711,6 +5054,10 @@ pub const Parser = struct {
             if (identity) |x| {
                 id.always = x.always;
                 id.opts = x.opts;
+                if (x.sequence) |z| {
+                    id.sequence = z.name;
+                    id.named = if (z.qualified) .qualified else .bare;
+                }
             }
             // The range of the column's type bounds the sequence.
             if (id.opts.max == null and (id.opts.increment orelse 1) > 0) {
@@ -4729,14 +5076,14 @@ pub const Parser = struct {
                     .name = cname,
                     .kind = .{ .check = e },
                 }),
-                .default => |e| try cons.append(p.arena, .{ .name = cname, .kind = .{ .default = try p.numericStored(ty, try p.uuidDefault(ty, try p.jsonDefault(ty, try p.foldDefault(ty, e))), true) } }),
+                .default => |e| try cons.append(p.arena, .{ .name = cname, .shown = if (cc.shown) |x| x.text else null, .kind = .{ .default = try p.numericStored(ty, try p.uuidDefault(ty, try p.jsonDefault(ty, try p.foldDefault(ty, try p.byteaStored(ty, if (cc.shown != null and defaults.converted(cc.shown.?, ty)) try p.castExpr(e.pos, e, ty) else e)))), true) } }),
                 .primary_key => try cons.append(p.arena, .{ .name = cname, .kind = .{ .primary_key = .{} } }),
                 .unique => try cons.append(p.arena, .{ .name = cname, .kind = .unique }),
                 .references => |r| try cons.append(p.arena, .{ .name = cname, .kind = .{ .references = r } }),
-                .generated => |e| try cons.append(p.arena, .{ .name = cname, .kind = .{ .generated = .{ .e = try p.numericStored(ty, try p.jsonbStored(ty, e), false), .stored = true } } }),
+                .generated => |e| try cons.append(p.arena, .{ .name = cname, .kind = .{ .generated = .{ .e = try p.numericStored(ty, try p.jsonbStored(ty, try p.byteaStored(ty, e)), false), .stored = true } } }),
             }
         }
-        if (collate) |c| try cons.append(p.arena, .{ .kind = .{ .collate = collationName(c.text) } });
+        if (collate) |c| if (!eql(c.text, "default")) try cons.append(p.arena, .{ .kind = .{ .collate = collationName(c.text) } });
         if (try p.typeCheck(name, ty, info)) |check| try cons.append(p.arena, check);
         return .{ .name = name, .type = info.storage, .decl_type = try types.format(p.arena, ty), .constraints = cons.items };
     }
@@ -4906,11 +5253,14 @@ pub const Parser = struct {
             const head = rel.q.name.text[0 .. rel.q.name.text.len - bare.text.len];
             ci.name.name.text = try std.fmt.allocPrint(p.arena, "{s}{s}", .{ head, ci.name.name.text });
         };
+        const indexopts = @import("indexopts.zig");
+        var opts: indexopts.Options = .{};
+        var options: std.ArrayList(indexopts.Item) = .empty;
         if (p.c.eatKw("using")) {
             const m = try p.anyName();
             // gin (and hash) indexes are B-tree indexes of the same
             // columns: they serve equality, not @> or ?.
-            if (!eql(m.text, "btree") and !eql(m.text, "gin") and !eql(m.text, "hash")) return p.c.failState(m.pos, .of("0A000"), "index method \"{s}\" is not supported", .{m.text});
+            opts.method = std.meta.stringToEnum(indexopts.Method, m.text) orelse return p.c.failState(m.pos, .of("0A000"), "index method \"{s}\" is not supported", .{m.text});
         }
         _ = try p.c.expect(.lparen);
         var items: std.ArrayList(tree.IndexItem) = .empty;
@@ -4926,16 +5276,31 @@ pub const Parser = struct {
                 item.name = n;
             };
             // An operator class.
-            if (p.c.peek().kind == .word and !p.c.peek().isReserved() and !p.c.isKw("nulls")) p.c.skip();
-            if (p.c.eatKw("desc")) item.desc = true else _ = p.c.eatKw("asc");
-            if (p.c.eatKw("nulls")) {
-                if (!p.c.eatKw("first")) try p.c.expectKw("last");
+            // ("C" is BINARY in the schema.)
+            var opt: indexopts.Item = .{ .collation = if (item.collate) |z| (if (std.ascii.eqlIgnoreCase(z, "binary")) "C" else null) else null };
+            const t = p.c.peek();
+            if ((t.kind == .word and !t.isReserved() and !p.c.isKw("nulls")) or t.kind == .quoted_ident) {
+                const class = try p.qname();
+                opt.class = class.name.text;
             }
+            if (p.c.eatKw("desc")) {
+                item.desc = true;
+                opt.ordered = true;
+            } else opt.ordered = p.c.eatKw("asc");
+            if (p.c.eatKw("nulls")) {
+                const first = p.c.eatKw("first");
+                if (!first) try p.c.expectKw("last");
+                // (DESC puts nulls first, ASC last, without it.)
+                if (first != item.desc) opt.nulls_first = first;
+            }
+            try options.append(p.arena, opt);
             try items.append(p.arena, item);
             if (!p.c.eat(.comma)) break;
         }
         _ = try p.c.expect(.rparen);
         ci.items = items.items;
+        opts.items = options.items;
+        ci.note = try indexopts.text(p, opts, ci.unique);
         if (p.c.eatKw("include")) _ = try p.parenNameList();
         try p.nullsDistinct();
         if (p.c.eatKw("with")) {
@@ -4954,7 +5319,7 @@ pub const Parser = struct {
         var found = try p.unqualified(n, kind);
         for ([_]Lookup{ .relation, .index, .sequence }) |k| {
             if (found != .keep or k == kind) continue;
-            if (p.p) |ps| if (objectExists(ps.db, kind, "main", n.text) or objectExists(ps.db, kind, "temp", n.text)) break;
+            if (p.p) |ps| if (objectExists(ps.db, kind, "main", n.text) or (kind != .sequence and objectExists(ps.db, kind, "temp", n.text))) break;
             found = try p.unqualified(n, k);
         }
         return found;
@@ -4995,8 +5360,9 @@ pub const Parser = struct {
                         error.NoSuchSchema => break :blk .{ .schema = s, .name = .{ .text = try nsp.mangle(p.arena, s.text, q.name.text), .pos = q.name.pos } },
                     };
                 };
-                const x = try p.qualified(s, q.name);
-                if (d.kind == .sequence and !eql(x.db, "main")) return p.c.failState(s.pos, .of("42704"), "sequence \"{s}\" does not exist", .{q.name.text});
+                var x = try p.qualified(s, q.name);
+                if (d.kind == .sequence and eql(x.db, "temp")) x = try p.tempSequence(q.name);
+                if (d.kind == .sequence and !eql(x.db, "main") and !eql(x.db, "temp")) return p.c.failState(s.pos, .of("42704"), "sequence \"{s}\" does not exist", .{q.name.text});
                 break :blk .{ .schema = .{ .text = x.db, .pos = s.pos }, .name = .{ .text = x.name, .pos = q.name.pos } };
             } else switch (try p.dropped(q.name, kind)) {
                 .keep => .{ .name = q.name },
@@ -5185,11 +5551,13 @@ pub const Parser = struct {
         const at = p.c.peek().start;
         if (p.c.eatKw("set")) {
             if (p.c.eatKw("default")) {
+                const from = p.c.mark();
                 const e = try p.otherExpr();
+                const to = p.c.prev().end;
                 // As a DEFAULT of the column's type (columnDef()).
                 const tq = table orelse return .{ .set_default = .{ .kind = .{ .default = e } } };
                 const ty = try p.columnType(tq, name.text) orelse return .{ .set_default = .{ .kind = .{ .default = e } } };
-                const raw = [_]RawConstraint{.{ .kind = .{ .default = e } }};
+                const raw = [_]RawConstraint{.{ .kind = .{ .default = e }, .shown = try defaults.shown(p, ty, from, to) }};
                 const def = try p.resolveColumn(bare, name, ty, null, &raw);
                 for (def.constraints) |cc| if (cc.kind == .default) return .{ .set_default = cc };
                 unreachable;
@@ -5246,7 +5614,36 @@ pub const Parser = struct {
             names[0] = name;
             break :blk try tree.expr(p.arena, pos, pos, .{ .column = names });
         };
-        return .{ .set_type = .{ .def = def, .using = try p.castExpr(using.pos, using, ty), .written = written } };
+        return .{ .set_type = .{ .def = def, .using = try p.numericStored(ty, try p.jsonbStored(ty, try p.castExpr(using.pos, using, ty)), false), .written = written } };
+    }
+
+    /// The default of a column whose type becomes `decl`: `text`
+    /// (PostgreSQL's of the one it has) as a DEFAULT of the new type, once
+    /// convertible() says that the expression's value may be assigned to
+    /// it. Null for a text this parser does not read.
+    pub fn defaultOfType(a: Allocator, d: *ddl.Ddl, text: []const u8, name: []const u8, decl: []const u8) @import("ddlcheck.zig").Error!?tree.ColConstraint {
+        return defaultRead(a, d, text, name, decl) catch |err| switch (err) {
+            error.ParseFailed => null,
+            else => |e| e,
+        };
+    }
+
+    fn defaultRead(a: Allocator, d: *ddl.Ddl, text: []const u8, name: []const u8, decl: []const u8) (Error || @import("ddlcheck.zig").Error)!?tree.ColConstraint {
+        var tp = try Parser.init(a, try a.dupeSentinel(u8, decl, 0), 0, null, .{});
+        var ty = try tp.typeName();
+        var sub = try Parser.init(a, try a.dupeSentinel(u8, text, 0), 0, null, .{});
+        sub.p = d.l.p;
+        try sub.userType(&ty);
+        var e = try sub.expr0();
+        if (sub.c.peek().kind != .eof) return null;
+        if (!try @import("ddlcheck.zig").convertible(d, name, e, decl)) e = try sub.castExpr(e.pos, e, ty);
+        const raw = [_]RawConstraint{.{ .kind = .{ .default = e }, .shown = .{ .text = text, .ty = "" } }};
+        const def = try sub.resolveColumn("", .{ .text = "", .pos = 0 }, ty, null, &raw);
+        for (def.constraints) |cc| if (cc.kind == .default) {
+            try @import("ddltype.zig").ofDefault(d.l.p, sub.c.sql, a, cc.kind.default);
+            return cc;
+        };
+        return null;
     }
 
     /// The declared type of column `col` of `table` (the catalog's), null
@@ -5263,26 +5660,6 @@ pub const Parser = struct {
         var ty = sub.typeName() catch return null;
         try p.userType(&ty);
         return ty;
-    }
-
-    fn truncate(p: *Parser) Error!*tree.Truncate {
-        p.c.skip();
-        _ = p.c.eatKw("table");
-        _ = p.c.eatKw("only");
-        const q = try p.qname();
-        _ = p.c.eatOp("*");
-        if (p.c.eat(.comma)) return p.c.failState(p.c.peek().start, .of("0A000"), "TRUNCATE of several tables is not supported", .{});
-        var t: tree.Truncate = .{ .table = (try p.relation(q)).q };
-        if (p.p) |ps| {
-            try p.readSchema();
-            if (build.findTable(ps.db, t.table.name.text, if (t.table.schema) |s| s.text else null)) |tab| if (tab.isView())
-                return p.c.failState(null, .of("42809"), "\"{s}\" is not a table", .{q.name.text});
-        }
-        if (try p.c.optKws(&.{ "restart", "identity" })) {
-            t.restart_identity = true;
-        } else if (p.c.eatKw("continue")) try p.c.expectKw("identity");
-        _ = p.c.eatKw("cascade") or p.c.eatKw("restrict");
-        return p.new(tree.Truncate, t);
     }
 };
 
@@ -5314,7 +5691,38 @@ pub const SrfCol = struct {
 
 pub const Srf = struct { cols: []SrfCol };
 
-const SrfKind = enum { each, elements, keys, path, records, populate, unnest, subscripts, expand, re_matches, re_split };
+/// Whether generate_series(`args`) is of timestamps, not of numbers: its
+/// step an interval, or a start or stop of a date or time, as far as the
+/// text says (srftype.zig refuses the others the types tell).
+fn seriesOfTimes(args: []const *Expr) bool {
+    if (args.len != 3 and args.len != 4) return false;
+    return args.len == 4 or intervalText(args[2]) or momentText(args[0]) or momentText(args[1]);
+}
+
+fn intervalText(e: *const Expr) bool {
+    return switch (e.kind) {
+        .string => |z| if (std.fmt.parseFloat(f64, std.mem.trim(u8, z, " "))) |_| false else |_| true,
+        .cast => |c| std.mem.startsWith(u8, c.target_type, "interval"),
+        .unary => |u| intervalText(u.e),
+        .binary => |b| intervalText(b.l) or intervalText(b.r),
+        .div => |d| intervalText(d.l),
+        .func => |f| eql(f.name.text, "make_interval") or std.mem.startsWith(u8, f.name.text, "justify_"),
+        else => false,
+    };
+}
+
+fn momentText(e: *const Expr) bool {
+    return switch (e.kind) {
+        .cast => |c| std.mem.startsWith(u8, c.target_type, "timestamp") or eql(c.target_type, "date"),
+        .binary => |b| momentText(b.l) or momentText(b.r),
+        .func => |f| if (std.mem.startsWith(u8, f.result_type, "timestamp")) true else for ([_][]const u8{ "current_date", "date_trunc", "make_date", "make_timestamp", "make_timestamptz", "to_timestamp", "date_bin", "date_add", "date_subtract", "xq_pg_at_time_zone", "timezone" }) |n| {
+            if (eql(f.name.text, n)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+const SrfKind = enum { each, elements, keys, path, records, populate, unnest, subscripts, expand, re_matches, re_split, channels };
 
 /// The set-returning functions of arrays.
 fn arraySrfKind(q: QName) ?SrfKind {
@@ -5327,6 +5735,7 @@ fn arraySrfKind(q: QName) ?SrfKind {
     if (eql(n, "generate_subscripts")) return .subscripts;
     if (eql(n, "regexp_matches")) return .re_matches;
     if (eql(n, "regexp_split_to_table")) return .re_split;
+    if (eql(n, "pg_listening_channels")) return .channels;
     return null;
 }
 
@@ -5344,6 +5753,7 @@ fn srfKind(name: []const u8) ?SrfKind {
         .{ "jsonb_populate_recordset", .populate }, .{ "unnest", .unnest },
         .{ "generate_subscripts", .subscripts },    .{ "_pg_expandarray", .expand },
         .{ "regexp_matches", .re_matches },         .{ "regexp_split_to_table", .re_split },
+        .{ "pg_listening_channels", .channels },
     });
     return map.get(name);
 }
@@ -5388,12 +5798,12 @@ fn isFuncNameKeyword(w: []const u8) bool {
 }
 
 /// Whether SQLite database `db_name` has an object `name` of kind `kind`
-/// (sequences are all in main).
+/// (a temporary sequence: its name with temp_prefix).
 fn objectExists(db: *int.Sqlite3, kind: Parser.Lookup, db_name: []const u8, name: []const u8) bool {
     return switch (kind) {
         .relation => build.findTable(db, name, db_name) != null,
         .index => build.findIndex(db, name, db_name) != null,
-        .sequence => eql(db_name, "main") and @import("ddl.zig").sequenceExists(db, name),
+        .sequence => eql(db_name, catalog.sequence.schemaOf(name)) and @import("ddl.zig").sequenceExists(db, name),
     };
 }
 
@@ -5433,7 +5843,7 @@ fn canonicalType(w: []const u8) []const u8 {
 }
 
 fn takesMods(name: []const u8) bool {
-    const names = [_][]const u8{ "character varying", "character", "numeric", "float", "timestamp", "time", "interval", "bit", "bit varying" };
+    const names = [_][]const u8{ "character varying", "character", "numeric", "float", "timestamp", "time", "timestamp with time zone", "time with time zone", "interval", "bit", "bit varying" };
     for (names) |n| if (eql(n, name)) return true;
     return false;
 }
@@ -5465,7 +5875,7 @@ pub fn regexOperator(op: []const u8) ?RegexOp {
 /// else: now() and its synonyms (no arguments), localtime,
 /// current_role/session_user (current_user()), current_catalog
 /// (current_database()), date_part().
-const SpecialFunc = enum { now, localtime, current_user, current_database, date_part };
+const SpecialFunc = enum { now, current, localtime, current_user, current_database, date_part };
 
 /// The parameters of a built-in function that takes arguments by name,
 /// the last `defaults` of them with a default (0).
@@ -5489,7 +5899,8 @@ fn specialFunc(name: []const u8) ?SpecialFunc {
         .{ "statement_timestamp", .now },   .{ "clock_timestamp", .now },
         .{ "localtime", .localtime },       .{ "current_role", .current_user },
         .{ "session_user", .current_user }, .{ "current_catalog", .current_database },
-        .{ "date_part", .date_part },
+        .{ "date_part", .date_part },       .{ "current_date", .current },
+        .{ "current_time", .current },
     });
     return map.get(name);
 }

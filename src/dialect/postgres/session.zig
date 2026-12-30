@@ -4,6 +4,8 @@
 //!    CREATE SCHEMA AUTHORIZATION role, DROP SCHEMA [IF EXISTS] a [, b]
 //!    [CASCADE | RESTRICT]: the registry and mangled objects of
 //!    src/catalog/schema.zig (the parser resolves names into them);
+//!  - SET TRANSACTION modes, SET SESSION CHARACTERISTICS AS TRANSACTION
+//!    modes: transaction_* and default_transaction_* (txn.zig);
 //!  - SET [SESSION] name {TO | =} value [, ...] | DEFAULT, SET SCHEMA
 //!    'x', SET TIME ZONE x, RESET name | ALL, SHOW name | ALL (and SHOW
 //!    TRANSACTION ISOLATION LEVEL, SESSION AUTHORIZATION): the parameters
@@ -33,6 +35,8 @@ const api = @import("../../vdbe/api.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
 const parser = @import("parser.zig");
 const state = @import("state.zig");
+const txn = @import("txn.zig");
+const timeout = @import("timeout.zig");
 const main_mod = @import("../../sql/main.zig");
 
 const Parser = parser.Parser;
@@ -48,6 +52,7 @@ pub fn statement(ps: *Parser) Error!bool {
     const t = ps.c.peek();
     const p = ps.p.?;
     if (try @import("enums.zig").statement(ps)) return true;
+    if (try @import("rename.zig").statement(ps)) return true;
     if (try @import("sequences.zig").statement(ps)) return true;
     if (try @import("matview.zig").statement(ps)) return true;
     if (t.isKw("create") and ps.c.isKwAt(1, "schema")) {
@@ -65,11 +70,7 @@ pub fn statement(ps: *Parser) Error!bool {
         try set(ps);
         return true;
     }
-    if (t.isKw("drop") and ps.c.isKwAt(1, "extension")) {
-        ir.stmt.command(p, .{ .verb = .drop, .object = "EXTENSION" });
-        try dropExtension(ps);
-        return true;
-    }
+    if (try @import("extension.zig").statement(ps)) return true;
     if (t.isKw("show")) {
         ir.stmt.command(p, .{ .verb = .show });
         try show(ps);
@@ -205,23 +206,6 @@ fn createSchema(ps: *Parser) Error!void {
     if (p.n_err > 0) return error.Failed;
 }
 
-/// DROP EXTENSION [IF EXISTS] name, ...: none is installed but plpgsql
-/// (pg_extension), which cannot be dropped here.
-fn dropExtension(ps: *Parser) Error!void {
-    ps.c.skip(); // DROP
-    ps.c.skip(); // EXTENSION
-    const if_exists = try ps.c.ifExists();
-    const names = try ps.nameList();
-    if (ps.c.eatKw("cascade")) {} else _ = ps.c.eatKw("restrict");
-    if (ps.c.peek().kind != .eof) return ps.c.syntaxError();
-    const p = ps.p.?;
-    for (names) |n| {
-        if (std.mem.eql(u8, n.text, "plpgsql")) return ps.c.failState(n.pos, .of("0A000"), "xqlite: extension \"plpgsql\" cannot be dropped", .{});
-        if (!if_exists) return ps.c.failState(n.pos, .of("42704"), "extension \"{s}\" does not exist", .{n.text});
-        ddl.notice(p, "00000", "extension \"{s}\" does not exist, skipping", .{n.text});
-    }
-}
-
 fn dropSchema(ps: *Parser) Error!void {
     ps.c.skip(); // DROP
     ps.c.skip(); // SCHEMA
@@ -318,6 +302,91 @@ pub const Check = union(enum) {
     /// A Boolean (parse_bool(): on, off, true, no, 1 ...): SHOW prints
     /// on or off.
     boolean,
+    /// client_encoding: text goes to the client as it is stored, UTF-8
+    /// (or SQL_ASCII, no conversion). Another encoding is refused, not
+    /// taken without the conversion.
+    encoding,
+    /// DateStyle: a list of an output style and the order of the fields.
+    /// Dates are written ISO only; another style is refused.
+    datestyle,
+    /// A time in milliseconds, or with its unit (timeout.parse()): SHOW
+    /// prints it in the largest unit it is whole in.
+    ms,
+    /// A time zone (zoneValue()): SHOW prints its name as the database
+    /// writes it.
+    zone,
+};
+
+/// The other encodings PostgreSQL knows a client may have.
+const other_encodings = [_][]const u8{
+    "BIG5",       "EUC_CN",        "EUC_JP",     "EUC_JIS_2004",   "EUC_KR",  "EUC_TW",  "GB18030", "GBK",
+    "ISO_8859_5", "ISO_8859_6",    "ISO_8859_7", "ISO_8859_8",     "JOHAB",   "KOI8R",   "KOI8U",   "LATIN1",
+    "LATIN2",     "LATIN3",        "LATIN4",     "LATIN5",         "LATIN6",  "LATIN7",  "LATIN8",  "LATIN9",
+    "LATIN10",    "MULE_INTERNAL", "SJIS",       "SHIFT_JIS_2004", "UHC",     "WIN866",  "WIN874",  "WIN1250",
+    "WIN1251",    "WIN1252",       "WIN1253",    "WIN1254",        "WIN1255", "WIN1256", "WIN1257", "WIN1258",
+};
+
+/// Whether the encoding names `a` and `b` are one (clean_encoding_name():
+/// letters and digits, of any case).
+fn sameEncoding(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and !std.ascii.isAlphanumeric(a[i])) i += 1;
+        while (j < b.len and !std.ascii.isAlphanumeric(b[j])) j += 1;
+        if (i == a.len or j == b.len) return i == a.len and j == b.len;
+        if (std.ascii.toLower(a[i]) != std.ascii.toLower(b[j])) return false;
+        i += 1;
+        j += 1;
+    }
+}
+
+/// What check_datestyle() reads of `v` in a session of DateStyle `now`:
+/// its value, or why it is none.
+const DateStyle = union(enum) {
+    value: []const u8,
+    unknown: []const u8,
+    conflict,
+    /// A style dates are not written in.
+    unsupported,
+
+    const orders = [_][]const u8{ "ISO, MDY", "ISO, DMY", "ISO, YMD" };
+
+    fn read(v: []const u8, now: []const u8) DateStyle {
+        var style = false;
+        var other = false;
+        var order: ?usize = null;
+        var it = std.mem.splitScalar(u8, v, ',');
+        while (it.next()) |part| {
+            const w = std.mem.trim(u8, part, " \t\n\r\"");
+            const is = struct {
+                fn f(z: []const u8, names: []const []const u8) bool {
+                    for (names) |n| if (std.ascii.eqlIgnoreCase(z, n)) return true;
+                    return false;
+                }
+            }.f;
+            const starts = std.ascii.startsWithIgnoreCase;
+            const o: usize = if (is(w, &.{ "MDY", "US" }) or starts(w, "NONEURO"))
+                0
+            else if (is(w, &.{"DMY"}) or starts(w, "EURO"))
+                1
+            else if (is(w, &.{"YMD"}))
+                2
+            else if (is(w, &.{ "ISO", "DEFAULT", "SQL", "GERMAN" }) or starts(w, "POSTGRES")) {
+                const iso = is(w, &.{ "ISO", "DEFAULT" });
+                if (style and other == iso) return .conflict;
+                style = true;
+                other = !iso;
+                continue;
+            } else return .{ .unknown = w };
+            if (order) |x| if (x != o) return .conflict;
+            order = o;
+        }
+        if (other) return .unsupported;
+        if (order) |o| return .{ .value = orders[o] };
+        for (orders) |z| if (eql(z, now)) return .{ .value = z };
+        return .{ .value = orders[0] };
+    }
 };
 
 pub const Choices = struct {
@@ -342,6 +411,9 @@ const message_levels: Choices = .{
     .aliases = &.{ .{ "debug", "debug2" }, .{ "info", "info" } },
 };
 
+/// The isolation levels (txn.zig).
+const isolation_levels: Choices = .{ .names = &txn.isolation_names };
+
 const preset = "Preset Options";
 const stmt_defaults = "Client Connection Defaults / Statement Behavior";
 const compat = "Version and Platform Compatibility / Previous PostgreSQL Versions";
@@ -352,11 +424,11 @@ const compat = "Version and Platform Compatibility / Previous PostgreSQL Version
 pub const params = [_]Param{
     .{ .name = "search_path", .default = state.default_search_path, .list = true, .report = true, .category = stmt_defaults, .desc = "Sets the schema search order for names that are not schema-qualified." },
     .{ .name = "application_name", .default = "", .report = true, .category = "Reporting and Logging / What to Log", .desc = "Sets the application name to be reported in statistics and logs." },
-    .{ .name = "client_encoding", .default = "UTF8", .desc = "Sets the client's character set encoding." },
+    .{ .name = "client_encoding", .default = "UTF8", .desc = "Sets the client's character set encoding.", .check = .encoding, .report = true },
     .{ .name = "client_min_messages", .default = "notice", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the message levels that are sent to the client.", .check = .{ .choices = message_levels } },
-    .{ .name = "datestyle", .default = "ISO, MDY", .display = "DateStyle", .desc = "Sets the display format for date and time values." },
+    .{ .name = "datestyle", .default = "ISO, MDY", .display = "DateStyle", .desc = "Sets the display format for date and time values.", .check = .datestyle, .report = true },
     .{ .name = "intervalstyle", .default = "postgres", .display = "IntervalStyle", .vartype = "enum", .desc = "Sets the display format for interval values.", .check = .{ .choices = interval_styles }, .report = true },
-    .{ .name = "timezone", .default = "UTC", .display = "TimeZone", .desc = "Sets the time zone for displaying and interpreting time stamps." },
+    .{ .name = "timezone", .default = "UTC", .display = "TimeZone", .desc = "Sets the time zone for displaying and interpreting time stamps.", .check = .zone, .report = true },
     .{ .name = "timezone_abbreviations", .default = "Default", .desc = "Selects a file of time zone abbreviations." },
     .{ .name = "extra_float_digits", .default = "1", .vartype = "integer", .desc = "Sets the number of digits displayed for floating-point values." },
     .{ .name = "lc_messages", .default = "C", .desc = "Sets the language in which messages are displayed." },
@@ -365,17 +437,17 @@ pub const params = [_]Param{
     .{ .name = "lc_time", .default = "C", .desc = "Sets the locale for formatting date and time values." },
     .{ .name = "bytea_output", .default = "hex", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the output format for bytea." },
     .{ .name = "xmloption", .default = "content", .vartype = "enum", .category = stmt_defaults, .desc = "Sets whether XML data in implicit parsing and serialization operations is to be considered as documents or content fragments." },
-    .{ .name = "statement_timeout", .default = "0", .vartype = "integer", .unit = "ms", .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any statement." },
-    .{ .name = "transaction_timeout", .default = "0", .vartype = "integer", .unit = "ms", .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any transaction within a session (not a prepared transaction)." },
-    .{ .name = "lock_timeout", .default = "0", .vartype = "integer", .unit = "ms", .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any wait for a lock." },
-    .{ .name = "idle_in_transaction_session_timeout", .default = "0", .vartype = "integer", .unit = "ms", .category = stmt_defaults, .desc = "Sets the maximum allowed idle time between queries, when in a transaction." },
-    .{ .name = "idle_session_timeout", .default = "0", .vartype = "integer", .unit = "ms", .category = stmt_defaults, .desc = "Sets the maximum allowed idle time between queries, when not in a transaction." },
-    .{ .name = "default_transaction_isolation", .default = "read committed", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the transaction isolation level of each new transaction." },
-    .{ .name = "transaction_isolation", .default = "read committed", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the current transaction's isolation level." },
-    .{ .name = "default_transaction_read_only", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the default read-only status of new transactions." },
-    .{ .name = "transaction_read_only", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the current transaction's read-only status." },
-    .{ .name = "default_transaction_deferrable", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the default deferrable status of new transactions." },
-    .{ .name = "transaction_deferrable", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Whether to defer a read-only serializable transaction until it can be executed with no possible serialization failures." },
+    .{ .name = "statement_timeout", .default = "0", .vartype = "integer", .unit = "ms", .check = .ms, .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any statement." },
+    .{ .name = "transaction_timeout", .default = "0", .vartype = "integer", .unit = "ms", .check = .ms, .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any transaction within a session (not a prepared transaction)." },
+    .{ .name = "lock_timeout", .default = "0", .vartype = "integer", .unit = "ms", .check = .ms, .category = stmt_defaults, .desc = "Sets the maximum allowed duration of any wait for a lock." },
+    .{ .name = "idle_in_transaction_session_timeout", .default = "0", .vartype = "integer", .unit = "ms", .check = .ms, .category = stmt_defaults, .desc = "Sets the maximum allowed idle time between queries, when in a transaction." },
+    .{ .name = "idle_session_timeout", .default = "0", .vartype = "integer", .unit = "ms", .check = .ms, .category = stmt_defaults, .desc = "Sets the maximum allowed idle time between queries, when not in a transaction." },
+    .{ .name = "default_transaction_isolation", .default = "read committed", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the transaction isolation level of each new transaction.", .check = .{ .choices = isolation_levels } },
+    .{ .name = "transaction_isolation", .default = "read committed", .vartype = "enum", .category = stmt_defaults, .desc = "Sets the current transaction's isolation level.", .check = .{ .choices = isolation_levels } },
+    .{ .name = "default_transaction_read_only", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the default read-only status of new transactions.", .check = .boolean, .report = true },
+    .{ .name = "transaction_read_only", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the current transaction's read-only status.", .check = .boolean },
+    .{ .name = "default_transaction_deferrable", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Sets the default deferrable status of new transactions.", .check = .boolean },
+    .{ .name = "transaction_deferrable", .default = "off", .vartype = "bool", .category = stmt_defaults, .desc = "Whether to defer a read-only serializable transaction until it can be executed with no possible serialization failures.", .check = .boolean },
     .{ .name = "check_function_bodies", .default = "on", .vartype = "bool", .category = stmt_defaults, .desc = "Check routine bodies during CREATE FUNCTION and CREATE PROCEDURE." },
     .{ .name = "row_security", .default = "on", .vartype = "bool", .category = stmt_defaults, .desc = "Enable row security." },
     .{ .name = "default_table_access_method", .default = "heap", .category = stmt_defaults, .desc = "Sets the default table access method for new tables." },
@@ -418,6 +490,52 @@ fn findParam(name: []const u8) ?*const Param {
     return null;
 }
 
+/// A parameter that is not PostgreSQL's (`app.user_id`): any name of two
+/// identifiers or more is one, of any text. It is there once a SET names it
+/// (State.reset_values: '' then, what RESET and the end of a transaction
+/// give it back).
+const Custom = struct {
+    param: Param = .{ .name = "", .default = "", .hidden = true },
+    buf: [256]u8 = undefined,
+
+    /// The parameter `name`: one of `params`, else this made one; null if
+    /// it is no name of a custom one.
+    fn find(c: *Custom, name: []const u8) ?*const Param {
+        if (findParam(name)) |x| return x;
+        if (name.len > c.buf.len) return null;
+        var parts: usize = 0;
+        var it = std.mem.splitScalar(u8, name, '.');
+        while (it.next()) |x| : (parts += 1) {
+            if (x.len == 0 or std.ascii.isDigit(x[0]) or x[0] == '$') return null;
+            for (x) |ch| if (!std.ascii.isAlphanumeric(ch) and ch != '_' and ch != '$' and ch < 0x80) return null;
+        }
+        if (parts < 2) return null;
+        c.param.name = std.ascii.lowerString(&c.buf, name);
+        return &c.param;
+    }
+
+    /// find() of one that is there.
+    fn known(c: *Custom, db: *const int.Sqlite3, name: []const u8) ?*const Param {
+        const x = c.find(name) orelse return null;
+        return if (x != &c.param or db.xq.postgres.get(x.name) != null) x else null;
+    }
+
+    /// The parameter found is there from now on.
+    fn define(c: *const Custom, db: *int.Sqlite3, x: *const Param) error{OutOfMemory}!void {
+        const st = &db.xq.postgres;
+        if (x == &c.param and st.get(x.name) == null) try st.setReset(db.gpa, x.name, "");
+    }
+
+    const bad_detail = "Custom parameter names must be two or more simple identifiers separated by dots.";
+};
+
+/// The name of SET, SHOW and RESET: identifiers with dots between.
+fn paramName(ps: *Parser) Error![]const u8 {
+    var name = (try ps.anyName()).text;
+    while (ps.c.eat(.dot)) name = try std.fmt.allocPrint(ps.arena, "{s}.{s}", .{ name, (try ps.anyName()).text });
+    return name;
+}
+
 /// PostgreSQL's quote_identifier(): quoted unless a lower-case word that
 /// is not a keyword.
 fn quoteIdent(out: *std.ArrayList(u8), a: std.mem.Allocator, z: []const u8) !void {
@@ -456,15 +574,17 @@ fn set(ps: *Parser) Error!void {
             if (ps.c.peek().kind != .eof) return ps.c.syntaxError();
             return lowerPg(ps, "SELECT 1 WHERE set_config('all', NULL, false) IS NOT NULL");
         }
-        name = (try ps.anyName()).text;
+        name = try paramName(ps);
         if (eql(name, "time") and ps.c.eatKw("zone")) name = "timezone";
     } else {
         local = ps.c.eatKw("local");
         if (!local) _ = ps.c.eatKw("session");
-        if (ps.c.isKw("transaction") or (ps.c.isKw("session") and ps.c.isKwAt(1, "characteristics"))) {
-            // Isolation levels: parsed, nothing to do (SQLite is serializable).
-            while (ps.c.peek().kind != .eof) ps.c.skip();
-            return emptyStatement(ps.p.?);
+        if (isWord(ps.c.peek(), ps, "transaction")) return setTransaction(ps);
+        if (isWord(ps.c.peek(), ps, "characteristics")) {
+            ps.c.skip();
+            try ps.c.expectKw("as");
+            try ps.c.expectKw("transaction");
+            return setModes(ps, "default_transaction_", false);
         }
         if (ps.c.eatKw("schema")) {
             const t = ps.c.peek();
@@ -475,15 +595,26 @@ fn set(ps: *Parser) Error!void {
             try quoteIdent(&out, a, ps.val(t));
             value = out.items;
         } else {
-            name = (try ps.anyName()).text;
+            name = try paramName(ps);
             if (eql(name, "time") and ps.c.eatKw("zone")) {
                 name = "timezone";
+            } else if (eql(name, "names") and (ps.c.peek().kind == .string or ps.c.isKw("default"))) {
+                name = "client_encoding";
             } else if (!ps.c.eatKw("to") and !ps.c.eatOp("=")) return ps.c.syntaxError();
             if (eql(name, "timezone") and ps.c.isKw("interval") and ps.c.peekAt(1).kind == .string) {
                 // SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE: the offset.
                 ps.c.skip();
-                value = ps.val(ps.c.advance());
-                while (ps.c.peek().kind == .word) ps.c.skip();
+                const text = ps.val(ps.c.advance());
+                const at = ps.c.peek().start;
+                var ty: @import("types.zig").TypeName = .{ .name = "interval", .pos = at };
+                try ps.intervalFields(&ty);
+                if (ty.fields.len > 0 and !eql(ty.fields, "hour") and !eql(ty.fields, "hour to minute"))
+                    return ps.c.failState(at, .of("22023"), "time zone interval must be HOUR or HOUR TO MINUTE", .{});
+                const ivinput = @import("ivinput.zig");
+                const iv = ivinput.decode(text, @import("types.zig").intervalTypmod(ty)) catch
+                    return ps.c.failState(at, .of("22007"), "invalid input syntax for type interval: \"{s}\"", .{text});
+                var buf: @import("datetime.zig").Buf = undefined;
+                value = try std.fmt.allocPrint(a, "INTERVAL '{s}'", .{@import("datetime.zig").formatIntervalPg(iv, &buf)});
             } else if (eql(name, "timezone") and ps.c.eatKw("local")) {} else if (ps.c.eatKw("default")) {} else {
                 const p_ = findParam(name);
                 var out: std.ArrayList(u8) = .empty;
@@ -505,14 +636,22 @@ fn set(ps: *Parser) Error!void {
                     ps.c.skip();
                     if (!ps.c.eat(.comma)) break;
                 }
-                if (n > 0 and !(p_ != null and p_.?.list)) return ps.c.failState(ps.c.peek().start, .of("22023"), "SET {s} takes only one argument", .{name});
+                if (n > 0 and !(p_ != null and (p_.?.list or p_.?.check == .datestyle))) return ps.c.failState(ps.c.peek().start, .of("22023"), "SET {s} takes only one argument", .{name});
                 value = out.items;
             }
         }
     }
     if (ps.c.peek().kind != .eof) return ps.c.syntaxError();
-    const prm = findParam(name) orelse return ps.c.failState(0, .of("42704"), "unrecognized configuration parameter \"{s}\"", .{name});
-    if (prm.read_only) return ps.c.failState(0, .of("55P02"), "parameter \"{s}\" cannot be changed", .{prm.name});
+    var custom: Custom = .{};
+    const prm = custom.find(name) orelse {
+        if (std.mem.indexOfScalar(u8, name, '.') != null) return ps.failFields(null, .of("42602"), .{
+            .message = try std.fmt.allocPrint(a, "invalid configuration parameter name \"{s}\"", .{name}),
+            .detail = Custom.bad_detail,
+        });
+        return ps.c.failState(null, .of("42704"), "unrecognized configuration parameter \"{s}\"", .{name});
+    };
+    if (prm.read_only) return ps.c.failState(null, .of("55P02"), "parameter \"{s}\" cannot be changed", .{prm.name});
+    if (value == null and txn.isCharacteristic(prm.name)) return ps.c.failState(null, .of("0A000"), "parameter \"{s}\" cannot be reset", .{prm.name});
     // SET LOCAL outside a transaction block does nothing, with a warning.
     if (local and main_mod.getAutocommit(ps.p.?.db)) {
         @import("../../sql/util.zig").notice(ps.p.?, .{ .level = .warning, .sqlstate = "25P01".*, .fields = .{ .message = "SET LOCAL can only be used in transaction blocks" } });
@@ -527,12 +666,60 @@ fn set(ps: *Parser) Error!void {
     try lowerPg(ps, try a.dupeSentinel(u8, q.items, 0));
 }
 
+fn isWord(t: @import("lexer.zig").Token, ps: *Parser, w: []const u8) bool {
+    return t.kind == .word and eql(ps.val(t), w);
+}
+
+/// SET TRANSACTION modes, SET TRANSACTION SNAPSHOT 'x'.
+fn setTransaction(ps: *Parser) Error!void {
+    ps.c.skip(); // TRANSACTION
+    const p = ps.p.?;
+    if (isWord(ps.c.peek(), ps, "snapshot")) {
+        ps.c.skip();
+        const id = ps.c.peek();
+        if (id.kind != .string) return ps.c.syntaxError();
+        ps.c.skip();
+        if (ps.c.peek().kind != .eof) return ps.c.syntaxError();
+        // No snapshot is exported.
+        if (@backingInt(txn.current(p.db).isolation) < @backingInt(@import("../../sql/command.zig").Command.Isolation.repeatable_read)) {
+            return ps.c.failState(null, .of("0A000"), "a snapshot-importing transaction must have isolation level SERIALIZABLE or REPEATABLE READ", .{});
+        }
+        return ps.c.failState(null, .of("22023"), "invalid snapshot identifier: \"{s}\"", .{ps.val(id)});
+    }
+    if (main_mod.getAutocommit(p.db)) {
+        @import("../../sql/util.zig").notice(p, .{ .level = .warning, .sqlstate = "25P01".*, .fields = .{ .message = "SET TRANSACTION can only be used in transaction blocks" } });
+    }
+    return setModes(ps, "transaction_", true);
+}
+
+/// The transaction modes that end a SET: set_config() of the parameters
+/// `prefix` starts.
+fn setModes(ps: *Parser, comptime prefix: []const u8, local: bool) Error!void {
+    const a = ps.arena;
+    const m = try ps.transactionModes();
+    if (!m.any() or ps.c.peek().kind != .eof) return ps.c.syntaxError();
+    var q: std.ArrayList(u8) = .empty;
+    try q.appendSlice(a, "SELECT 1 WHERE");
+    const values = [_]?[]const u8{
+        if (m.isolation) |i| txn.isolationName(i) else null,
+        if (m.read_only) |r| (if (r) "on" else "off") else null,
+        if (m.deferrable) |d| (if (d) "on" else "off") else null,
+    };
+    var first = true;
+    for ([_][]const u8{ prefix ++ "isolation", prefix ++ "read_only", prefix ++ "deferrable" }, values) |name, given| if (given) |v| {
+        // (Never NULL: each is called.)
+        try q.print(a, "{s} set_config('{s}', '{s}', {}) IS NULL", .{ if (first) "" else " OR", name, v, local });
+        first = false;
+    };
+    try lowerPg(ps, try a.dupeSentinel(u8, q.items, 0));
+}
+
 /// SHOW name: the query of current_setting(name), its column named after
 /// the parameter; SHOW ALL: pg_settings' names, values and descriptions.
 fn show(ps: *Parser) Error!void {
     const a = ps.arena;
     ps.c.skip(); // SHOW
-    var name = (try ps.anyName()).text;
+    var name = try paramName(ps);
     if (eql(name, "time") and ps.c.eatKw("zone")) name = "timezone";
     if (eql(name, "transaction") and ps.c.eatKw("isolation")) {
         try ps.c.expectKw("level");
@@ -540,8 +727,9 @@ fn show(ps: *Parser) Error!void {
     }
     if (eql(name, "session") and ps.c.eatKw("authorization")) name = "session_authorization";
     if (ps.c.peek().kind != .eof) return ps.c.syntaxError();
-    if (eql(name, "all")) return lowerPg(ps, "SELECT name, setting, short_desc AS description FROM pg_catalog.pg_settings ORDER BY 1");
-    const prm = findParam(name) orelse return ps.c.failState(0, .of("42704"), "unrecognized configuration parameter \"{s}\"", .{name});
+    if (eql(name, "all")) return lowerPg(ps, "SELECT name, current_setting(name) AS setting, short_desc AS description FROM pg_catalog.pg_settings ORDER BY 1");
+    var custom: Custom = .{};
+    const prm = custom.known(ps.p.?.db, name) orelse return ps.c.failState(null, .of("42704"), "unrecognized configuration parameter \"{s}\"", .{name});
     var q: std.ArrayList(u8) = .empty;
     try q.appendSlice(a, "SELECT current_setting(");
     try literal(&q, a, prm.name);
@@ -584,8 +772,10 @@ pub const functions = [_]int.FuncDef{
 fn startupSettingFunc(ctx: *Context, argv: []*Mem) void {
     const db = api.contextDbHandle(ctx);
     const name = api.valueText(argv[0]) orelse return api.resultNull(ctx);
-    const prm = findParam(name) orelse return unrecognized(ctx, name);
-    const value = checked(ctx, prm, api.valueText(argv[1]) orelse "") orelse return;
+    var custom: Custom = .{};
+    const prm = custom.find(name) orelse return unrecognized(ctx, name);
+    var out: [24]u8 = undefined;
+    const value = checked(ctx, prm, api.valueText(argv[1]) orelse "", &out) orelse return;
     apply(db, prm, value, true) catch return api.resultErrorNomem(ctx);
     api.resultText(ctx, value, .transient);
 }
@@ -597,22 +787,66 @@ fn unrecognized(ctx: *Context, name: []const u8) void {
 
 /// Value `v` of `prm` as its parameter keeps it (Param.check: an enum's
 /// name as listed, a Boolean's on or off), else null with PostgreSQL's
-/// error the result.
-fn checked(ctx: *Context, prm: *const Param, v: []const u8) ?[]const u8 {
+/// error the result. (`out`: where a text made here is.)
+fn checked(ctx: *Context, prm: *const Param, v: []const u8, out: *[24]u8) ?[]const u8 {
     var buf: [300]u8 = undefined;
     switch (prm.check) {
         .text => return v,
+        .encoding => {
+            if (sameEncoding(v, "UTF8") or sameEncoding(v, "UNICODE")) return "UTF8";
+            if (sameEncoding(v, "SQL_ASCII")) return "SQL_ASCII";
+            const known = for (other_encodings) |z| {
+                if (sameEncoding(v, z)) break z;
+            } else null;
+            var detail: [100]u8 = undefined;
+            api.resultErrorFields(ctx, if (known != null) .of("0A000") else .of("22023"), .{
+                .message = invalidValue(&buf, prm, v),
+                .detail = if (known) |z| std.fmt.bufPrint(&detail, "Conversion between {s} and UTF8 is not supported.", .{z}) catch null else null,
+            });
+            return null;
+        },
+        .datestyle => {
+            const style: DateStyle = .read(v, settingOf(api.contextDbHandle(ctx), prm));
+            var detail: [100]u8 = undefined;
+            api.resultErrorFields(ctx, if (style == .unsupported) .of("0A000") else .of("22023"), .{
+                .message = invalidValue(&buf, prm, v),
+                .detail = switch (style) {
+                    .value => |z| return z,
+                    .unknown => |w| std.fmt.bufPrint(&detail, "Unrecognized key word: \"{s}\".", .{w[0..@min(w.len, 60)]}) catch null,
+                    .conflict => "Conflicting \"DateStyle\" specifications.",
+                    .unsupported => "xqlite: dates are written in the ISO style only.",
+                },
+            });
+            return null;
+        },
         .boolean => {
             if (@import("funcs.zig").parseBool(v)) |b| return if (b) "on" else "off";
             const msg = std.fmt.bufPrint(&buf, "parameter \"{s}\" requires a Boolean value", .{prm.shown()}) catch "parameter requires a Boolean value";
             api.resultErrorState(ctx, .of("22023"), msg);
             return null;
         },
+        .ms => {
+            const why: ?[]const u8 = switch (timeout.parse(v)) {
+                .ms => |ms| {
+                    if (ms >= 0) return timeout.shown(out, ms);
+                    const msg = std.fmt.bufPrint(&buf, "{d} ms is outside the valid range for parameter \"{s}\" (0 ms .. 2147483647 ms)", .{ ms, prm.shown() }) catch unreachable;
+                    api.resultErrorState(ctx, .of("22023"), msg);
+                    return null;
+                },
+                .invalid => null,
+                .bad_unit => "Valid units for this parameter are \"us\", \"ms\", \"s\", \"min\", \"h\", and \"d\".",
+                .too_large => "Value exceeds integer range.",
+            };
+            const msg = std.fmt.bufPrint(&buf, "invalid value for parameter \"{s}\": \"{s}\"", .{ prm.shown(), v[0..@min(v.len, 100)] }) catch "invalid value for parameter";
+            api.resultErrorFields(ctx, .of("22023"), .{ .message = msg, .hint = why });
+            return null;
+        },
+        .zone => return zoneValue(ctx, prm, v),
         .choices => |choices| {
             for (choices.names) |c| if (std.ascii.eqlIgnoreCase(c, v)) return c;
             for (choices.aliases) |c| if (std.ascii.eqlIgnoreCase(c[0], v)) return c[1];
             var hint: [200]u8 = undefined;
-            const msg = std.fmt.bufPrint(&buf, "invalid value for parameter \"{s}\": \"{s}\"", .{ prm.shown(), v[0..@min(v.len, 100)] }) catch "invalid value for parameter";
+            const msg = invalidValue(&buf, prm, v);
             var w: std.Io.Writer = .fixed(&hint);
             w.writeAll("Available values: ") catch {};
             for (choices.names, 0..) |c, i| w.print("{s}{s}", .{ if (i > 0) ", " else "", c }) catch {};
@@ -621,6 +855,62 @@ fn checked(ctx: *Context, prm: *const Param, v: []const u8) ?[]const u8 {
             return null;
         },
     }
+}
+
+fn invalidValue(buf: []u8, prm: *const Param, v: []const u8) []const u8 {
+    return std.fmt.bufPrint(buf, "invalid value for parameter \"{s}\": \"{s}\"", .{ prm.shown(), v[0..@min(v.len, 100)] }) catch "invalid value for parameter";
+}
+
+/// The name of the time zone SET TIME ZONE `v` means (check_timezone()):
+/// a zone's, a POSIX string's, that of an offset in hours ('9', '-8.5':
+/// `<+09>-09`, `<-08:30>+08:30`) or of an interval (`interval '9 hours'`),
+/// east of UTC.
+fn zoneValue(ctx: *Context, prm: *const Param, v: []const u8) ?[]const u8 {
+    const db = api.contextDbHandle(ctx);
+    const st = &db.xq.postgres;
+    const datetime = @import("datetime.zig");
+    var detail: ?[]const u8 = null;
+    const zone: error{OutOfMemory}!?*const timezone.Zone = zone: {
+        const word = "interval";
+        if (v.len > word.len and std.ascii.eqlIgnoreCase(v[0..word.len], word)) {
+            const z = std.mem.trim(u8, v[word.len..], " \t\r\n");
+            if (z.len < 2 or z[0] != '\'' or z[z.len - 1] != '\'') break :zone null;
+            const iv = @import("ivinput.zig").decode(z[1 .. z.len - 1], -1) catch break :zone null;
+            if (!iv.isFinite()) {
+                break :zone null;
+            } else if (iv.months != 0) {
+                detail = "Cannot specify months in time zone interval.";
+            } else if (iv.days != 0) {
+                detail = "Cannot specify days in time zone interval.";
+            } else break :zone offsetZone(db, @divTrunc(iv.time, datetime.usecs_per_sec), &detail);
+            break :zone null;
+        }
+        if (std.fmt.parseFloat(f64, std.mem.trimStart(u8, v, " \t\r\n"))) |hours| {
+            if (!(@abs(hours) < 1 << 20)) {
+                if (!std.math.isNan(hours)) detail = zone_range;
+                break :zone null;
+            }
+            break :zone offsetZone(db, @intFromFloat(@trunc(hours * 3600)), &detail);
+        } else |_| {}
+        break :zone timezone.find(db.gpa, st, v);
+    };
+    if (zone catch {
+        api.resultErrorNomem(ctx);
+        return null;
+    }) |z| return z.name;
+    var buf: [300]u8 = undefined;
+    const msg = invalidValue(&buf, prm, v);
+    api.resultErrorFields(ctx, .of("22023"), .{ .message = msg, .detail = detail });
+    return null;
+}
+
+const timezone = @import("timezone.zig");
+const zone_range = "UTC timezone offset is out of range.";
+
+fn offsetZone(db: *int.Sqlite3, off: i64, detail: *?[]const u8) error{OutOfMemory}!?*const timezone.Zone {
+    if (try timezone.ofOffset(db.gpa, &db.xq.postgres, off)) |z| return z;
+    detail.* = zone_range;
+    return null;
 }
 
 /// Set `prm` to `value` (checked(); null: its value at startup or its
@@ -641,7 +931,7 @@ fn expire(db: *int.Sqlite3) void {
 
 /// The value of `prm` in `db`'s session, as SHOW prints it.
 pub fn settingOf(db: *const int.Sqlite3, prm: *const Param) []const u8 {
-    return db.xq.postgres.get(prm.name) orelse prm.default;
+    return txn.value(db, prm.name) orelse db.xq.postgres.get(prm.name) orelse prm.default;
 }
 
 /// The parameters the client is told of (Param.report).
@@ -672,24 +962,48 @@ fn setConfigFunc(ctx: *Context, argv: []*Mem) void {
             const st = &db.xq.postgres;
             var names = st.params.keyIterator();
             while (names.next()) |k| _ = st.touch(db.gpa, k.*) catch return api.resultErrorNomem(ctx);
-            var it = st.tx_saved.valueIterator();
-            while (it.next()) |e| e.setCommit(db.gpa, null) catch return api.resultErrorNomem(ctx);
+            const depth = state.savepoints(db);
+            var it = st.tx_saved.iterator();
+            while (it.next()) |e| {
+                st.note(db.gpa, depth, e.key_ptr.*, e.value_ptr) catch return api.resultErrorNomem(ctx);
+                e.value_ptr.setCommit(db.gpa, null) catch return api.resultErrorNomem(ctx);
+            }
         }
         db.xq.postgres.resetParams(db.gpa);
         expire(db);
         return api.resultNull(ctx);
     }
-    const prm = findParam(name) orelse return unrecognized(ctx, name);
+    var custom: Custom = .{};
+    const prm = custom.find(name) orelse {
+        if (std.mem.indexOfScalar(u8, name, '.') == null) return unrecognized(ctx, name);
+        var buf: [200]u8 = undefined;
+        return api.resultErrorFields(ctx, .of("42602"), .{
+            .message = std.fmt.bufPrint(&buf, "invalid configuration parameter name \"{s}\"", .{name[0..@min(name.len, 100)]}) catch "invalid configuration parameter name",
+            .detail = Custom.bad_detail,
+        });
+    };
+    custom.define(db, prm) catch return api.resultErrorNomem(ctx);
     if (prm.read_only) {
         var buf: [200]u8 = undefined;
         return api.resultErrorState(ctx, .of("55P02"), std.fmt.bufPrint(&buf, "parameter \"{s}\" cannot be changed", .{prm.name}) catch "parameter cannot be changed");
     }
-    const v = if (given) |g| checked(ctx, prm, g) orelse return else null;
+    var out: [24]u8 = undefined;
+    const v = if (given) |g| checked(ctx, prm, g, &out) orelse return else null;
+    if (txn.isCharacteristic(prm.name)) {
+        // The open transaction's own (outside one, that of the statement).
+        const set_to = v orelse {
+            var buf: [200]u8 = undefined;
+            return api.resultErrorState(ctx, .of("0A000"), std.fmt.bufPrint(&buf, "parameter \"{s}\" cannot be reset", .{prm.name}) catch "parameter cannot be reset");
+        };
+        if (in_tx) if (txn.change(db, txn.modeOf(prm.name, set_to))) |f| return api.resultErrorState(ctx, f.state, f.msg);
+        return api.resultText(ctx, set_to, .transient);
+    }
     const st = &db.xq.postgres;
     if (in_tx) {
         // The value it goes back to when the transaction ends: a SET's
         // stays after COMMIT, a SET LOCAL's does not.
         const e = st.touch(db.gpa, prm.name) catch return api.resultErrorNomem(ctx);
+        st.note(db.gpa, state.savepoints(db), prm.name, e) catch return api.resultErrorNomem(ctx);
         if (!local) e.setCommit(db.gpa, v) catch return api.resultErrorNomem(ctx);
     } else if (local) {
         // Outside a transaction: for the transaction of this statement
@@ -705,12 +1019,15 @@ fn setConfigFunc(ctx: *Context, argv: []*Mem) void {
 /// here) or the one before it (ROLLBACK), as PostgreSQL's.
 pub fn transactionEnded(db: *int.Sqlite3, committed: bool) void {
     const st = &db.xq.postgres;
+    st.tx = null;
+    st.clearUndo(db.gpa);
     if (st.tx_saved.count() == 0) return;
     var m = st.takeSaved();
     defer state.State.freeSaved(db.gpa, &m);
     var it = m.iterator();
     while (it.next()) |e| {
-        const prm = findParam(e.key_ptr.*) orelse continue;
+        var custom: Custom = .{};
+        const prm = custom.find(e.key_ptr.*) orelse continue;
         const v = if (committed) e.value_ptr.commit else e.value_ptr.orig;
         const now = st.params.get(prm.name);
         if (v == null and now == null) continue;
@@ -719,11 +1036,33 @@ pub fn transactionEnded(db: *int.Sqlite3, committed: bool) void {
     }
 }
 
+/// A savepoint ended (dialect.savepointEnded()): ROLLBACK TO gives back
+/// the parameters changed in it, RELEASE makes the changes its parent's.
+pub fn savepointEnded(db: *int.Sqlite3, rolled_back: bool) void {
+    const st = &db.xq.postgres;
+    const n = state.savepoints(db);
+    if (!rolled_back) {
+        for (st.undo.items) |*u| u.depth = @min(u.depth, n);
+        if (n == 0) st.clearUndo(db.gpa);
+        return;
+    }
+    // (ROLLBACK TO keeps the n-th savepoint, as a new one.)
+    while (st.undo.items.len > 0 and st.undo.items[st.undo.items.len - 1].depth >= n) {
+        var u = st.undo.pop().?;
+        defer u.deinit(db.gpa);
+        var custom: Custom = .{};
+        const prm = custom.find(u.name) orelse continue;
+        if (st.tx_saved.getPtr(u.name)) |e| e.setCommit(db.gpa, u.commit) catch {};
+        apply(db, prm, u.now, false) catch {};
+    }
+}
+
 /// current_setting(name [, missing_ok]).
 fn currentSettingFunc(ctx: *Context, argv: []*Mem) void {
     const db = api.contextDbHandle(ctx);
     const name = api.valueText(argv[0]) orelse return api.resultNull(ctx);
-    const prm = findParam(name) orelse {
+    var custom: Custom = .{};
+    const prm = custom.known(db, name) orelse {
         if (argv.len > 1 and api.valueInt64(argv[1]) != 0) return api.resultNull(ctx);
         return unrecognized(ctx, name);
     };

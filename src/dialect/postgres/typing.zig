@@ -50,22 +50,31 @@ pub const rules: typing.Rules = .{
     .exact_types = repr.exact_types,
     .unknown_strings = true,
     .literal_input = true,
+    .literal_def = dtcast.literalDef,
+    .default_value = dtcast.defaultValue,
     .cast_params = true,
     .overload = overload.overload,
     .unify = overload.unify,
     .order_collation = overload.orderCollation,
-    .assigned = enums.assigned,
+    .assigned = assigned,
     .group_key = repr.groupKey,
     .order_key = repr.orderKey,
     .no_function = noFunction,
+    .params = params.params,
 };
+
+/// Value `e` stored into column `name` of type `id`.
+fn assigned(c: *Ctx, e: *Expr, id: TypeId, name: []const u8) typing.Error!void {
+    try enums.assigned(c, e, id);
+    try @import("bytea.zig").assigned(c, e, id, name);
+}
 
 /// PostgreSQL's error of a call no function matches (ParseFuncOrColumn()):
 /// `function f(integer, unknown) does not exist`, the types of the
 /// arguments as format_type() spells them; a string literal, NULL or a
 /// parameter of no type is unknown (and so is an argument whose type the
 /// core does not know: a column of a SQLite table).
-fn noFunction(c: *Ctx, e: *const Expr) typing.Error {
+pub fn noFunction(c: *Ctx, e: *const Expr) typing.Error {
     const a = c.p.arena;
     // The name as written, without the prefix of the dialect's own.
     const z = e.token();
@@ -102,6 +111,7 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
     if (t.logical == .text or t.logical == .varchar or t.logical == .char) {
         if (s == null) s = .{};
         s.?.also = &text_cases;
+        s.?.by_row = true;
     }
     // A float column: a string or a parameter read as float8in() or
     // float4in() reads it; into a real, any other number rounded to
@@ -114,12 +124,9 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
         return .{ .typed = .{ .types = numbers, .conv = conv }, .needed = conv };
     }
     // A date or a time of another type (a date into a timestamp column:
-    // its midnight; a timestamptz into a date column).
-    if (moments.contains(t.logical)) {
-        const conv: typing.Conv = .{ .def = store(t, storage).? };
-        return .{ .typed = .{ .types = moments.differenceWith(.initOne(t.logical)), .conv = conv }, .needed = conv };
-    }
-    return s;
+    // its midnight; a timestamptz into a date column: its date in the
+    // session's zone), and an array of them.
+    return dtcast.storeColumn(t) orelse s;
 }
 
 /// What values of other types into a column of text go through besides
@@ -127,9 +134,12 @@ fn storeColumn(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
 const text_cases = [_]typing.Store.Case{
     .{ .types = .initOne(.boolean), .conv = .{ .def = &funcs.bool_text } },
     .{ .types = .initMany(&.{ .inet, .cidr }), .conv = .{ .def = &inet.to_text } },
+    .{ .types = .initOne(.timestamp_tz), .conv = .{ .def = dttz.def(dttz.out_name) } },
+    dtcast.tzArrayInto(.auto),
 };
 
-const moments: std.EnumSet(Logical) = .initMany(&.{ .date, .time, .time_tz, .timestamp, .timestamp_tz });
+const dttz = @import("dttz.zig");
+const dtcast = @import("dtcast.zig");
 
 fn storeOf(t: Type, decl: []const u8, storage: int.COLTYPE) ?typing.Store {
     if (integer.storeColumn(t)) |s| return s;
@@ -163,13 +173,6 @@ fn store(t: Type, storage: int.COLTYPE) ?*const int.FuncDef {
     _ = storage;
     return switch (t.logical) {
         .boolean => &funcs.store_boolean,
-        // Read and written as PostgreSQL does: '2 hours' is '02:00:00',
-        // a timestamptz is kept in UTC, '2024-02-30' is an error.
-        .date => datetime.cast_date,
-        .time => datetime.cast_time,
-        .time_tz => datetime.cast_timetz,
-        .timestamp => datetime.cast_timestamp,
-        .timestamp_tz => datetime.cast_timestamptz,
         // Read as the elements' type reads them, written canonical.
         .array => array.inputFunction(t.element),
         // float8in(), float4in(): 'Infinity', an error for 'abc'
@@ -289,6 +292,25 @@ const numeric_functions = .{
 /// PostgreSQL's choices by the types of operands (jsonb's operators, the
 /// arguments of the functions that make JSON): overload.zig.
 const overload = @import("overload.zig");
+const params = @import("params.zig");
+
+/// The type of argument `i`, computed: without a typmod (params.bare());
+/// `op`: as an operator's result (a varchar is text).
+fn argType(comptime i: u8, comptime op: bool) Ret {
+    return .{ .rule = struct {
+        fn f(c: *Ctx, args: []const Operand) Oom!TypeId {
+            if (args.len <= i) return unknown;
+            return if (op) params.operatorType(c, args[i].id) else params.bare(c, args[i].id);
+        }
+    }.f };
+}
+
+/// min(x), max(x): text of a varchar; min(a, b), greatest(): the common
+/// type.
+fn minMax(c: *Ctx, args: []const Operand) Oom!TypeId {
+    if (args.len == 1) return params.operatorType(c, args[0].id);
+    return typing.commonOf(c, args);
+}
 
 fn spell(t: Type, buf: *[64]u8) []const u8 {
     if (t.logical == .array) {
@@ -392,6 +414,7 @@ fn function(name: []const u8) ?Ret {
     if (functions.get(n)) |r| return r;
     // The casts to arrays (xq_pg_array_int4 ...), in the text of views.
     if (array.inputElem(n)) |e| return if (e == .unknown) null else Ret{ .named = array_names[@backingInt(e)] };
+    if (@import("advisory.zig").resultType(n)) |r| return r;
     // The engine functions of operators (xq_pg_date_pli() ...).
     if (operators.functionResult(n)) |t| return Ret{ .named = t.name() };
     return null;
@@ -452,11 +475,14 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "ntile", Ret{ .named = "integer" } },
     .{ "percent_rank", Ret{ .named = "double precision" } },
     .{ "cume_dist", Ret{ .named = "double precision" } },
-    .{ "lag", Ret{ .arg = 0 } },
-    .{ "lead", Ret{ .arg = 0 } },
-    .{ "first_value", Ret{ .arg = 0 } },
-    .{ "last_value", Ret{ .arg = 0 } },
-    .{ "nth_value", Ret{ .arg = 0 } },
+    .{ "lag", argType(0, false) },
+    .{ "lead", argType(0, false) },
+    .{ "first_value", argType(0, false) },
+    .{ "last_value", argType(0, false) },
+    .{ "nth_value", argType(0, false) },
+    .{ "min", Ret{ .rule = minMax } },
+    .{ "max", Ret{ .rule = minMax } },
+    .{ "nullif", argType(0, true) },
     // Strings (char_length and strpos are lowered to length and instr).
     .{ "length", Ret{ .named = "integer" } },
     .{ "octet_length", Ret{ .named = "integer" } },
@@ -482,6 +508,10 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "split_part", Ret{ .named = "text" } },
     .{ "translate", Ret{ .named = "text" } },
     .{ "md5", Ret{ .named = "text" } },
+    .{ "hashtext", Ret{ .named = "integer" } },
+    .{ "hashtextextended", Ret{ .named = "bigint" } },
+    .{ "hashint4", Ret{ .named = "integer" } },
+    .{ "hashint8", Ret{ .named = "integer" } },
     .{ "sha224", Ret{ .named = "bytea" } },
     .{ "sha256", Ret{ .named = "bytea" } },
     .{ "sha384", Ret{ .named = "bytea" } },
@@ -637,6 +667,10 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "has_server_privilege", Ret{ .named = "boolean" } },
     .{ "pg_has_role", Ret{ .named = "boolean" } },
     .{ "pg_backend_pid", Ret{ .named = "integer" } },
+    // LISTEN and NOTIFY (notify.zig); the advisory locks: advisory.zig.
+    .{ "pg_notify", Ret{ .named = "void" } },
+    .{ "pg_notification_queue_usage", Ret{ .named = "double precision" } },
+    .{ "xq_pg_listening_channels", Ret{ .named = "text[]" } },
     .{ "pg_char_to_encoding", Ret{ .named = "integer" } },
     .{ "pg_table_size", Ret{ .named = "bigint" } },
     .{ "pg_relation_size", Ret{ .named = "bigint" } },
@@ -650,6 +684,7 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "uuid_extract_version", Ret{ .named = "smallint" } },
     .{ "uuid_extract_timestamp", Ret{ .named = "timestamp with time zone" } },
     .{ "xq_pg_uuid", Ret{ .named = "uuid" } },
+    .{ "xq_pg_bytea", Ret{ .named = "bytea" } },
     .{ "xq_pg_uuid_text", Ret{ .named = "text" } },
     .{ "nextval", Ret{ .named = "bigint" } },
     .{ "currval", Ret{ .named = "bigint" } },
@@ -715,6 +750,7 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "xq_pg_jsonb_bin", Ret{ .named = "jsonb" } },
     .{ "xq_pg_jsonb_text", Ret{ .named = "text" } },
     .{ "xq_pg_jsonb_key", Ret{ .named = "bytea" } },
+    .{ "xq_pg_jsonb_scalar", Ret{ .named = "text" } },
     .{ "to_json", Ret{ .named = "json" } },
     .{ "json_build_object", Ret{ .named = "json" } },
     .{ "json_build_array", Ret{ .named = "json" } },
@@ -822,10 +858,55 @@ const functions = std.StaticStringMap(Ret).initComptime(.{
     .{ "pg_input_is_valid", Ret{ .named = "boolean" } },
     .{ "xq_pg_rows_input_error", Ret{ .named = "text" } },
     .{ "date_trunc", Ret{ .rule = truncType } },
-    .{ "date_bin", Ret{ .named = "timestamp without time zone" } },
+    .{ "date_bin", Ret{ .rule = binType } },
     .{ "timezone", Ret{ .rule = zoneType } },
     .{ "xq_pg_timezone", Ret{ .rule = zoneType } },
     .{ "xq_pg_at_time_zone", Ret{ .rule = zoneType } },
+    // dttz.zig.
+    .{ "age", Ret{ .named = "interval" } },
+    .{ "xq_pg_in_timestamptz_array", Ret{ .named = "timestamp with time zone[]" } },
+    .{ "xq_pg_rows_tz_names", Ret{ .named = "json" } },
+    .{ "xq_pg_rows_tz_abbrevs", Ret{ .named = "json" } },
+    .{ "xq_pg_now_as", Ret{ .rule = nowAsType } },
+    .{ "xq_pg_tz_array_as", Ret{ .rule = arrayAsType } },
+    .{ "xq_pg_ts_iso_array", Ret{ .named = "text[]" } },
+    .{ "make_date", Ret{ .named = "date" } },
+    .{ "make_time", Ret{ .named = "time without time zone" } },
+    .{ "make_timestamp", Ret{ .named = "timestamp without time zone" } },
+    .{ "make_timestamptz", Ret{ .named = "timestamp with time zone" } },
+    .{ "date_add", Ret{ .named = "timestamp with time zone" } },
+    .{ "date_subtract", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_in_date", Ret{ .named = "date" } },
+    .{ "xq_pg_in_time", Ret{ .named = "time without time zone" } },
+    .{ "xq_pg_in_timetz", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_in_timestamp", Ret{ .named = "timestamp without time zone" } },
+    .{ "xq_pg_in_timestamptz", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_tz_date", Ret{ .named = "date" } },
+    .{ "xq_pg_tz_time", Ret{ .named = "time without time zone" } },
+    .{ "xq_pg_tz_timetz", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_tz_timestamp", Ret{ .named = "timestamp without time zone" } },
+    .{ "xq_pg_tz_out", Ret{ .named = "text" } },
+    .{ "xq_pg_tz_zone", Ret{ .named = "text" } },
+    .{ "xq_pg_tz_iso", Ret{ .named = "text" } },
+    .{ "xq_pg_ts_iso", Ret{ .named = "text" } },
+    .{ "xq_pg_tz_pl_interval", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_interval_pl_tz", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_tz_mi_interval", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_tz_trunc", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_tz_to_char", Ret{ .named = "text" } },
+    .{ "xq_pg_tz_to_timestamp", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_tz_age", Ret{ .named = "interval" } },
+    .{ "xq_pg_age", Ret{ .named = "interval" } },
+    .{ "xq_pg_tz_today", Ret{ .named = "timestamp without time zone" } },
+    .{ "xq_pg_timetz_pl_interval", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_interval_pl_timetz", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_timetz_mi_interval", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_date_pl_timetz", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_timetz_pl_date", Ret{ .named = "timestamp with time zone" } },
+    .{ "xq_pg_timetz_at", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_timetz_local", Ret{ .named = "time with time zone" } },
+    .{ "xq_pg_tz_part", Ret{ .rule = partType } },
+    .{ "xq_pg_ts_part", Ret{ .rule = partType } },
 } ++ numeric_functions);
 
 /// xq_pg_gcd(a, b, bits): of `bits` 0 a numeric, else the common type.
@@ -844,6 +925,47 @@ fn truncType(c: *Ctx, args: []const Operand) Oom!TypeId {
         else => unknown,
     };
 }
+
+/// date_bin(stride, source, origin): a timestamptz of one, else a
+/// timestamp.
+fn binType(c: *Ctx, args: []const Operand) Oom!TypeId {
+    for (args[@min(args.len, 1)..]) |a| if (a.logical() == .timestamp_tz) return a.id;
+    return c.named("timestamp without time zone");
+}
+
+/// xq_pg_tz_part(unit, x, numeric ...): extract()'s numeric, date_part()'s
+/// double precision.
+fn partType(c: *Ctx, args: []const Operand) Oom!TypeId {
+    if (args.len < 3) return unknown;
+    return c.named(if ((typing.intArg(args[2]) orelse 0) == 0) "double precision" else "numeric");
+}
+
+/// xq_pg_now_as(kind).
+fn nowAsType(c: *Ctx, args: []const Operand) Oom!TypeId {
+    if (args.len != 1) return unknown;
+    return c.named(switch (@as(formatting.Kind, @fromBackingInt(@intCast(std.math.clamp(typing.intArg(args[0]) orelse 0, 0, 255))))) {
+        .timestamp => "timestamp without time zone",
+        .timestamptz => "timestamp with time zone",
+        .date => "date",
+        .time => "time without time zone",
+        .timetz => "time with time zone",
+        else => "text",
+    });
+}
+
+/// xq_pg_tz_array_as(a, kind).
+fn arrayAsType(c: *Ctx, args: []const Operand) Oom!TypeId {
+    if (args.len != 2) return unknown;
+    return c.named(switch (@as(formatting.Kind, @fromBackingInt(@intCast(std.math.clamp(typing.intArg(args[1]) orelse 0, 0, 255))))) {
+        .timestamp => "timestamp without time zone[]",
+        .date => "date[]",
+        .time => "time without time zone[]",
+        .timetz => "time with time zone[]",
+        else => "text[]",
+    });
+}
+
+const formatting = @import("formatting.zig");
 
 /// timezone(zone, x): of a timestamp a timestamptz, of a timestamptz (a
 /// date) a timestamp, of a time a timetz.

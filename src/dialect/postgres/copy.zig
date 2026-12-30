@@ -139,6 +139,7 @@ pub fn statement(ps: *Parser) Error!void {
         error.OutOfMemory => |e| return e,
         error.ParseFailed => unreachable,
     };
+    sub.quiet_names = true;
     try compile(ps, z, &sub, false);
 }
 
@@ -201,6 +202,7 @@ fn query(ps: *Parser, o: *Options) Error!void {
     toks[n].end = toks[n].start;
     sub.c.src = .init(toks[0 .. n + 1]);
     sub.end = stop;
+    sub.quiet_names = true;
     try compile(ps, sql, &sub, true);
 }
 

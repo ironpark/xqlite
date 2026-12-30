@@ -56,6 +56,7 @@
 
 const std = @import("std");
 const valuetext = @import("../valuetext.zig");
+const dec = @import("decimal");
 const dfunc = @import("../func.zig");
 const api = @import("../../vdbe/api.zig");
 const vi = @import("../../vdbe/vdbe_int.zig");
@@ -142,6 +143,7 @@ pub const engine_functions = [_]FuncDef{
     store_jsonb_bin,
     store_jsonb_text,
     s("xq_pg_jsonb_key", 1, inArena(jsonbKey)),
+    s("xq_pg_jsonb_scalar", 2, inArena(jsonbScalar)),
 };
 
 pub const functions = [_]FuncDef{
@@ -418,6 +420,30 @@ fn jsonbKey(c: *Call, argv: []*Mem) void {
     const v = c.parse(argv[0], true) orelse return;
     json.appendKey(c.a(), &out, v) catch return api.resultErrorNomem(c.ctx);
     api.resultBlob(c.ctx, out.items, .transient);
+}
+
+/// xq_pg_jsonb_scalar(x, type): the value jsonb `x` holds for a cast of
+/// it to `type` (jsonb_int4(), jsonb_numeric(), jsonb_bool() ...), which
+/// the type's own cast then takes: a number rounded for an integer type,
+/// its text for the others, 1 or 0 of a boolean; NULL of a JSON null, and
+/// PostgreSQL's error of another kind.
+fn jsonbScalar(c: *Call, argv: []*Mem) void {
+    if (isNull(argv[0])) return api.resultNull(c.ctx);
+    const v = c.parse(argv[0], true) orelse return;
+    const ty = c.text(argv[1]) orelse return;
+    const boolean = std.mem.eql(u8, ty, "boolean");
+    switch (v.v) {
+        .null => return api.resultNull(c.ctx),
+        .bool => |b| if (boolean) return api.resultInt64(c.ctx, @intFromBool(b)),
+        .number => |z| if (!boolean) {
+            if (!std.mem.endsWith(u8, ty, "int") and !std.mem.eql(u8, ty, "integer")) return api.resultText(c.ctx, z, .transient);
+            const x = dec.parse(c.a(), z) catch return api.resultErrorNomem(c.ctx);
+            return if (dec.toInt(c.a(), x)) |i| api.resultInt64(c.ctx, i) else |_| c.errFmt("22003", "{s} out of range", .{ty});
+        },
+        else => {},
+    }
+    const kind = if (v.v == .number) "numeric" else v.typeName();
+    c.errFmt("22023", "cannot cast jsonb {s} to type {s}", .{ kind, ty });
 }
 
 fn jsonBool(ctx: *Context, argv: []*Mem) void {

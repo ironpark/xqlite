@@ -16,7 +16,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 | **임의 정밀도** | `numeric[(p, s)]`<br>`decimal[(p, s)]` | `REAL` 또는 내부 인코딩 | 최대 정밀도와 스케일을 지원하며 정확한 사칙연산과 반올림을 수행합니다. |
 | **불리언** | `boolean` / `bool` | `INTEGER` (0 또는 1) | 리터럴 `true`/`false`, `'t'`/`'f'`, `'yes'`/`'no'`, `'1'`/`'0'`을 지원합니다. 텍스트로 바꾸면 PostgreSQL과 같습니다: 캐스트(`b::text`, `b::varchar(n)`), `\|\|`, `text` 열에 저장은 `true`/`false`(`xq_pg_bool_text()`), `concat()`·`concat_ws()`·`format()`은 출력 함수의 `t`/`f`(`xq_pg_bool_out()`). |
 | **문자열** | `text`<br>`varchar(n)` / `character varying(n)`<br>`char(n)` / `character(n)` | `TEXT` | `varchar(n)`은 최대 길이 n을 검사하며, `char(n)`은 후행 공백 패딩 규칙을 따릅니다. |
-| **날짜 및 시간** | `date`<br>`time [without time zone]`<br>`timetz` / `time with time zone`<br>`timestamp [without time zone]`<br>`timestamptz` / `timestamp with time zone` | `TEXT` | ISO-8601 및 PostgreSQL 표준 형식 문자열로 저장됩니다. 비교·`IN`·`BETWEEN`의 리터럴과 매개변수는 상대의 타입으로 읽고(`ts = '2024-05-06T07:08:09'`), `date`와 `timestamp`를 비교하면 `date`는 그날 0시입니다. 다른 날짜 타입의 열에 저장하면 그 타입으로 바꿉니다. `timetz`는 시차를 간직하지만(`07:08:09+09`), 순서는 텍스트 순서입니다. `now()`, `CURRENT_TIMESTAMP`, `clock_timestamp()`를 지원합니다. |
+| **날짜 및 시간** | `date`<br>`time [without time zone]`<br>`timetz` / `time with time zone`<br>`timestamp [without time zone]`<br>`timestamptz` / `timestamp with time zone` | `TEXT` | ISO-8601 및 PostgreSQL 표준 형식 문자열로 저장됩니다. 비교·`IN`·`BETWEEN`의 리터럴과 매개변수는 상대의 타입으로 읽고(`ts = '2024-05-06T07:08:09'`), `date`와 `timestamp`를 비교하면 `date`는 그날 0시입니다. `timestamptz`는 UTC로 저장하고 세션의 시간대로 읽고 보여 줍니다([시간대](#43-시간대와-무한한-날짜)). `date`, `timestamp`, `timestamptz`는 `infinity`와 `-infinity`도 값입니다. 다른 날짜 타입의 열에 저장하면 그 타입으로 바꿉니다. `timetz`는 시차를 간직하지만(`07:08:09+09`), 순서는 텍스트 순서입니다. `now()`, `CURRENT_TIMESTAMP`, `clock_timestamp()`를 지원합니다. |
 | **시간 간격** | `interval [fields]` | 내부 인코딩 | 월(months), 일(days), 마이크로초(microseconds)로 구성된 정밀 간격을 지원합니다. |
 | **고유 식별자** | `uuid` | 16바이트 `BLOB` | 표준 36자 하이픈 형식 텍스트와 16바이트 BLOB 간 자동 변환됩니다. `gen_random_uuid()` (v4) 및 `uuidv7()`을 지원합니다. |
 | **JSON** | `json`<br>`jsonb` | 정규화 텍스트 / `jsonb` 바이너리 | `json`은 텍스트 보존형, `jsonb`는 공백 제거 및 키 정렬이 적용된 바이너리/정규화 표현입니다. |
@@ -39,8 +39,9 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - 정체성 열: `GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`
   - 생성 열: `GENERATED ALWAYS AS (expr) STORED`
   - `IF NOT EXISTS`, `TEMPORARY` / `TEMP` 테이블 지원
-  - 이름 없는 제약은 PostgreSQL의 이름을 받습니다: `t_pkey`, `t_a_b_key`, `t_a_fkey`, `t_a_not_null`, CHECK는 읽는 열이 하나면 `t_a_check`, 아니면 `t_check`. 63바이트를 넘으면 테이블과 열의 이름을 긴 쪽부터 자르고, 스키마에 있는 이름이면 `t_check1`처럼 번호를 붙입니다. 테이블이나 열의 이름을 바꿔도 제약의 이름은 남습니다. v0.0.6까지 만든 테이블의 CHECK도 같은 이름으로 보이고 지워집니다.
+  - 이름 없는 제약은 PostgreSQL의 이름을 받습니다: `t_pkey`, `t_a_b_key`, `t_a_fkey`, `t_a_not_null`, CHECK는 읽는 열이 하나면 `t_a_check`, 아니면 `t_check`. 63바이트를 넘으면 테이블과 열의 이름을 긴 쪽부터 자르고(직접 쓴 이름이 63바이트를 넘으면 [글자 경계에서 자르고 NOTICE](differences.md#3-주의사항-및-권장-대응책-workaround)), 스키마에 있는 이름이면 `t_check1`처럼 번호를 붙입니다. 테이블이나 열의 이름을 바꿔도 제약의 이름은 남습니다. v0.0.6까지 만든 테이블의 CHECK도 같은 이름으로 보이고 지워집니다.
   - 정의의 검사: 키의 열(`column "b" named in key does not exist`), CHECK의 타입(`argument of CHECK must be type boolean, not type integer`), 식에 쓸 수 없는 집계·윈도 함수·서브쿼리, DEFAULT의 열과 타입, 생성 열의 다른 생성 열과 변할 수 있는 함수, 외래 키가 참조하는 테이블·열·키(`42830`)와 타입(`42804`). 참조하는 테이블은 먼저 있어야 합니다.
+- **`CREATE [TEMP] TABLE [IF NOT EXISTS] name [(열, ...)] AS query [WITH [NO] DATA]`**, **`SELECT ... INTO [TEMP] name`**: 열은 질의의 열 이름과 타입입니다(`numeric(10,2)`, `varchar(4)`, 열거형, 배열 ...). `$1`을 쓸 수 있습니다.
 - **`ALTER TABLE`**
   - `ADD COLUMN [IF NOT EXISTS]`: 열의 `NOT NULL`(DEFAULT가 없을 때), `CHECK`, `UNIQUE`, `PRIMARY KEY`, `REFERENCES`는 열을 더한 뒤 하나씩 `ADD CONSTRAINT`처럼 더하므로 있는 행을 검사합니다. 생성 열과 정체성 열은 더할 수 없습니다(`0A000`).
   - `DROP COLUMN [IF EXISTS] c [CASCADE]`: 그 열이 든 인덱스(식·부분 인덱스 포함), 기본 키, `UNIQUE`, 외래 키, CHECK도 함께 지웁니다. 뷰, 다른 테이블의 외래 키, 생성 열이 그 열을 쓰면 `2BP01`과 목록(DETAIL)이고, `CASCADE`면 그것들까지 지웁니다. 마지막 남은 열은 지울 수 없습니다.
@@ -52,17 +53,20 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
   - `ADD [CONSTRAINT name] PRIMARY KEY (...)`: 열에 `NOT NULL`을 더하고, NULL이나 겹치는 값이 있으면 실패합니다(`23502`, `23505`). 이미 기본 키가 있으면 `42P16`입니다. 더한 정수 기본 키는 rowid가 아니라 고유 인덱스입니다([차이점](differences.md)).
   - `ADD [CONSTRAINT name] NOT NULL c`: 이미 다른 이름의 `NOT NULL`이 있으면 `55000`입니다.
   - `DROP CONSTRAINT [IF EXISTS] name [CASCADE]`: CHECK, 외래 키, UNIQUE, PRIMARY KEY, NOT NULL. 이름을 주지 않은 것도 PostgreSQL의 이름(`t_pkey`, `t_a_key`, `t_a_fkey`, `t_a_check`)으로 지웁니다. 외래 키가 참조하는 키와, 그 기본 키에 기대어 `GROUP BY`를 줄여 쓴 뷰가 있는 키는 `2BP01`이고, `CASCADE`면 그것들도 지웁니다.
+  - `RENAME CONSTRAINT a TO b`: 키의 제약이면 그 인덱스의 이름도 바뀝니다.
   - `ALTER [COLUMN] c ADD GENERATED {ALWAYS | BY DEFAULT} AS IDENTITY [(options)]`: 열은 `NOT NULL`이고 DEFAULT가 없어야 합니다.
   - `OWNER TO role`: 받지만 효과가 없습니다(역할이 없음). `ALTER VIEW`·`ALTER SEQUENCE`·`ALTER SCHEMA`도 같습니다.
   - 한 문장에 여러 동작(`ADD COLUMN a int, ADD COLUMN b text, ALTER COLUMN c SET NOT NULL`): 동작마다 앞의 것이 바꾼 테이블에서 차례로 돌고, 하나가 실패하면 모두 되돌립니다.
   - 상수가 아닌 DEFAULT의 `ADD COLUMN`(`DEFAULT now()`): 있는 행은 그 값을 받습니다(SQLite의 ADD COLUMN은 받지 않음).
 - 문자열 상수의 `DEFAULT`는 테이블을 만들 때 열의 타입으로 읽습니다(`bool DEFAULT 'f'`는 false, `int DEFAULT '0'`, 날짜, `inet`, 열거형). 읽을 수 없으면 그 타입의 입력 오류입니다.
 - **`CREATE TYPE name AS ENUM ('a', ...)`**, **`ALTER TYPE name ADD VALUE [IF NOT EXISTS] 'v' [BEFORE | AFTER 'w']`**, **`ALTER TYPE name RENAME VALUE 'a' TO 'b'`**(행의 값, 배열의 원소, `DEFAULT`·CHECK·인덱스 조건·뷰의 레이블도 바뀜), **`DROP TYPE [IF EXISTS] name, ... [CASCADE]`**(그 타입이나 배열의 열, 그 타입의 값을 쓰는 뷰·CHECK·`DEFAULT`가 있으면 `2BP01`과 목록이고, `CASCADE`면 그것들도 지움). 타입은 `public`에만 둡니다. `enum_first(x)`, `enum_last(x)`, `enum_range(x)`, `enum_range(a, b)`가 있습니다. 타입과 그 배열은 `pg_type`(`typtype` `e`, 배열 `_name`)과 `pg_enum`에 나오고, `information_schema.columns`에는 `USER-DEFINED`와 `udt_name`으로, 와이어 프로토콜에는 같은 OID로 나옵니다([서버](../server.md#값과-타입)). 복합 타입·범위 타입은 지원하지 않습니다.
-- **`DROP EXTENSION [IF EXISTS] name`**: 설치된 확장이 없으므로 `IF EXISTS`면 NOTICE만 냅니다.
+- **`CREATE EXTENSION [IF NOT EXISTS] name [WITH] [SCHEMA public] [VERSION v] [CASCADE]`**, **`DROP EXTENSION [IF EXISTS] name, ...`**, **`COMMENT ON EXTENSION`**: `uuid-ossp`(`uuid_generate_v4()`, `uuid_nil()`)와 `pgcrypto`(`gen_random_uuid()`)만 있고, 설치한 것은 `pg_extension`과 psql의 `\dx`에 나옵니다. 다른 확장은 PostgreSQL에 그 확장의 파일이 없을 때의 오류(`0A000: extension "citext" is not available`)입니다. `plpgsql`은 늘 있습니다.
 - **`CREATE INDEX`**
   - 일반 인덱스 및 고유 인덱스 (`UNIQUE`)
   - 식 인덱스 (`CREATE INDEX ON tbl (lower(email))`)
   - 부분 인덱스 (`WHERE active = true`)
+  - `USING btree | hash | gin`, 연산자 클래스(`varchar_pattern_ops`, `jsonb_path_ops`), 열마다의 `NULLS FIRST | LAST`와 `COLLATE "C"`: 인덱스는 늘 B-Tree이고, 쓴 것은 카탈로그(`pg_indexes`, `pg_get_indexdef()`, `pg_index`, `pg_class.relam`)에 PostgreSQL처럼 보입니다. 방법에 맞지 않는 타입과 클래스는 PostgreSQL의 오류입니다.
+  - `ALTER INDEX i RENAME TO j`
   - `IF NOT EXISTS` 지원
   - 식과 조건에 `now()`처럼 변할 수 있는 함수는 쓸 수 없습니다(`42P17`). 고유 식 인덱스의 위반도 DETAIL이 있습니다(`Key (lower(a))=(x) already exists.`).
 - **`CREATE VIEW`** / **`DROP VIEW`**: `CREATE OR REPLACE VIEW`(열을 빼거나 이름·타입을 바꾸면 `42P16`), `IF EXISTS`. 질의가 없는 테이블이나 열을 읽으면 만들 때 오류입니다.
@@ -70,15 +74,24 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 - **`CREATE MATERIALIZED VIEW [IF NOT EXISTS] name [(열, ...)] AS query [WITH [NO] DATA]`**, **`REFRESH MATERIALIZED VIEW [CONCURRENTLY] name [WITH [NO] DATA]`**, **`ALTER MATERIALIZED VIEW [IF EXISTS] name {RENAME TO | RENAME [COLUMN] a TO b | OWNER TO}`**, **`DROP MATERIALIZED VIEW [IF EXISTS] name, ... [CASCADE | RESTRICT]`**: 열의 타입은 질의의 타입입니다. `CREATE INDEX`, `COMMENT ON MATERIALIZED VIEW`, `COPY ... TO`를 쓸 수 있습니다. 채워지지 않은 뷰를 읽으면 `55000`, `REFRESH`가 아닌 쓰기는 `42809`입니다. 실패한 `REFRESH`는 전의 행을 그대로 둡니다. 질의의 `*`는 만들 때의 열이고, 읽는 테이블·열의 이름을 바꾸면 따라갑니다. 다른 점은 [차이](differences.md#22-고급-스키마-및-관리-기능)에 있습니다.
 - **`DROP`의 의존성**: 뷰나 다른 테이블의 외래 키가 쓰는 테이블·뷰, 다른 테이블의 `DEFAULT nextval('s')`가 쓰는 시퀀스는 `2BP01`로 거절하고, `CASCADE`면 그 뷰, 외래 키, DEFAULT도 지우고 `drop cascades to ...` NOTICE를 냅니다. 종류가 다르면 `42809: "v" is not a table`과 HINT(`Use DROP VIEW to remove a view.`)입니다.
 - **`CREATE SCHEMA`** / **`DROP SCHEMA`**: 네임스페이스 격리. `CASCADE`는 다른 스키마에서 그 안의 것을 쓰는 뷰, 외래 키, DEFAULT도 지웁니다.
-- **`CREATE SEQUENCE`** / **`ALTER SEQUENCE [IF EXISTS]`**: `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CYCLE`, `OWNED BY {table.column | NONE}`, `ALTER`의 `RESTART [WITH n]`. 소유한 열이나 테이블을 지우면 시퀀스도 지워집니다. `AS type`은 읽기만 하고, `RENAME TO`와 `SET SCHEMA`는 지원하지 않습니다(`0A000`).
+- **`CREATE SEQUENCE`** / **`ALTER SEQUENCE [IF EXISTS]`**: `INCREMENT`, `MINVALUE`, `MAXVALUE`, `START`, `CYCLE`, `OWNED BY {table.column | NONE}`, `ALTER`의 `RESTART [WITH n]`. 소유한 열이나 테이블을 지우면 시퀀스도 지워집니다. `RENAME TO`(그 시퀀스를 쓰는 DEFAULT도 따라감). `AS type`은 읽기만 하고, `SET SCHEMA`는 지원하지 않습니다(`0A000`). `nextval()`, `currval()`, `setval()`의 이름은 상수가 아니어도 됩니다(`setval(pg_get_serial_sequence('t', 'id'), max(id))`, OID). `CREATE TEMP SEQUENCE`와 임시 테이블의 `serial`·정체성 열의 시퀀스는 세션의 것(`pg_temp`)이라 파일에 남지 않고, 세션마다 따로이며, 읽기 전용 트랜잭션에서도 값을 줍니다.
 - **`pg_dump`의 출력**: PostgreSQL 18의 `pg_dump`(텍스트 형식)가 쓴 스키마와 데이터를 psql로 `xqlite serve --pg`에 복원합니다([서버](../server.md#pg_dump-복원)).
-- **`TRUNCATE TABLE [tbl, ...]`**: 테이블 고속 비우기
+- **`TRUNCATE [TABLE] [ONLY] t, ... [RESTART IDENTITY | CONTINUE IDENTITY] [CASCADE | RESTRICT]`**: 모든 테이블을 한 번에 비웁니다(전부 아니면 전무). 목록에 없는 테이블이 외래 키로 참조하면 `0A000`(DETAIL·HINT도 같음)이고, `CASCADE`면 그 테이블도 NOTICE와 함께 비웁니다. `RESTART IDENTITY`는 그 열들이 소유한 시퀀스를 처음으로 되돌립니다.
+- **`CREATE TABLE t (LIKE s [INCLUDING | EXCLUDING {ALL | DEFAULTS | CONSTRAINTS | INDEXES | IDENTITY | GENERATED | COMMENTS | STORAGE | COMPRESSION | STATISTICS}] ..., ...)`**
+- **`ALTER VIEW v RENAME TO w`**, **`ALTER TABLE x RENAME TO y`**(`x`가 인덱스·시퀀스·뷰일 때도).
+- **`VACUUM`**, **`ANALYZE`**, **`REINDEX {INDEX | TABLE | SCHEMA | DATABASE | SYSTEM}`**: 괄호와 낱말의 옵션, 테이블(과 열)의 목록, `CONCURRENTLY`. 없는 이름과 종류가 다른 이름, 트랜잭션 안의 `VACUUM`(`25001`)은 PostgreSQL의 오류입니다. 하는 일의 차이는 [차이](differences.md#22-고급-스키마-및-관리-기능)에 있습니다.
+- **`DO [LANGUAGE plpgsql] $$ ... $$`**: 마이그레이션이 쓰는 만큼의 PL/pgSQL입니다.
+  - 문장: SQL 문장, `PERFORM`, `EXECUTE 식`, `IF ... ELSIF ... ELSE ... END IF`, `RAISE`(수준, 형식과 인자, 조건 이름, `USING`), `ASSERT`, `RETURN`, `NULL`, 안쪽 블록(레이블), `EXCEPTION WHEN 조건 [OR ...] THEN`(조건 이름, `SQLSTATE '...'`, `OTHERS`). 변수는 `FOUND`와 처리기의 `SQLSTATE`·`SQLERRM`뿐입니다.
+  - 블록은 전부 아니면 전무이고, `EXCEPTION`이 있는 블록은 처리기가 돌기 전에 그 블록이 한 일을 되돌립니다. NOTICE, 오류의 SQLSTATE와 CONTEXT는 PostgreSQL의 것입니다.
+  - 그 밖의 PL/pgSQL은 블록을 읽을 때, 아무것도 실행하기 전에 `0A000`입니다([차이](differences.md#21-프로그래밍-및-절차적-언어)).
+- **DEFAULT의 텍스트**: `information_schema.columns.column_default`, `pg_get_expr()`, psql의 `\d`는 DEFAULT를 PostgreSQL이 보여 주는 대로 보입니다(`'a'::character varying`, `CURRENT_TIMESTAMP`, `now()`, `'{}'::jsonb`, `nextval('t_id_seq'::regclass)`). `ALTER COLUMN TYPE`과 이름 바꾸기도 따라갑니다. 그래서 ORM의 스키마 비교가 바뀌지 않은 열을 바꾸려 하지 않습니다.
 
 ### 2.2 DML (데이터 조작어)
 
 - **`SELECT`**
   - `DISTINCT [ON (expr, ...)]`: `DISTINCT ON`은 `ORDER BY` 순서로 묶음마다 첫 행을 남깁니다. `ORDER BY`가 `DISTINCT ON`의 식으로 시작하지 않으면 PostgreSQL처럼 `SELECT DISTINCT ON expressions must match initial ORDER BY expressions`(42P10)입니다.
   - `FROM` 절: 테이블 조인(`INNER`, `LEFT`, `RIGHT`, `FULL OUTER`, `CROSS`), 서브쿼리, 테이블 값 함수(`unnest`, `generate_series`, `jsonb_to_recordset`), `JOIN ... USING (cols) AS alias`(`alias.col`이 합친 열)
+  - 값 하나를 돌려주는 함수도 `FROM`에 씁니다: `FROM upper('a') [WITH ORDINALITY] [AS] r(x)`, `current_schema`, `COALESCE(a, b)`, `CAST(x AS t)`, `ROWS FROM (f(...))`. 행 하나이고, 열의 이름은 별칭이나 함수의 이름입니다.
   - `LATERAL` 서브쿼리: `FROM t, LATERAL (...)`, `[CROSS | LEFT] JOIN LATERAL (...) ON ...`. 앞 항목의 열을 쓰는 서브쿼리는 앞 항목의 행마다 다시 돕니다(그룹마다 상위 N개 같은 질의). `FROM`의 함수도 앞 항목의 열을 인자로 받습니다(`generate_series(1, t.n)`, `unnest(t.arr)`). 뷰에도 쓸 수 있습니다(`LEFT JOIN LATERAL ... ON` 포함): SQLite 텍스트로는 `json_each()`와 엔진 함수 `xq_lateral_rows()`·`xq_lateral_col()`로 저장되어 확장을 올린 sqlite3도 읽습니다([차이점](differences.md)).
   - `RIGHT`/`FULL JOIN LATERAL (...)`(과 `RIGHT`/`FULL JOIN`의 함수)은 앞 항목을 쓰지 않으면 보통 조인입니다. 그 조인의 왼쪽 항목을 쓰면 PostgreSQL처럼 `42P10: invalid reference to FROM-clause entry for table "t"`(DETAIL `The combining JOIN type must be INNER or LEFT for a LATERAL reference.`)이고, 위치는 그 열입니다.
   - 쉼표는 `JOIN`보다 느슨하게 묶습니다. `FROM a, b RIGHT JOIN c ON ...`은 PostgreSQL처럼 `FROM a, (b RIGHT JOIN c ON ...)`입니다(`FULL JOIN`도 같음). 파서가 쉼표 뒤의 사슬에 `RIGHT`/`FULL JOIN`이 있으면 그 사슬을 괄호 묶음 하나로 만듭니다. 안쪽·`LEFT`·`CROSS` 조인만 있는 사슬은 묶어도 결과가 같으므로 그대로 둡니다. 대상 테이블이 쉼표로 붙는 `UPDATE ... FROM`과 `DELETE ... USING`의 첫 사슬도 같이 묶습니다. 묶음 안의 `LATERAL` 서브쿼리와 함수는 쉼표 앞의 항목을 쓸 수 있습니다(`FROM a, b RIGHT JOIN LATERAL (SELECT a.x) s ON true`). 쉼표 뒤나 괄호 안 조인의 `ON`이 그 밖의 항목을 이름으로 한정해 쓰면 PostgreSQL처럼 `42P01: invalid reference to FROM-clause entry for table "a"`(DETAIL `There is an entry for table "a", but it cannot be referenced from this part of the query.`)입니다.
@@ -142,23 +155,42 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 ### 2.4 트랜잭션과 세션
 
 - **`COPY {table [(columns)] | (query)} {FROM STDIN | TO STDOUT} [options]`**: 와이어 서버의 연결에서 텍스트, CSV, 이진 형식을 주고받습니다([서버의 COPY](../server.md#copy)). 내장 API와 셸에서는 `0A000`입니다.
-- **`COMMIT AND CHAIN`**, **`ROLLBACK AND CHAIN`**: 끝낸 자리에서 새 트랜잭션을 엽니다(`OP_AutoCommit`의 P3, PostgreSQL 방언만 씀). 트랜잭션 밖이면 `25P01: COMMIT AND CHAIN can only be used in transaction blocks`. `AND NO CHAIN`은 그냥 끝냅니다.
+- **`BEGIN`/`START TRANSACTION [modes]`**, **`SET TRANSACTION modes`**, **`SET SESSION CHARACTERISTICS AS TRANSACTION modes`**: 모드는 `ISOLATION LEVEL ...`, `READ ONLY`·`READ WRITE`, `[NOT] DEFERRABLE`입니다(`src/dialect/postgres/txn.zig`).
+  - 매개변수 `transaction_isolation`, `transaction_read_only`, `transaction_deferrable`은 열린 트랜잭션의 것이고(밖에서는 `default_transaction_*`의 값), `SHOW`, `SET`, `set_config()`로 읽고 바꿉니다. 새 트랜잭션은 `default_transaction_*`로 시작합니다.
+  - 격리 수준과 `DEFERRABLE`은 첫 질의 뒤나 세이브포인트 안에서, `READ ONLY`를 `READ WRITE`로 바꾸는 것은 첫 질의 뒤에 `25001`입니다(`SET TRANSACTION ISOLATION LEVEL must be called before any query` ...). `RESET transaction_isolation`은 `0A000`입니다.
+  - 읽기 전용 트랜잭션은 쓰는 문장을 PostgreSQL의 이름으로 거절합니다: `25006: cannot execute INSERT in a read-only transaction`. DDL, `TRUNCATE`, `COPY FROM`, `REFRESH MATERIALIZED VIEW`, `COMMENT`, 데이터를 바꾸는 `WITH`, `SELECT FOR UPDATE`, `nextval()`, `setval()`, 데이터를 바꾸는 문장의 `EXPLAIN ANALYZE`도 그렇습니다. 임시 테이블의 행은 바꿀 수 있습니다. `default_transaction_read_only = on`이면 `BEGIN` 없는 문장도 거절합니다.
+  - 격리 수준이 하는 일은 와이어 서버에서 정해집니다([서버의 동시성](../server.md#동시성)). `SERIALIZABLE`도 쓰기 잠금이 하나이므로 `40001`로 지켜집니다. `DEFERRABLE`은 값만 둡니다. `SET TRANSACTION SNAPSHOT`은 내보낸 스냅숏이 없으므로 늘 실패합니다(`22023`, 격리 수준이 낮으면 `0A000`).
+  - 트랜잭션 안의 `BEGIN`은 `WARNING: there is already a transaction in progress`이고 모드는 적용합니다. 밖의 `COMMIT`과 `ROLLBACK`은 `WARNING: there is no transaction in progress`입니다. 밖의 `SAVEPOINT`는 와이어 서버에서 `25P01`이고, 셸과 내장 API에서는 SQLite처럼 트랜잭션을 엽니다.
+- **`COMMIT AND CHAIN`**, **`ROLLBACK AND CHAIN`**: 끝낸 자리에서 격리 수준과 읽기 전용이 같은 새 트랜잭션을 엽니다(`OP_AutoCommit`의 P3, PostgreSQL 방언만 씀). 트랜잭션 밖이면 `25P01: COMMIT AND CHAIN can only be used in transaction blocks`. `AND NO CHAIN`은 그냥 끝냅니다.
 - **미룬 외래 키가 실패한 `COMMIT`**: PostgreSQL처럼 `23503`을 내고 트랜잭션을 되돌려 끝냅니다(와이어 서버의 `ReadyForQuery`는 `I`). SQLite 방언은 트랜잭션을 열어 둡니다.
-- **`SET LOCAL name {TO | =} value`**, `set_config(name, value, true)`: 트랜잭션이 끝날 때까지만입니다. 트랜잭션 밖의 `SET LOCAL`은 아무것도 하지 않고 `WARNING: SET LOCAL can only be used in transaction blocks`입니다. `SET`도 PostgreSQL처럼 트랜잭션을 따릅니다: 롤백되면 트랜잭션 전의 값으로 돌아가고, 커밋되면 마지막 `SET`의 값이 남습니다(그 뒤의 `SET LOCAL`은 남지 않음). `RESET ALL`도 같습니다. 세이브포인트로 되돌리는 것은 설정을 되돌리지 않습니다.
+- **`SET LOCAL name {TO | =} value`**, `set_config(name, value, true)`: 트랜잭션이 끝날 때까지만입니다. 트랜잭션 밖의 `SET LOCAL`은 아무것도 하지 않고 `WARNING: SET LOCAL can only be used in transaction blocks`입니다. `SET`도 PostgreSQL처럼 트랜잭션을 따릅니다: 롤백되면 트랜잭션 전의 값으로 돌아가고, 커밋되면 마지막 `SET`의 값이 남습니다(그 뒤의 `SET LOCAL`은 남지 않음). `RESET ALL`도 같습니다. `ROLLBACK TO`는 그 세이브포인트를 만든 뒤에 바꾼 설정을 되돌리고, `RELEASE`는 남깁니다.
 - **`PREPARE name [(type, ...)] AS statement`**, **`EXECUTE name [(arg, ...)]`**, **`DEALLOCATE [PREPARE] {name | ALL}`**: 문장의 텍스트를 세션에 두고(`src/dialect/postgres/commands.zig`), `EXECUTE`가 `$n`을 인자(`PREPARE`가 타입을 주었으면 그 타입으로 캐스트)로 바꾼 문장을 컴파일합니다. 계획을 한 번 세워 두지는 않으므로 `EXECUTE`마다 컴파일합니다. 오류: 같은 이름(`42P05`), 없는 이름(`26000`), 인자 수(`42601`, DETAIL `Expected 1 parameters but got 0.`; 매개변수가 없는 문장은 인자를 무시함). 와이어 서버의 태그는 실행한 문장의 것입니다(`INSERT 0 1`, `SELECT 2`).
-- **`DISCARD ALL | PLANS | SEQUENCES | TEMP`**: `ALL`은 커서를 닫고 준비된 문장을 지우고 `RESET ALL`과 아래 셋을 합니다(트랜잭션 블록 안이면 `25001`). `PLANS`는 컴파일된 문장을 만료시키고, `SEQUENCES`는 `currval()`·`lastval()`을 잊고, `TEMP`는 임시 테이블과 뷰를 지웁니다.
+- **`DISCARD ALL | PLANS | SEQUENCES | TEMP`**: `ALL`은 커서를 닫고 준비된 문장을 지우고 `RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`과 아래 셋을 합니다(트랜잭션 블록 안이면 `25001`). `PLANS`는 컴파일된 문장을 만료시키고, `SEQUENCES`는 `currval()`·`lastval()`을 잊고, `TEMP`는 임시 테이블, 뷰, 시퀀스를 지웁니다.
+- **`statement_timeout`**, **`lock_timeout`**: 값은 PostgreSQL처럼 읽고 보여 줍니다(`1000`, `'500ms'`, `'2s'`, `'1.5min'`. `SHOW`는 나누어떨어지는 가장 큰 단위, 틀린 값은 `22023`). `SET`, `SET LOCAL`, `RESET`, 시작 패킷의 `options`가 모두 됩니다. 0(기본)은 제한 없음입니다.
+  - `statement_timeout`을 넘긴 문장은 `57014: canceling statement due to statement timeout`입니다. 스크립트의 문장마다, `Execute`마다 따로 잽니다. 잠금을 기다린 시간도 넣습니다.
+  - `lock_timeout`은 데이터베이스의 쓰기 잠금과 advisory lock을 기다리는 시간이고, 넘기면 `55P03: canceling statement due to lock timeout`입니다. 0이면 연결의 busy timeout(서버는 5초)을 그대로 쓰므로, 더 오래 기다리려면 값을 줍니다.
+  - 내장 `Db`와 셸에서도 됩니다. 애플리케이션이 바쁨 처리기를 직접 등록했으면 잠금은 그 처리기가 정합니다.
 - **`SET CONSTRAINTS {ALL | [schema.]name, ...} {DEFERRED | IMMEDIATE}`**: `DEFERRABLE`인 외래 키마다 트랜잭션이 끝날 때까지 미루거나 바로 검사하게 합니다(`src/dialect/postgres/setconstraints.zig`). SQLite는 외래 키의 위반을 미룰지를 문장을 컴파일할 때 정하므로, PostgreSQL 방언으로 컴파일할 때 연결이 가진 모드(`ALL`의 모드와 그 뒤에 이름으로 준 모드, 이름이 앞섬)를 따르고, 모드가 바뀌거나 트랜잭션이 끝나면 컴파일된 문장을 만료시킵니다. SQLite 방언의 프로그램은 바뀌지 않습니다.
   - `DEFERRABLE [INITIALLY IMMEDIATE]`도 이제 스키마 텍스트에 남습니다(`REFERENCES ... DEFERRABLE`, `pg_constraint.condeferrable`). 이 변경 전에 만든 테이블의 `DEFERRABLE INITIALLY IMMEDIATE`는 남아 있지 않아 `DEFERRABLE`이 아닌 것으로 봅니다.
   - 이름은 PostgreSQL처럼 찾습니다: 스키마가 있으면 그 스키마에서, 없으면 `pg_temp`와 `search_path`의 스키마 중 그 이름의 제약이 있는 첫 스키마에서. 없는 이름은 `42704`, 없는 스키마는 `3F000`, `DEFERRABLE`이 아닌 제약(외래 키, 키, CHECK, NOT NULL)을 `DEFERRED`로 주면 `55000: constraint "x" is not deferrable`입니다(`IMMEDIATE`는 그냥 넘어감). `ALL`은 `DEFERRABLE`인 외래 키만 바꿉니다.
   - `IMMEDIATE`는 바로 검사로 바뀌는 외래 키의 미뤄 둔 위반을 그 자리에서 검사합니다(`23503`, DETAIL `Key (x)=(5) is not present in table "p".`). 연결은 미룬 위반을 외래 키별로 세지 않고 하나의 수로만 세므로, 그 수가 0이 아니면 해당 외래 키를 `PRAGMA foreign_key_check`처럼 테이블 전체에서 찾습니다. 오류 뒤에는 모드가 바뀌지 않습니다.
   - 세이브포인트를 따릅니다: `ROLLBACK TO`는 그 세이브포인트를 만들 때의 모드로 돌아가고, `RELEASE`는 바꾼 모드를 남깁니다.
-  - 트랜잭션 블록 밖이면 이름을 검사한 뒤 `WARNING: SET CONSTRAINTS can only be used in transaction blocks`만 내고 아무것도 바꾸지 않습니다. 블록 안인지는 실행할 때 보므로 와이어 서버의 여러 문장 질의가 여는 암묵적 블록에서도 모드를 바꿉니다. 다만 경고는 컴파일할 때 정하므로, 그때 트랜잭션 밖이었으면 암묵적 블록 안이라도 경고가 함께 나갑니다(PostgreSQL은 내지 않음).
+  - 트랜잭션 블록 밖이면 이름을 검사한 뒤 `WARNING: SET CONSTRAINTS can only be used in transaction blocks`만 내고 아무것도 바꾸지 않습니다. 블록 안인지는 실행할 때 보므로 와이어 서버의 여러 문장 질의가 여는 암묵적 블록에서도 모드를 바꿉니다. 그때는 경고도 내지 않습니다.
   - 모드가 그대로이면 컴파일된 문장을 만료시키지 않습니다.
 - **`LOCK [TABLE] [ONLY] name [*], ... [IN mode MODE] [NOWAIT]`**: 트랜잭션 블록(와이어 서버의 여러 문장 질의가 여는 암묵적 블록도) 안에서(`25P01`, 실행할 때 검사) 테이블이 든 데이터베이스(파일)의 SQLite 잠금을 그 자리에서 잡습니다. 없는 테이블은 `42P01`입니다.
   - `ROW EXCLUSIVE`, `SHARE UPDATE EXCLUSIVE`, `SHARE ROW EXCLUSIVE`, `EXCLUSIVE`, `ACCESS EXCLUSIVE`(기본)는 쓰기 잠금(`RESERVED`)입니다. 미뤄 둔 트랜잭션이 `BEGIN IMMEDIATE`처럼 바뀝니다.
-  - `ACCESS SHARE`, `ROW SHARE`, `SHARE`는 읽기 트랜잭션(`SHARED`)을 엽니다. 스냅숏이 그때 정해지고, 롤백 저널 모드에서는 끝날 때까지 다른 연결이 커밋하지 못합니다.
-  - 다른 연결이 잠금을 쥐고 있으면 바쁨 처리기(`busy_timeout`)만큼 기다리고, 그래도 안 되면 `55P03: canceling statement due to lock timeout`입니다. `NOWAIT`는 기다리지 않고 `55P03: could not obtain lock on relation "t"`입니다.
+  - `ACCESS SHARE`, `ROW SHARE`, `SHARE`는 읽기 트랜잭션(`SHARED`)을 엽니다. 스냅숏이 그때 정해지고, 롤백 저널 모드에서는 끝날 때까지 다른 연결이 커밋하지 못합니다. 와이어 서버의 `READ COMMITTED` 트랜잭션에서는 `SHARE`만 그 스냅숏을 끝까지 지킵니다: 다른 세션이 그 뒤에 썼으면 읽는 것은 그대로이고 쓰면 `40001`입니다.
+  - 다른 연결이 잠금을 쥐고 있으면 `lock_timeout`(0이면 바쁨 처리기의 `busy_timeout`)만큼 기다리고, 그래도 안 되면 `55P03: canceling statement due to lock timeout`입니다. `NOWAIT`는 기다리지 않고 `55P03: could not obtain lock on relation "t"`입니다.
   - 잠금은 테이블이 아니라 파일 전체에 걸립니다([차이점](differences.md)).
+- **`LISTEN channel`**, **`UNLISTEN {channel | *}`**, **`NOTIFY channel [, 'payload']`**, **`pg_notify(channel, payload)`**, `pg_listening_channels()`, `pg_notification_queue_usage()`: `xqlite serve --pg`의 세션 사이에서 PostgreSQL처럼 동작합니다(`src/dialect/postgres/notify.zig`, [서버](../server.md#알림과-advisory-lock)).
+  - 알림은 커밋할 때 나갑니다. 롤백한 트랜잭션과 세이브포인트의 것은 나가지 않고, 한 트랜잭션의 같은 알림은 한 번만, 순서대로 나갑니다. `LISTEN`과 `UNLISTEN`도 커밋할 때 듭니다. 보낸 세션도 듣고 있으면 받습니다.
+  - 채널 이름은 63바이트, 내용은 7999바이트까지입니다(`22023: channel name too long`, `payload string too long`, `channel name cannot be empty`). 문장의 이름은 PostgreSQL처럼 63바이트로 자르고 알립니다.
+  - 서버가 아닌 내장 라이브러리와 셸에서는 들을 상대가 없습니다: `LISTEN`은 `0A000: LISTEN needs a connection of the PostgreSQL protocol`이고, `NOTIFY`·`pg_notify()`는 인자만 검사하고, `UNLISTEN`은 아무것도 하지 않습니다.
+- **advisory lock**: `pg_advisory_lock()`, `pg_try_advisory_lock()`, `pg_advisory_xact_lock()`, `pg_try_advisory_xact_lock()`과 각각의 `_shared`, `pg_advisory_unlock()`, `pg_advisory_unlock_shared()`, `pg_advisory_unlock_all()`. 키는 `bigint` 하나나 `integer` 둘이고, 둘은 서로 다른 키입니다(`src/dialect/postgres/advisory.zig`).
+  - 세션의 잠금은 얻은 횟수만큼 놓아야 풀리고, 트랜잭션이 롤백되어도 남습니다. `_xact_`의 잠금은 트랜잭션이 끝나거나 그것을 얻은 세이브포인트로 되돌리면 풀립니다. 쥐지 않은 잠금을 놓으면 `false`와 `WARNING: you don't own a lock of type ExclusiveLock`입니다.
+  - 서버의 세션끼리 기다리고, `lock_timeout`(`55P03`), 취소(`57014`), 교착(`40P01`)으로 끝납니다. 내장 연결은 혼자이므로 늘 바로 얻습니다: 같은 파일을 연 다른 연결을 막지 않습니다.
+  - 이름으로 키를 만드는 `hashtext(text)`, `hashtextextended(text, bigint)`와 `hashint4(integer)`, `hashint8(bigint)`은 PostgreSQL(리틀 엔디언)과 같은 값입니다(`src/dialect/postgres/hash.zig`). 결정적이라 인덱스와 생성 열에도 쓸 수 있습니다.
+  - `pg_locks` 뷰가 쥔 잠금과 기다리는 잠금을 보여 줍니다(`locktype` `advisory`만).
 
 ---
 
@@ -200,6 +232,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 
 ### 4.1 주요 내장 함수
 - **문자열 함수**: `length`, `octet_length`, `lower`, `upper`, `substr` / `substring`, `trim`, `btrim`, `ltrim`, `rtrim`, `concat`, `concat_ws`, `format`, `split_part`, `replace`, `repeat`, `reverse`, `left`, `right`, `lpad`, `rpad`, `md5`
+- **`bytea` 리터럴**: 타입 없는 문자열은 `bytea`를 기대하는 곳(`INSERT`, `UPDATE SET`, `DEFAULT`, 비교, `IN`, `CASE`, `coalesce()`, `||`, `bytea[]`의 원소, `COPY`, 타입을 주지 않은 `$1`)에서 PostgreSQL처럼 `\x` 16진수나 escape 형식(`abc\\000`)으로 읽습니다. 잘못된 입력은 `invalid hexadecimal digit: "z"`(`22023`), `invalid input syntax for type bytea`(`22P02`) 등입니다. `pg_dump --inserts`가 쓰는 형식입니다.
 - **바이너리 함수**: `sha224`, `sha256`, `sha384`, `sha512`(bytea), `encode(bytea, 'hex' | 'base64' | 'escape')`, `decode(text, format)`. 식 인덱스(`ON t (sha256(url::bytea))`)는 그 식의 `ON CONFLICT` 대상, `WHERE`, `ORDER BY`에서 쓰입니다(방언 함수는 세션의 문장에서도 스키마가 부르는 한정 이름 `xq_postgres_sha256`으로 내려갑니다).
 - **`pg_typeof()`**: 문장을 컴파일할 때 식의 타입을 알면 그 타입의 이름입니다(`bigint`, `smallint`, `character varying`, `integer[]`, 열거형의 이름, 집계 `count(*)`의 `bigint`; `xq_pg_typeof_as(x, 'bigint')`). 모르면 값의 저장 형태로 정합니다(정수는 32비트 범위면 `integer`).
 - **네트워크 주소 함수와 연산자**: `abbrev`, `broadcast`, `family`, `host`, `hostmask`, `inet_merge`, `inet_same_family`, `masklen`, `netmask`, `network`, `set_masklen`, 캐스트인 호출 `text(inet)`·`cidr(inet)`·`inet(cidr)`
@@ -208,7 +241,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 - **수학 함수**: `abs`, `ceil`, `floor`, `round`, `trunc`, `power`, `sqrt`, `exp`, `ln`, `log`, `mod`, `sign`, `greatest`, `least`
   - 배정밀도: `sin`, `cos`, `tan`, `cot`, `asin`, `acos`, `atan`, `atan2`, 도 단위의 `sind`, `cosd`, `tand`, `cotd`, `asind`, `acosd`, `atand`, `atan2d`(특수 각에서 정확: `sind(30)`은 `0.5`), `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh`, `cbrt`, `degrees`, `radians`, `erf`, `erfc`, `gamma`, `lgamma`. 오류(`input is out of range`, `value out of range: overflow`/`underflow`, 22003)와 결과 타입도 PostgreSQL과 같습니다. `exp`·`log`·`pow` 계열은 musl의 구현을 옮긴 `src/dialect/libm.zig`로 계산해 어느 플랫폼에서도 PostgreSQL(musl)과 같은 자릿수입니다. `round(x)`는 배정밀도에서 짝수 쪽 반올림(`round(2.5::float8)`은 `2`)입니다.
   - 난수: `random()`, `random(min, max)`(정수, bigint, numeric), `random_normal([mean [, stddev]])`, `setseed(s)`. PostgreSQL의 PRNG(xoroshiro128**)를 세션마다 두므로 `setseed()` 뒤의 값이 PostgreSQL과 같습니다.
-- **날짜 및 시간 함수**: `now()`, `current_date`, `current_time`, `current_timestamp`, `clock_timestamp()`, `date_part('field', dt)`, `date_trunc('field', dt)`, `extract(field FROM dt)`, `age(dt1, dt2)`
+- **날짜 및 시간 함수**: `now()`, `current_date`, `current_time`, `current_timestamp`, `clock_timestamp()`, `date_part('field', dt)`, `date_trunc('field', dt)`, `extract(field FROM dt)`, `age(dt1, dt2)`, `make_date`, `make_time`, `make_timestamp`, `make_timestamptz(... [, zone])`, `date_trunc('field', timestamptz, zone)`, `timezone(zone, dt)`, `date_add`·`date_subtract(timestamptz, interval [, zone])`, `isfinite`, `generate_series(start, stop, interval [, zone])`
 - **형식화 함수**: `to_char(val, fmt)`, `to_date(str, fmt)`, `to_timestamp(str, fmt)`, `to_number(str, fmt)`
 - **배열 함수**: `array_length(arr, dim)`, `array_dims(arr)`, `cardinality(arr)`, `array_append(arr, val)`, `array_prepend(val, arr)`, `array_cat(a1, a2)`, `array_to_string(arr, sep)`, `string_to_array(str, sep)`, `unnest(arr)`
 - **JSON / JSONB 함수**: `to_json`, `to_jsonb`, `json_build_object`, `jsonb_build_object`, `json_build_array`, `jsonb_build_array`, `json_extract_path`, `jsonb_extract_path`, `json_object_keys`, `jsonb_object_keys`, `jsonb_set`, `jsonb_insert`, `json_array_length`, `jsonb_array_length`, `jsonb_each`, `jsonb_each_text`
@@ -219,7 +252,7 @@ xqlite PostgreSQL 방언이 지원하는 데이터 타입, SQL 문장, 연산자
 
 ### 4.2 시스템 카탈로그 및 뷰
 PostgreSQL의 표준 카탈로그 구조를 가상 테이블로 노출합니다.
-- `pg_catalog.pg_class`, `pg_attribute`, `pg_type`, `pg_namespace`, `pg_index`, `pg_constraint`, `pg_database`, `pg_tablespace`, `pg_am`, `pg_sequence`, `pg_cursors`(세션의 커서)
+- `pg_catalog.pg_class`, `pg_attribute`, `pg_type`, `pg_namespace`, `pg_index`, `pg_constraint`, `pg_database`, `pg_tablespace`, `pg_am`, `pg_sequence`, `pg_cursors`(세션의 커서), `pg_locks`(advisory lock)
 - `pg_catalog.pg_matviews`, `pg_class.relispopulated`: 구체화된 뷰(`relkind` `m`). psql의 `\d`, `\dm`, `\sv`가 읽습니다. PostgreSQL처럼 `information_schema`에는 없습니다.
 - `pg_relation_is_updatable(oid, bool)`, `pg_column_is_updatable(oid, smallint, bool)`, `information_schema.views`의 `check_option`·`is_updatable`·`is_insertable_into`(`tables`, `columns`의 것도)는 뷰를 실제로 쓸 수 있는지를 말합니다.
 - `information_schema.tables`, `columns`, `schemata`, `views`, `table_constraints`, `key_column_usage`, `referential_constraints`
@@ -228,3 +261,12 @@ PostgreSQL의 표준 카탈로그 구조를 가상 테이블로 노출합니다.
 - `pg_available_extensions` 뷰와 FROM의 `pg_available_extensions()`(열 별칭 포함)는 `plpgsql` 하나를 보입니다. `pg_description`에 그 설명이 있어 `\dx`가 PostgreSQL과 같습니다.
 - 키 열의 등호 조건(`pg_class.oid`, `pg_attribute.attrelid`, `pg_index.indexrelid`·`indrelid`, `pg_constraint.oid`·`conrelid`·`confrelid`, `pg_attrdef.oid`·`adrelid`, `pg_type.oid`, `pg_namespace.oid`, `pg_proc.oid`, `pg_sequence.seqrelid`, `pg_depend.objid`·`refobjid`, `pg_description.objoid`)은 가상 테이블이 그 OID의 행만 읽습니다. `attrelid = '16384'`, 조인의 `a.attrelid = c.oid`처럼 psql과 ORM이 쓰는 질의가 시스템 행(`pg_attribute`만 1100개 남짓)을 다 훑지 않습니다.
 - `psql` 클라이언트의 메타 명령(`\dt`, `\di`, `\dv`, `\ds`, `\dn`, `\df`, `\d <table_name>`)이 네이티브 PostgreSQL 16/18과 완벽히 동일하게 동작합니다.
+
+### 4.3 시간대와 무한한 날짜
+
+- **세션의 시간대**: `SET TIME ZONE`, `SET timezone`, 접속할 때의 `TimeZone`과 `options`(`-c timezone=...`). IANA 이름(`Asia/Seoul`, 대소문자 무시), POSIX 문자열(`EST5EDT`, `<+09>-9`), 숫자와 interval(`SET TIME ZONE 9`는 `<+09>-09`), `LOCAL`·`DEFAULT`를 PostgreSQL처럼 읽습니다. 기본은 UTC입니다. 모르는 이름은 오류(22023)이고 UTC로 바뀌지 않습니다.
+- 세션의 시간대를 쓰는 곳: `timestamptz`의 입력과 출력(텍스트 프로토콜, 캐스트, `COPY`, 배열, 행, JSON), `date`·`timestamp`·`time`과의 캐스트와 비교, `to_char()`(`TZ`, `OF`), `to_timestamp()`, `date_trunc()`, `extract()`, `age()`, `current_date`, `localtimestamp`, `timestamptz ± interval`(하루는 현지 시각의 하루: 서머타임이 바뀌는 날은 23시간이나 25시간), `generate_series()`.
+- **`AT TIME ZONE`**(`timestamp`, `timestamptz`, `timetz`)과 `AT LOCAL`, `timezone()`. 시간대의 약어(`EST`, `KST` ...)는 PostgreSQL의 기본 목록이고, 리터럴에도 쓸 수 있습니다(`'2024-07-01 10:00 America/New_York'`). 없는 시각과 두 번 있는 시각은 PostgreSQL처럼 바뀌기 전의 시차, 표준시로 읽습니다.
+- 뷰 `pg_timezone_names`, `pg_timezone_abbrevs`.
+- **`infinity`**: `date`, `timestamp`, `timestamptz`의 입력·출력·비교·정렬, 산술, `extract()`, `isfinite()`, 이진 프로토콜.
+- 시간대 자료는 시스템의 것(`$TZDIR`, 없으면 `/usr/share/zoneinfo`)을 쓰고, 시스템에 없으면 바이너리에 든 표를 씁니다([내부 구현](internals.md#24-timestamptz와-시간대)).

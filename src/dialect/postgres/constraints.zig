@@ -18,6 +18,7 @@ const names = @import("names.zig");
 
 const Violation = dialect.Violation;
 const Failure = dialect.Failure;
+const ErrorNames = @import("../../sql/sqlite_int.zig").ErrorNames;
 const Allocator = std.mem.Allocator;
 
 pub const constraint: dialect.Constraint = .{
@@ -30,7 +31,7 @@ pub const constraint: dialect.Constraint = .{
 
 fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
     const t = Violation.bare(v.table);
-    return switch (v.kind) {
+    var f: Failure = try switch (v.kind) {
         .not_null => fields(a, .of("23502"), try std.fmt.allocPrint(a, "null value in column \"{s}\" of relation \"{s}\" violates not-null constraint", .{ v.columns[0], t }), try failingRow(a, v)),
         .unique, .primary_key, .unique_index => if (v.op == .create_index or v.rebuild)
             fields(a, .of("23505"), try std.fmt.allocPrint(a, "could not create unique index \"{s}\"", .{try name(a, v)}), try keyDetail(a, v, v.shown_columns orelse v.columns, "is duplicated.", .{}))
@@ -43,6 +44,31 @@ fn message(a: Allocator, v: Violation) error{OutOfMemory}!Failure {
         .foreign_key => fields(a, .of("23503"), try std.fmt.allocPrint(a, "insert or update on table \"{s}\" violates foreign key constraint \"{s}\"", .{ t, try name(a, v) }), try keyDetail(a, v, v.columns, "is not present in table \"{s}\".", .{Violation.bare(v.parent)})),
         .referenced => fields(a, .of("23503"), try std.fmt.allocPrint(a, "update or delete on table \"{s}\" violates foreign key constraint \"{s}\" on table \"{s}\"", .{ Violation.bare(v.parent), try name(a, v), t }), try keyDetail(a, v, v.parent_columns, "is still referenced from table \"{s}\".", .{t})),
     };
+    f.names = try namesOf(a, v);
+    return f;
+}
+
+/// The objects the error of `v` is about, those PostgreSQL gives
+/// (errtable(), errtablecol(), errtableconstraint()): the table of the
+/// constraint (a foreign key's child, whichever side fails), its schema,
+/// and the column of a NOT NULL or the constraint's name (without the
+/// column's own constraint). None for a view's CHECK OPTION.
+pub fn namesOf(a: Allocator, v: Violation) error{OutOfMemory}!ErrorNames {
+    if (v.kind == .view_check) return .{};
+    return .{
+        .schema = schemaOf(v.database, v.table),
+        .table = Violation.bare(v.table),
+        .column = if (v.kind == .not_null) v.columns[0] else null,
+        .constraint = if (v.kind == .not_null) null else try name(a, v),
+    };
+}
+
+/// The schema of table `table` of database `database`, as pg_namespace
+/// names it.
+fn schemaOf(database: []const u8, table: []const u8) []const u8 {
+    if (std.mem.eql(u8, database, "temp")) return "pg_temp_1";
+    if (!std.mem.eql(u8, database, "main")) return database;
+    return Violation.schemaOf(table) orelse "public";
 }
 
 /// The DETAIL of the key `cols` of `v`: `Key (a, b)=(values) ` and
@@ -69,7 +95,7 @@ fn fields(a: Allocator, state: @import("../../sql/sqlite_int.zig").ErrorState, m
 /// output function writes it (the value display, valuetext.writePg());
 /// NULL is `null`. A value of a row is cut at 64 bytes, with "..."
 /// (ExecBuildSlotValueDescription()). False for a value of a type not
-/// known (an enum's is its text), a bytea, or a numeric stored as a double without a scale
+/// known (an enum's is its text), or a numeric stored as a double without a scale
 /// (whose text would not be PostgreSQL's): its DETAIL is left out.
 fn valueText(gpa: Allocator, out: *std.Io.Writer, t: ?types.Type, m: *vi.Mem, row: bool) error{ OutOfMemory, WriteFailed }!bool {
     const c: valuetext.Cell = switch (api.valueType(m)) {
@@ -84,7 +110,14 @@ fn valueText(gpa: Allocator, out: *std.Io.Writer, t: ?types.Type, m: *vi.Mem, ro
     };
     const ty = t orelse return false;
     switch (ty.logical) {
-        .bytes => return false,
+        .bytes => {
+            if (c != .blob) return false;
+            // (An `\x` and 31 bytes are 64.)
+            const b = c.blob;
+            const n = if (row and 2 + 2 * b.len > 64) 31 else b.len;
+            try out.print("\\x{x}{s}", .{ b[0..n], if (n < b.len) "..." else "" });
+            return true;
+        },
         // An enum's label (enums.zig); no other type is unknown here.
         .unknown => {
             if (c != .text) return false;

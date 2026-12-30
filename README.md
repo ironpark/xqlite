@@ -153,7 +153,7 @@ zig build wasm                                                # 브라우저·No
 
 - **WASI** (`wasm32-wasi`): 셸을 `wasmtime run --dir . zig-out/bin/xqlite.wasm sql app.db`처럼 돌립니다. 파일은 WASI preview 1로 엽니다. WASI에는 권고 잠금이 없어서 잠금은 프로세스 안에서만 중재하므로, 한 DB 파일은 한 번에 한 프로세스만 써야 합니다. WAL의 wal-index는 `-shm` 파일 대신 힙 메모리에 둡니다.
 - **브라우저·JavaScript** (`wasm32-freestanding`): `xq_*` 함수를 내보내고, 파일 연산은 호스트가 import로 줍니다(OPFS, IndexedDB, node:fs ...). 호스트가 파일을 주지 않으면 메모리 DB로 돕니다. JavaScript 연결 코드와 Node 예제는 `examples/wasm/`에 있습니다(`zig build wasm-example`).
-- 둘 다 단일 스레드 빌드이고 시간대는 UTC뿐입니다. 자세한 내용은 [WebAssembly](docs/wasm.md)에 있습니다.
+- 둘 다 단일 스레드 빌드이고 `'localtime'`은 UTC입니다(PostgreSQL 방언의 시간대는 동작합니다). 자세한 내용은 [WebAssembly](docs/wasm.md)에 있습니다.
 
 ### C API
 
@@ -214,7 +214,7 @@ psql "host=127.0.0.1 port=5432 user=app dbname=app sslmode=disable"
 mariadb -h 127.0.0.1 -P 3306 -u app -psecret --skip-ssl
 ```
 
-- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, `COPY`(`STDIN`/`STDOUT`), [`pg_dump` 출력의 복원](docs/server.md#pg_dump-복원), trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS는 없습니다.
+- PostgreSQL: 단순 질의, 확장 질의(Parse/Bind/Describe/Execute, 이진 형식), 취소 요청, `COPY`(`STDIN`/`STDOUT`), `LISTEN`/`NOTIFY`, advisory lock, [`pg_dump` 출력의 복원](docs/server.md#pg_dump-복원), trust·cleartext·MD5·SCRAM-SHA-256 인증. TLS는 없습니다.
 - MySQL: `COM_QUERY`(여러 문장), 준비된 문장(이진 프로토콜), `KILL`, `mysql_native_password` 인증. SSL과 커서는 없습니다.
 - 기본으로 `127.0.0.1`에서 받습니다. `--host 0.0.0.0`, `--max-connections N`, `--user`, `--auth`(PostgreSQL의 인증 방법), `--database`는 `xqlite serve --help`에 있습니다. 자세한 것은 [서버](docs/server.md#xqlite-serve)에 있습니다.
 

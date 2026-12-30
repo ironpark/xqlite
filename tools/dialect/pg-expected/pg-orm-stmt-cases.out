@@ -1,0 +1,917 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-orm-stmt-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case c5892d8c8942c245 TRUNCATE of several tables
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "b" references "a".
+HINT:  Truncate table "b" at the same time, or use TRUNCATE ... CASCADE.
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "c" references "b".
+HINT:  Truncate table "c" at the same time, or use TRUNCATE ... CASCADE.
+count
+0
+(1 row)
+id
+3
+4
+(2 rows)
+id
+1
+2
+(2 rows)
+id
+1
+2
+(2 rows)
+id
+1
+2
+(2 rows)
+count|count|count
+0|0|0
+(1 row)
+id
+3
+4
+(2 rows)
+ERROR:  insert or update on table "b" violates foreign key constraint "b_a_id_fkey"
+DETAIL:  Key (a_id)=(1) is not present in table "a".
+id
+1
+2
+(2 rows)
+id
+1
+2
+(2 rows)
+id
+1
+2
+(2 rows)
+ERROR:  syntax error at or near "*"
+LINE 1: truncate only a *;
+                        ^
+ERROR:  "v" is not a table
+ERROR:  "mv" is not a table
+ERROR:  "sq" is not a table
+ERROR:  "ix" is not a table
+ERROR:  "v" is not a table
+ERROR:  relation "nope" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  schema "nope" does not exist
+ERROR:  syntax error at or near ";"
+LINE 1: truncate a,;
+                   ^
+ERROR:  syntax error at or near ";"
+LINE 1: truncate a restart;
+                          ^
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "b" references "a".
+HINT:  Truncate table "b" at the same time, or use TRUNCATE ... CASCADE.
+ERROR:  syntax error at or near "restrict"
+LINE 1: truncate a cascade restrict;
+                           ^
+ERROR:  syntax error at or near "restart"
+LINE 1: truncate a cascade restart identity;
+                           ^
+ERROR:  "tables" is not a table
+ERROR:  permission denied: "pg_class" is a system catalog
+ERROR:  syntax error at or near "a"
+LINE 1: truncate a a;
+                   ^
+ERROR:  syntax error at or near ";"
+LINE 1: truncate;
+                ^
+ERROR:  syntax error at or near ";"
+LINE 1: truncate table;
+                      ^
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "b" references "a".
+HINT:  Truncate table "b" at the same time, or use TRUNCATE ... CASCADE.
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "b" references "a".
+HINT:  Truncate table "b" at the same time, or use TRUNCATE ... CASCADE.
+ERROR:  cannot truncate a table referenced in a foreign key constraint
+DETAIL:  Table "empty_ref" references "a".
+HINT:  Truncate table "empty_ref" at the same time, or use TRUNCATE ... CASCADE.
+==== case ffdbb780d2a6d35a functions in FROM
+r
+ABC
+(1 row)
+upper
+ABC
+(1 row)
+r
+ABC
+(1 row)
+r
+ABC
+(1 row)
+x
+ABC
+(1 row)
+x
+ABC
+(1 row)
+ERROR:  table "r" has 1 columns available but 2 columns specified
+ERROR:  a column definition list is only allowed for functions returning "record"
+LINE 1: select * from upper('abc') r(x text);
+                                     ^
+upper|ordinality
+ABC|1
+(1 row)
+r|ordinality
+ABC|1
+(1 row)
+a|b
+ABC|1
+(1 row)
+ERROR:  table "r" has 2 columns available but 3 columns specified
+abs
+3
+(1 row)
+current_schema
+public
+(1 row)
+current_schema
+public
+(1 row)
+s
+public
+(1 row)
+pg_typeof
+timestamp with time zone
+(1 row)
+pg_typeof
+date
+(1 row)
+d
+(0 rows)
+pg_typeof|?column?
+text|t
+(1 row)
+id|u
+1|AB
+2|CD
+(2 rows)
+id|u
+1|AB
+2|CD
+(2 rows)
+id|u
+1|AB
+2|CD
+(2 rows)
+id|n|o
+1|AB|1
+2|CD|1
+(2 rows)
+coalesce
+3
+(1 row)
+z
+3
+(1 row)
+text
+1
+(1 row)
+nullif
+1
+(1 row)
+greatest
+2
+(1 row)
+extract
+2024
+(1 row)
+substring
+bc
+(1 row)
+btrim
+a
+(1 row)
+position
+2
+(1 row)
+ERROR:  aggregate functions are not allowed in functions in FROM
+LINE 1: select * from count(*);
+                      ^
+ERROR:  aggregate functions are not allowed in functions in FROM
+LINE 1: select * from count(1);
+                      ^
+ERROR:  aggregate functions are not allowed in functions in FROM
+LINE 1: select * from sum(3) as s;
+                      ^
+ERROR:  window function rank requires an OVER clause
+LINE 1: select * from rank();
+                      ^
+ERROR:  function nope(integer) does not exist
+LINE 1: select * from nope(1);
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function nope(unknown) does not exist
+LINE 1: select * from nope('a') as x;
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  schema "t" does not exist
+LINE 1: select * from t.nope('a') as x;
+                      ^
+upper
+X
+(1 row)
+ERROR:  function upper() does not exist
+LINE 1: select * from upper();
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+r|abs
+A|1
+(1 row)
+r|a
+A|1
+(1 row)
+upper|abs
+A|2
+(1 row)
+upper|abs|ordinality
+A|2|1
+(1 row)
+p|q|r
+A|2|1
+(1 row)
+x
+A
+(1 row)
+x
+1
+2
+3
+(3 rows)
+x|ordinality
+1|1
+2|2
+3|3
+(3 rows)
+generate_series|ordinality
+1|1
+2|2
+3|3
+(3 rows)
+g|ordinality
+1|1
+2|2
+3|3
+(3 rows)
+a|b
+1|1
+2|2
+3|3
+(3 rows)
+ERROR:  table "g" has 1 columns available but 2 columns specified
+u|ordinality
+1|1
+2|2
+(2 rows)
+upper
+A
+(1 row)
+upper
+A
+(1 row)
+upper
+A
+(1 row)
+ERROR:  relation "nosuch" does not exist
+LINE 1: select * from nextval('nosuch');
+                              ^
+nextval
+1
+(1 row)
+n
+2
+(1 row)
+user
+postgres
+(1 row)
+u
+postgres
+(1 row)
+session_user
+postgres
+(1 row)
+current_timestamp
+(0 rows)
+localtimestamp
+(0 rows)
+current_role
+postgres
+(1 row)
+ERROR:  syntax error at or near "("
+LINE 1: select * from only upper('a');
+                                ^
+ERROR:  syntax error at or near "tablesample"
+LINE 1: select * from upper('a') tablesample system(1);
+                                 ^
+set_config
+1
+(1 row)
+json_build_object
+{"a" : 1}
+(1 row)
+m|l
+0cc175b9c0f1b6a831c399e269772661|32
+(1 row)
+ERROR:  function distinct_x(unknown) does not exist
+LINE 1: select * from distinct_x('a');
+                      ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  DISTINCT specified, but upper is not an aggregate function
+LINE 1: select * from upper(distinct 'a');
+                      ^
+result
+ZZ
+(1 row)
+r
+ABC
+(1 row)
+id|u
+1|AB
+2|CD
+(2 rows)
+id|name
+5|qq
+(1 row)
+id|name|f
+5|NEW|NEW
+(1 row)
+id|name|a
+5|NEW|5
+(1 row)
+x
+AB
+CD
+(2 rows)
+count
+3
+(1 row)
+upper|lower
+A|b
+(1 row)
+==== case 29a56a1bce549b8f DO
+ERROR:  type "mood" already exists
+CONTEXT:  SQL statement "CREATE TYPE mood AS ENUM ('a','b')"
+PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  language "sql" does not support inline code execution
+ERROR:  language "nope" does not exist
+ERROR:  conflicting or redundant options
+LINE 1: DO $$ BEGIN NULL; END $$ $$ BEGIN NULL; END $$;
+                                 ^
+ERROR:  syntax error at or near ";"
+LINE 1: DO;
+          ^
+ERROR:  no inline code specified
+ERROR:  syntax error at end of input
+LINE 1: DO $$ $$;
+              ^
+ERROR:  syntax error at or near "select"
+LINE 1: DO $$ select 1 $$;
+              ^
+ERROR:  syntax error at or near "END"
+LINE 1: DO $$ BEGIN NULL END $$;
+                         ^
+ERROR:  syntax error at end of input
+LINE 1: DO $$ BEGIN NULL; $$;
+                          ^
+ERROR:  syntax error at or near "NULL"
+LINE 1: DO $$ BEGIN NULL; END; NULL; $$;
+                               ^
+ERROR:  syntax error at or near "foo"
+LINE 1: DO $$ BEGIN foo; END $$;
+                    ^
+ERROR:  query has no destination for result data
+HINT:  If you want to discard the results of a SELECT, use PERFORM instead.
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  query has no destination for result data
+HINT:  If you want to discard the results of a SELECT, use PERFORM instead.
+CONTEXT:  PL/pgSQL function inline_code_block line 3 at SQL statement
+ERROR:  division by zero
+CONTEXT:  SQL statement "SELECT 1/0"
+PL/pgSQL function inline_code_block line 5 at PERFORM
+ERROR:  relation "t" does not exist
+LINE 1: select * from t;
+                      ^
+id|v
+1|a
+2|b
+(2 rows)
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(1) already exists.
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1,'z')"
+PL/pgSQL function inline_code_block line 1 at SQL statement
+id|v
+1|a
+2|b
+4|h
+(3 rows)
+ERROR:  duplicate key value violates unique constraint "t_pkey"
+DETAIL:  Key (id)=(1) already exists.
+CONTEXT:  SQL statement "INSERT INTO t VALUES (1,'z')"
+PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  unrecognized exception condition "nosuch_condition"
+CONTEXT:  compilation of PL/pgSQL function "inline_code_block" near line 1
+ERROR:  invalid SQLSTATE code at or near "'12'"
+LINE 1: DO $$ BEGIN NULL; EXCEPTION WHEN SQLSTATE '12' THEN NULL; EN...
+                                                  ^
+ERROR:  division by zero
+CONTEXT:  SQL statement "SELECT 1/0"
+PL/pgSQL function inline_code_block line 1 at PERFORM
+ERROR:  RAISE without parameters cannot be used outside an exception handler
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  boom 42
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  plain
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  too many parameters specified for RAISE
+CONTEXT:  compilation of PL/pgSQL function "inline_code_block" near line 1
+ERROR:  too few parameters specified for RAISE
+CONTEXT:  compilation of PL/pgSQL function "inline_code_block" near line 1
+ERROR:  e
+DETAIL:  d
+HINT:  hx
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  e
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  msg
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  unique_violation
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  mm
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  22012
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  unrecognized RAISE statement option at or near "NOPE"
+LINE 1: DO $$ BEGIN RAISE EXCEPTION 'x' USING NOPE = 1; END $$;
+                                              ^
+ERROR:  invalid input syntax for type boolean: "x"
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at IF
+ERROR:  syntax error at or near ";"
+LINE 1: DO $$ BEGIN IF true THEN NULL; END; END $$;
+                                          ^
+ERROR:  missing expression at or near "THEN"
+LINE 1: DO $$ BEGIN IF THEN NULL; END IF; END $$;
+                       ^
+id|v
+1|a
+2|b
+4|h
+10|ten
+11|el
+(5 rows)
+ERROR:  syntax error at or near "selec"
+LINE 1: selec 1
+        ^
+QUERY:  selec 1
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at EXECUTE
+ERROR:  query string argument of EXECUTE is null
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at EXECUTE
+id|v
+31|x
+(1 row)
+id|v
+(0 rows)
+ERROR:  unsupported transaction command in PL/pgSQL
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  syntax error at or near ";"
+LINE 1: DO $$ BEGIN BEGIN; END; END $$;
+                         ^
+ERROR:  unsupported transaction command in PL/pgSQL
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  VACUUM cannot be executed from a function
+CONTEXT:  SQL statement "VACUUM"
+PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  relation "nosuch" does not exist
+LINE 1: INSERT INTO nosuch VALUES (1)
+                    ^
+QUERY:  INSERT INTO nosuch VALUES (1)
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  end label "other" differs from block's label "lbl"
+LINE 1: DO $$ <<lbl>> BEGIN NULL; END other $$;
+                                      ^
+ERROR:  end label "lbl" specified for unlabeled block
+LINE 1: DO $$ BEGIN NULL; END lbl $$;
+                              ^
+ERROR:  query has no destination for result data
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at SQL statement
+ERROR:  function nosuchf() does not exist
+LINE 1: SELECT nosuchf()
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+QUERY:  SELECT nosuchf()
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at PERFORM
+count
+3
+(1 row)
+ERROR:  assertion failed
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at ASSERT
+ERROR:  there is no parameter $1
+LINE 1: SELECT $1
+               ^
+QUERY:  SELECT $1
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at PERFORM
+==== case baf579de8b233d7e DO, more
+ERROR:  division by zero
+CONTEXT:  PL/pgSQL expression "1/0 = 1"
+PL/pgSQL function inline_code_block line 1 at IF
+ERROR:  division by zero
+CONTEXT:  PL/pgSQL expression "1/0"
+PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  division by zero
+CONTEXT:  PL/pgSQL expression "(1/0)::text"
+PL/pgSQL function inline_code_block line 1 at EXECUTE
+ERROR:  unrecognized exception condition "bad_one"
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  RAISE option already specified: MESSAGE
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  RAISE statement option cannot be null
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  RAISE option already specified: HINT
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  P0001
+HINT:  a
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  unrecognized exception condition "nosuch"
+CONTEXT:  compilation of PL/pgSQL function "inline_code_block" near line 1
+ERROR:  relation "nosuch" does not exist
+LINE 1: EXISTS (SELECT 1 FROM nosuch)
+                              ^
+QUERY:  EXISTS (SELECT 1 FROM nosuch)
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at IF
+ERROR:  query returned 2 columns
+CONTEXT:  query: 1, 2
+PL/pgSQL function inline_code_block line 1 at IF
+ERROR:  invalid input syntax for type boolean: "2.5"
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at IF
+ERROR:  "x" is not a known variable
+LINE 1: DO $$ BEGIN x := 1; END $$;
+                    ^
+ERROR:  "x" is not a known variable
+LINE 1: DO $$ BEGIN x = 1; END $$;
+                    ^
+ERROR:  "x" is not a known variable
+LINE 1: DO $$ BEGIN SELECT 1 INTO x; END $$;
+                                  ^
+ERROR:  division by zero
+CONTEXT:  SQL statement "SELECT 1/0"
+PL/pgSQL function inline_code_block line 1 at PERFORM
+SQL statement "DO $x$ BEGIN PERFORM 1/0; END $x$"
+PL/pgSQL function inline_code_block line 1 at EXECUTE
+ERROR:  EXECUTE of transaction commands is not implemented
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at EXECUTE
+ERROR:  EXECUTE of transaction commands is not implemented
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at EXECUTE
+ERROR:  syntax error at or near "'b'"
+LINE 1: DO $$ BEGIN RAISE NOTICE 'a' 'b'; END $$;
+                                     ^
+ERROR:  syntax error at or near "SELECT"
+LINE 1: DO $$ BEGIN PERFORM 1; PERFORM SELECT 1; END $$;
+                                       ^
+ERROR:  syntax error at end of input
+LINE 1: DO $$ BEGIN INSERT INTO; END $$;
+                               ^
+ERROR:  syntax error at end of input
+LINE 1: DO $$ BEGIN CREATE TABLE; END $$;
+                                ^
+ERROR:  syntax error at or near "END"
+LINE 1: DO $$ BEGIN NULL; EXCEPTION END $$;
+                                    ^
+ERROR:  as msg
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at ASSERT
+ERROR:  assertion failed
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at ASSERT
+ERROR:  column "sqlerrm" does not exist
+LINE 1: SQLERRM
+        ^
+QUERY:  SQLERRM
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at RAISE
+ERROR:  insert or update on table "c" violates foreign key constraint "c_p_fkey"
+DETAIL:  Key (p)=(5) is not present in table "p".
+count
+0
+(1 row)
+ERROR:  insert or update on table "c" violates foreign key constraint "c_p_fkey"
+DETAIL:  Key (p)=(5) is not present in table "p".
+ERROR:  insert or update on table "c" violates foreign key constraint "c_p_fkey"
+DETAIL:  Key (p)=(5) is not present in table "p".
+ERROR:  RETURN cannot have a parameter in function returning void
+LINE 1: DO $$ BEGIN RETURN 1; END $$;
+                           ^
+ERROR:  unterminated quoted string at or near "'unterminated; END "
+LINE 1: DO $$ BEGIN PERFORM 'unterminated; END $$;
+                            ^
+ERROR:  syntax error at or near "bad"
+LINE 1: DO 'BEGIN RAISE NOTICE ''q''; bad; END';
+                                      ^
+ERROR:  there is no parameter $1
+LINE 1: SELECT 1 FROM p WHERE id = $1
+                                   ^
+QUERY:  SELECT 1 FROM p WHERE id = $1
+CONTEXT:  PL/pgSQL function inline_code_block line 1 at PERFORM
+==== case 280e430540b289e7 format()
+format
+a|'b'|"c d"|%|b|c d  |    x|'a'
+(1 row)
+format|format|format|format
+NULL||'3'|'t'|t|E'a\\b''c'
+(1 row)
+ERROR:  null values cannot be formatted as an SQL identifier
+ERROR:  too few arguments for format()
+ERROR:  unrecognized format() type specifier "d"
+HINT:  For a single "%" use "%%".
+ERROR:  unterminated format() type specifier
+HINT:  For a single "%" use "%%".
+ERROR:  format specifies argument 0, but arguments are numbered from 1
+format|format
+|x
+(1 row)
+ERROR:  unrecognized format() type specifier "$"
+HINT:  For a single "%" use "%%".
+format
+    a|3    
+(1 row)
+format
+      NULL|"A"       |
+(1 row)
+ERROR:  unterminated format() type specifier
+HINT:  For a single "%" use "%%".
+ERROR:  too few arguments for format()
+format
+NULL      |
+(1 row)
+format
+a
+(1 row)
+ERROR:  invalid input syntax for type integer: "x"
+ERROR:  number is out of range
+ERROR:  unrecognized format() type specifier "é"
+HINT:  For a single "%" use "%%".
+format
+    é|é    |
+(1 row)
+format
+a "b c" 'd''e'
+(1 row)
+format
+1 1 day {"a": 1} 2020-01-01 10:00:00
+(1 row)
+format
+'x''y'|'3'|'1.50'|'t'
+NULL|NULL|NULL|NULL
+(2 rows)
+f|g
+x'y="q r"|'3'
+="q r"|NULL
+(2 rows)
+pg_get_viewdef
+ SELECT format('%s=%I'::text, a, 'q r') AS f,
+    format('%L'::text, b) AS g
+   FROM ft;
+(1 row)
+x|format
+3|x'y 3
+(1 row)
+==== case 302d4115700c95ad extensions
+ERROR:  extension "uuid-ossp" already exists
+ERROR:  extension "plpgsql" already exists
+ERROR:  extension "nope" is not available
+HINT:  The extension must first be installed on the system where PostgreSQL is running.
+ERROR:  extension "nope" is not available
+HINT:  The extension must first be installed on the system where PostgreSQL is running.
+extname|extversion|extnamespace|extrelocatable
+pgcrypto|1.3|public|t
+plpgsql|1.0|pg_catalog|f
+uuid-ossp|1.1|public|t
+(3 rows)
+name|?column?
+pgcrypto|t
+plpgsql|t
+uuid-ossp|t
+(3 rows)
+length|substr|length
+36|4|36
+36|4|36
+(2 rows)
+uuid_nil
+00000000-0000-0000-0000-000000000000
+(1 row)
+substr
+4
+(1 row)
+ERROR:  cannot drop extension uuid-ossp because other objects depend on it
+DETAIL:  default value for column id of table u depends on function uuid_generate_v4()
+default value for column k of table u depends on function uuid_generate_v4()
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop extension uuid-ossp because other objects depend on it
+DETAIL:  default value for column id of table u depends on function uuid_generate_v4()
+default value for column k of table u depends on function uuid_generate_v4()
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  extension "nope" does not exist
+ERROR:  function uuid_generate_v4() does not exist
+LINE 1: select uuid_generate_v4();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function uuid_generate_v4() does not exist
+LINE 1: create table u2(id uuid default uuid_generate_v4());
+                                        ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+?column?
+1
+(1 row)
+ERROR:  function uuid_generate_v4() does not exist
+LINE 1: select uuid_generate_v4();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+==== case e492d650097f66e5 LIKE
+id
+(0 rows)
+ERROR:  relation "nope" does not exist
+LINE 1: create table l7 (like nope);
+                              ^
+ERROR:  column "a" specified more than once
+ERROR:  syntax error at or near "nope"
+LINE 1: create table l9 (like src including nope);
+                                            ^
+id|a|b|d|g
+1|x|1.50|2|b
+(1 row)
+col_description|col_description|obj_description
+col a|col a|
+(1 row)
+id|a|b|c|d|g
+(0 rows)
+ERROR:  relation "l13" does not exist
+LINE 1: create table l13 (like l13);
+                               ^
+count
+10
+(1 row)
+to_regclass|to_regclass
+|
+(1 row)
+==== case 4ba022061c93447d renames
+ERROR:  relation "nope" does not exist
+ERROR:  relation "bu" already exists
+ERROR:  relation "ix2" already exists
+ERROR:  duplicate key value violates unique constraint "bu2"
+DETAIL:  Key (b)=(x) already exists.
+ERROR:  duplicate key value violates unique constraint "tpk"
+DETAIL:  Key (id)=(1) already exists.
+ERROR:  relation "sq9" does not exist
+ERROR:  relation "sq3" does not exist
+LINE 1: select nextval('sq3');
+                       ^
+ERROR:  relation "nope" does not exist
+a
+1
+(1 row)
+ERROR:  column "z" does not exist
+LINE 1: select z from v3;
+               ^
+ERROR:  constraint "nope" for table "t" does not exist
+ERROR:  relation "s2.q" does not exist
+LINE 1: select count(*) from s2.q;
+                             ^
+ERROR:  schema "s2" does not exist
+ERROR:  relation "s2.t" does not exist
+LINE 1: select count(*) from s2.t;
+                             ^
+==== case 5f73f5e370208278 sequences renamed
+id|a
+2|2
+(1 row)
+pg_get_serial_sequence
+public."Idq"
+(1 row)
+a|b|c
+(0 rows)
+id
+1
+(1 row)
+id
+1
+(1 row)
+nextval
+2
+(1 row)
+ERROR:  relation "o2" does not exist
+LINE 1: select nextval('o2');
+                       ^
+id
+1
+(1 row)
+column_default
+nextval('"Bu_Id_seq"'::regclass)
+nextval('"Idq"'::regclass)
+(2 rows)
+==== case b9e424b9fec41044 sequences named at run time
+setval
+2
+(1 row)
+setval
+1
+(1 row)
+id
+1
+(1 row)
+setval
+5
+(1 row)
+id
+6
+(1 row)
+setval
+1
+(1 row)
+id
+1
+(1 row)
+setval
+1
+(1 row)
+id
+1
+(1 row)
+setval
+1
+(1 row)
+nextval|nextval
+1|2
+(1 row)
+setval
+9
+(1 row)
+id
+10
+(1 row)
+nextval|nextval|currval|nextval|setval
+1|1|1||
+(1 row)
+nextval
+1
+(1 row)
+nextval
+2
+(1 row)
+ERROR:  relation "nope" does not exist
+nextval|lastval
+3|3
+(1 row)
+setval|currval
+40|40
+(1 row)
+nextval
+2
+(1 row)
+==== case b657810663725800 DROP CONSTRAINT of a foreign key that sets NULL
+id|a|c
+1|9|
+2|1|
+3||7
+(3 rows)
+conname
+(0 rows)
+==== case eaaadfb17a673e04 VACUUM, ANALYZE and REINDEX
+ERROR:  relation "nope" does not exist
+ERROR:  unrecognized VACUUM option "bogus"
+LINE 1: vacuum (bogus) t;
+                ^
+ERROR:  syntax error at or near "nonsense"
+LINE 1: vacuum t nonsense;
+                 ^
+ERROR:  VACUUM cannot run inside a transaction block
+ERROR:  VACUUM cannot run inside a transaction block
+ERROR:  relation "nope" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  relation "nope" does not exist
+ERROR:  "i" is not a table or materialized view
+ERROR:  "t" is not an index
+==== case 35a0c4a114bbb0f0 Sequelize's findOrCreate()
+id|email|n|j|caught
+1|a@x|3|{"a": ")"}|
+(1 row)
+id|email|caught
+||Key (email)=(a@x) already exists.
+(1 row)
+id|email
+1|a@x
+(1 row)
+id|email|n|j|e
+||||Key (email)=(b) already exists.
+(1 row)
+email
+a@x
+b
+c
+(3 rows)
+ERROR:  function "f" already exists with same argument types
+ERROR:  function pg_temp.f() does not exist
+count
+3
+(1 row)

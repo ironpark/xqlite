@@ -29,23 +29,58 @@ pub const Error = error{
     /// A time plus or minus an infinite interval.
     AddInfiniteToTime,
     SubInfiniteFromTime,
+    /// The difference of two infinite dates.
+    SubInfiniteDates,
+    /// An offset from UTC of more than PostgreSQL's 15:59:59.
+    ZoneRange,
 };
 
-/// PostgreSQL's range of dates: 4713-01-01 BC (year -4712 counting a
+/// The infinities of a date (days) and of a timestamp (microseconds):
+/// PostgreSQL's DT_NOEND and DT_NOBEGIN. Their text sorts around every
+/// other's ('-' < '0'...'9' < 'i').
+pub const infinity = std.math.maxInt(i64);
+pub const neg_infinity = std.math.minInt(i64);
+
+pub fn isFinite(x: i64) bool {
+    return x != infinity and x != neg_infinity;
+}
+
+/// The infinity `z` spells, null for another text.
+pub fn parseInfinity(z_in: []const u8) ?i64 {
+    const z = std.mem.trim(u8, z_in, " \t\r\n");
+    if (std.ascii.eqlIgnoreCase(z, "infinity") or std.ascii.eqlIgnoreCase(z, "+infinity")) return infinity;
+    if (std.ascii.eqlIgnoreCase(z, "-infinity")) return neg_infinity;
+    return null;
+}
+
+/// A date's timestamp: its midnight; an infinity as it is.
+pub fn dateToTimestamp(days: i64) Error!i64 {
+    if (!isFinite(days)) return days;
+    return checkTimestamp(std.math.mul(i64, days, usecs_per_day) catch return error.TimestampRange);
+}
+
+/// A timestamp's date.
+pub fn timestampToDate(t: i64) i64 {
+    return if (isFinite(t)) @divFloor(t, usecs_per_day) else t;
+}
+
+/// PostgreSQL's range of dates: 4714-11-24 BC (year -4713 counting a
 /// year 0) to 5874897-12-31.
-const min_date = calendar.daysFromCivil(-4712, 1, 1);
+const min_date = calendar.daysFromCivil(-4713, 11, 24);
 const max_date = calendar.daysFromCivil(5874897, 12, 31);
-/// Of timestamps: from 4713-11-24 BC to 294276-12-31 in PostgreSQL;
+/// Of timestamps: from 4714-11-24 BC to 294276-12-31 in PostgreSQL;
 /// here to 294246-12-31 (microseconds since 1970 in 64 bits).
 const min_ts = calendar.daysFromCivil(-4713, 11, 24) * usecs_per_day;
 const max_ts = (calendar.daysFromCivil(294246, 12, 31) + 1) * usecs_per_day - 1;
 
 pub fn checkDate(d: i64) Error!i64 {
+    if (!isFinite(d)) return d;
     if (d < min_date or d > max_date) return error.DateRange;
     return d;
 }
 
 pub fn checkTimestamp(t: i64) Error!i64 {
+    if (!isFinite(t)) return t;
     if (t < min_ts or t > max_ts) return error.TimestampRange;
     return t;
 }
@@ -59,8 +94,12 @@ pub const Interval = ivl.Interval;
 
 /// Timestamp `t` (microseconds since 1970-01-01) plus interval `iv`: its
 /// months (the day clamped to the month's last), then its days, then its
-/// time.
+/// time. An infinite interval makes it its infinity (of an infinity of the
+/// other sign: out of range); an infinity stays as it is.
 pub fn addInterval(t: i64, iv: Interval) Error!i64 {
+    if (iv.isPosInf()) return if (t == neg_infinity) error.TimestampRange else infinity;
+    if (iv.isNegInf()) return if (t == infinity) error.TimestampRange else neg_infinity;
+    if (!isFinite(t)) return t;
     var x = t;
     if (iv.months != 0) {
         const days = @divFloor(x, usecs_per_day);
@@ -78,8 +117,13 @@ pub fn addInterval(t: i64, iv: Interval) Error!i64 {
     return checkTimestamp(x);
 }
 
-/// The difference of two timestamps: an interval of days and time.
+/// The difference of two timestamps: an interval of days and time. An
+/// infinity less anything else is infinite, less itself out of range.
 pub fn diff(a: i64, b: i64) Error!Interval {
+    if (!isFinite(a) or !isFinite(b)) {
+        if (a == b) return error.IntervalRange;
+        return if (a == infinity or b == neg_infinity) Interval.infinity else Interval.neg_infinity;
+    }
     const t = std.math.sub(i64, a, b) catch return error.IntervalRange;
     return (Interval{ .time = t }).justifyHours();
 }
@@ -199,7 +243,7 @@ fn offset(s: *Scanner) Error!?i64 {
         m = s.digits(2) orelse return error.Syntax;
         if (s.eat(':')) sec = s.digits(2) orelse return error.Syntax;
     }
-    if (h > 15 or m > 59 or sec > 59) return error.FieldRange;
+    if (h > 15 or m > 59 or sec > 59) return error.ZoneRange;
     const v = (h * 60 + m) * 60 + sec;
     return if (c == '-') -v else v;
 }
@@ -211,6 +255,11 @@ pub const DateTime = struct {
     tod: i64 = 0,
     /// The offset written (seconds east of UTC), if any.
     offset: ?i64 = null,
+    /// The name or abbreviation of a zone written instead of an offset
+    /// (parseZoned()), "" for none; `named`: with punctuation or digits
+    /// in it (Asia/Seoul, GMT+5), which no abbreviation has.
+    zone: []const u8 = "",
+    named: bool = false,
 
     /// Microseconds since 1970-01-01 00:00 of the local time written.
     pub fn local(d: DateTime) Error!i64 {
@@ -227,6 +276,32 @@ pub const DateTime = struct {
 /// The text of a date or a timestamp: YYYY-MM-DD, then optionally a time
 /// (after a space or a T) and an offset, and BC.
 pub fn parseDateTime(z_in: []const u8) Error!DateTime {
+    const dt = try parseZoned(z_in);
+    return if (dt.zone.len == 0) dt else error.Syntax;
+}
+
+/// A zone's name where an offset may be: letters, then if one of `-/.+`
+/// or a digit follows, all of a name's characters (ParseDateTime()).
+fn zoneName(s: *Scanner) struct { []const u8, bool } {
+    const start = s.i;
+    while (std.ascii.isAlphabetic(s.peek())) s.i += 1;
+    if (s.i == start) return .{ "", false };
+    const named = switch (s.peek()) {
+        '-', '/', '.', '+', '0'...'9' => true,
+        else => false,
+    };
+    if (named) while (switch (s.peek()) {
+        '+', '-', '/', '_', '.', ':' => true,
+        else => |c| std.ascii.isAlphanumeric(c),
+    }) {
+        s.i += 1;
+    };
+    return .{ s.z[start..s.i], named };
+}
+
+/// parseDateTime() of a text that may name its zone ('2024-01-02 03:04
+/// America/New_York', '... KST'), which the caller looks up.
+pub fn parseZoned(z_in: []const u8) Error!DateTime {
     var s: Scanner = .{ .z = std.mem.trim(u8, z_in, " \t\r\n") };
     const y = s.digits(9) orelse return error.Syntax;
     if (!s.eat('-')) return error.Syntax;
@@ -237,12 +312,12 @@ pub fn parseDateTime(z_in: []const u8) Error!DateTime {
     var off: ?i64 = null;
     var bc = false;
     if (s.eat('T') or s.eat('t')) {
-        tod = try timeOfDay(&s);
+        tod = try meridian(&s, try timeOfDay(&s));
     } else {
         const save = s.i;
         s.spaces();
         if (std.ascii.isDigit(s.peek())) {
-            tod = try timeOfDay(&s);
+            tod = try meridian(&s, try timeOfDay(&s));
         } else {
             s.i = save;
         }
@@ -252,7 +327,15 @@ pub fn parseDateTime(z_in: []const u8) Error!DateTime {
         bc = true;
         s.spaces();
     }
-    off = try offset(&s);
+    // (Z is an abbreviation too, but no other's beginning.)
+    var zone: []const u8 = "";
+    var named = false;
+    if (std.ascii.toLower(s.peek()) == 'z' and s.i + 1 < s.z.len and std.ascii.isAlphabetic(s.z[s.i + 1])) {
+        zone, named = zoneName(&s);
+    } else {
+        off = try offset(&s);
+        if (off == null) zone, named = zoneName(&s);
+    }
     s.spaces();
     if (!bc and s.ci("bc")) {
         bc = true;
@@ -262,19 +345,58 @@ pub fn parseDateTime(z_in: []const u8) Error!DateTime {
     if (y == 0 or m < 1 or m > 12) return error.FieldRange;
     const year = if (bc) 1 - y else y;
     if (d < 1 or d > calendar.daysInMonth(year, @intCast(m))) return error.FieldRange;
-    return .{ .days = calendar.daysFromCivil(year, m, d), .tod = tod, .offset = off };
+    return .{ .days = calendar.daysFromCivil(year, m, d), .tod = tod, .offset = off, .zone = zone, .named = named };
 }
 
-/// The text of a date: its days since 1970-01-01 (a timestamp's date).
+/// The text of a date: its days since 1970-01-01 (a timestamp's date),
+/// or an infinity.
 pub fn parseDate(z: []const u8) Error!i64 {
+    if (parseInfinity(z)) |x| return x;
     const dt = try parseDateTime(z);
     return checkDate(dt.days);
 }
 
-/// The text of a timestamp (`tz`: with time zone, in UTC).
+/// The text of a timestamp (`tz`: with time zone, in UTC), or an
+/// infinity.
 pub fn parseTimestamp(z: []const u8, tz: bool) Error!i64 {
+    if (parseInfinity(z)) |x| return x;
     const dt = try parseDateTime(z);
     return checkTimestamp(if (tz) try dt.utc() else try dt.local());
+}
+
+/// A UTC offset alone (`+05:30`): seconds east of UTC.
+pub fn parseOffset(z: []const u8) Error!i64 {
+    var s: Scanner = .{ .z = z };
+    const off = try offset(&s) orelse return error.Syntax;
+    return if (s.atEnd()) off else error.Syntax;
+}
+
+/// A time of day (`22:00`, `10:00 PM`), with an offset or a zone's name
+/// if it likes, which the caller looks up.
+pub const TimeZoned = struct { tod: i64, offset: ?i64 = null, zone: []const u8 = "", named: bool = false };
+
+pub fn parseTimeZoned(z: []const u8) Error!TimeZoned {
+    var s: Scanner = .{ .z = std.mem.trim(u8, z, " \t\r\n") };
+    var r: TimeZoned = .{ .tod = try timeOfDay(&s) };
+    r.tod = try meridian(&s, r.tod);
+    s.spaces();
+    if (std.ascii.toLower(s.peek()) != 'z' or (s.i + 1 < s.z.len and !std.ascii.isAlphabetic(s.z[s.i + 1]))) r.offset = try offset(&s);
+    if (r.offset == null) r.zone, r.named = zoneName(&s);
+    s.spaces();
+    r.tod = try meridian(&s, r.tod);
+    if (!s.atEnd()) return error.Syntax;
+    return r;
+}
+
+/// `tod` with the AM or PM that may follow it (after spaces).
+fn meridian(s: *Scanner, tod: i64) Error!i64 {
+    s.spaces();
+    const pm = if (s.ci("pm")) true else if (s.ci("am")) false else return tod;
+    s.spaces();
+    const half = 12 * usecs_per_hour;
+    if (tod >= half + usecs_per_hour) return error.FieldRange;
+    if (tod >= half) return if (pm) tod else tod - half;
+    return if (pm) tod + half else tod;
 }
 
 /// The text of a time with time zone, HH:MM[:SS[.f]] and an offset: its
@@ -634,7 +756,12 @@ fn putTime(o: *Out, us: u64) void {
     putSeconds(o, us / 1_000_000 % 60, us % 1_000_000, true);
 }
 
+fn infinityText(x: i64) []const u8 {
+    return if (x == infinity) "infinity" else "-infinity";
+}
+
 pub fn formatDate(days: i64, buf: *Buf) []const u8 {
+    if (!isFinite(days)) return infinityText(days);
     var o: Out = .{ .buf = buf };
     if (putDate(&o, days)) o.print(" BC", .{});
     return o.slice();
@@ -642,6 +769,7 @@ pub fn formatDate(days: i64, buf: *Buf) []const u8 {
 
 /// A timestamp's text (a timestamptz's in UTC, without an offset).
 pub fn formatTimestamp(t: i64, buf: *Buf) []const u8 {
+    if (!isFinite(t)) return infinityText(t);
     var o: Out = .{ .buf = buf };
     const days = @divFloor(t, usecs_per_day);
     const bc = putDate(&o, days);
@@ -649,6 +777,38 @@ pub fn formatTimestamp(t: i64, buf: *Buf) []const u8 {
     putTime(&o, @intCast(t - days * usecs_per_day));
     if (bc) o.print(" BC", .{});
     return o.slice();
+}
+
+/// A timestamptz's text where the clocks are `east` seconds east of UTC
+/// (EncodeDateTime(), EncodeTimezone()): '2024-01-02 12:04:05+09'.
+/// `iso`: JSON's '2024-01-02T12:04:05+09:00' (JsonEncodeDateTime()).
+pub fn formatTimestampTz(t: i64, east: i64, iso: bool, buf: *Buf) []const u8 {
+    if (!isFinite(t)) return infinityText(t);
+    const local = t + east * usecs_per_sec;
+    var o: Out = .{ .buf = buf };
+    const days = @divFloor(local, usecs_per_day);
+    const bc = putDate(&o, days);
+    o.print("{c}", .{@as(u8, if (iso) 'T' else ' ')});
+    putTime(&o, @intCast(local - days * usecs_per_day));
+    putOffset(&o, east, iso);
+    if (bc) o.print(" BC", .{});
+    return o.slice();
+}
+
+/// A timestamp's text in JSON.
+pub fn formatTimestampIso(t: i64, buf: *Buf) []const u8 {
+    if (!isFinite(t)) return infinityText(t);
+    const z = formatTimestamp(t, buf);
+    buf[std.mem.indexOfScalar(u8, z, ' ').?] = 'T';
+    return z;
+}
+
+/// EncodeTimezone(): +09, -03:30, -04:56:02; `minutes` always with them.
+fn putOffset(o: *Out, east: i64, minutes: bool) void {
+    const x: u64 = @abs(east);
+    o.print("{c}{d:0>2}", .{ @as(u8, if (east < 0) '-' else '+'), x / 3600 });
+    if (minutes or x % 3600 != 0) o.print(":{d:0>2}", .{x / 60 % 60});
+    if (x % 60 != 0) o.print(":{d:0>2}", .{x % 60});
 }
 
 pub fn formatTime(t: i64, buf: *Buf) []const u8 {
@@ -662,10 +822,7 @@ pub fn formatTime(t: i64, buf: *Buf) []const u8 {
 pub fn formatTimeTz(t: i64, east: i64, buf: *Buf) []const u8 {
     var o: Out = .{ .buf = buf };
     if (t == usecs_per_day) o.print("24:00:00", .{}) else putTime(&o, @intCast(@mod(t, usecs_per_day)));
-    const s = @abs(east);
-    o.print("{c}{d:0>2}", .{ @as(u8, if (east < 0) '-' else '+'), s / 3600 });
-    if (s % 3600 != 0) o.print(":{d:0>2}", .{s / 60 % 60});
-    if (s % 60 != 0) o.print(":{d:0>2}", .{s % 60});
+    putOffset(&o, east, false);
     return o.slice();
 }
 
@@ -937,4 +1094,28 @@ test "timestamps and dates" {
     try testing.expectError(error.DateRange, checkDate(max_date + 1));
     try testing.expectEqualStrings("01:00:00", formatTime(addTime(try parseTime("23:00"), 2 * usecs_per_hour), &buf));
     try testing.expectEqualStrings("10:11:12", formatTime(try parseTime("2024-01-01 10:11:12"), &buf));
+}
+
+test "pg: zones and infinities" {
+    const t = std.testing;
+    var buf: Buf = undefined;
+    const z = try parseZoned("2024-01-02 03:04:05 America/New_York");
+    try t.expectEqualStrings("America/New_York", z.zone);
+    try t.expect(z.named);
+    try t.expectEqualStrings("KST", (try parseZoned("2024-01-02T03:04:05KST BC")).zone);
+    try t.expectEqualStrings("GMT+5", (try parseZoned("2024-01-02 GMT+5")).zone);
+    try t.expectEqual(0, (try parseZoned("2024-01-02 03:04 z")).offset.?);
+    try t.expectError(error.Syntax, parseZoned("2024-01-02 03:04 KST UTC"));
+    try t.expectError(error.Syntax, parseDateTime("2024-01-02 03:04 KST"));
+    try t.expectError(error.ZoneRange, parseZoned("2024-01-02 03:04 +16"));
+    try t.expectEqual(infinity, try parseTimestamp(" Infinity ", true));
+    try t.expectEqual(neg_infinity, try parseDate("-infinity"));
+    try t.expectEqualStrings("-infinity", formatDate(neg_infinity, &buf));
+    try t.expectEqualStrings("2024-01-02 12:04:05.5+09", formatTimestampTz(try parseTimestamp("2024-01-02 03:04:05.5", true), 9 * 3600, false, &buf));
+    try t.expectEqualStrings("2024-01-01T23:34:05-03:30", formatTimestampTz(try parseTimestamp("2024-01-02 03:04:05", true), -12600, true, &buf));
+    try t.expectEqual(infinity, try addInterval(infinity, .{ .days = 1 }));
+    try t.expectEqual(neg_infinity, try addInterval(0, Interval.neg_infinity));
+    try t.expectError(error.TimestampRange, addInterval(infinity, Interval.neg_infinity));
+    try t.expectError(error.IntervalRange, diff(infinity, infinity));
+    try t.expect((try diff(0, infinity)).isNegInf());
 }

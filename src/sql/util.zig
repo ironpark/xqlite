@@ -45,7 +45,7 @@ pub fn fieldsAt(f: ErrorFields) int.ErrorState.FieldsAt {
 }
 
 /// The text of `f` (ErrorFields.format()) in `a`, and its ErrorState
-/// `state` with the fields' offsets.
+/// `state` with the fields' offsets (not its names: ErrorNames.Store).
 pub fn joinFields(a: std.mem.Allocator, state: int.ErrorState, f: ErrorFields) error{OutOfMemory}!struct { [:0]u8, int.ErrorState } {
     return .{ try std.fmt.allocPrintSentinel(a, "{f}", .{f}, 0), state.withFields(fieldsAt(f)) };
 }
@@ -133,7 +133,9 @@ pub fn errorIs(p: *Parse, state: int.ErrorState) void {
 /// `errorMsgState` of an error with PostgreSQL's fields (detail_mark):
 /// the message `f` with their lines, their offsets in `state`.
 pub fn errorFieldsAt(p: *Parse, z: ?[*]const u8, state: int.ErrorState, f: ErrorFields) void {
-    errorMsgState(p, z, state.withFields(fieldsAt(f)), "{f}", .{f});
+    var st = state.withFields(fieldsAt(f));
+    if (f.names.any()) st.names = p.db.xq.error_names.record(p.db.gpa, f.names);
+    errorMsgState(p, z, st, "{f}", .{f});
 }
 
 /// Make `f` the message of the error already recorded in `p` (a

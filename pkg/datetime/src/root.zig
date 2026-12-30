@@ -7,9 +7,15 @@ pub const calendar = @import("calendar.zig");
 pub const interval = @import("interval.zig");
 /// PostgreSQL's date, time, timestamp and interval text and arithmetic.
 pub const pg = @import("pg.zig");
+/// Time zones: a TZif file, a POSIX string, their offsets.
+pub const tz = @import("tz.zig");
+/// The IANA database in the binary, for a system without one.
+pub const tzdata = @import("tzdata.zig");
 
 test {
     _ = calendar;
     _ = interval;
     _ = pg;
+    _ = tz;
+    _ = tzdata;
 }

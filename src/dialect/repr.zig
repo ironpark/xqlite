@@ -160,6 +160,14 @@ pub fn intervalArrayText(gpa: Allocator, z: []const u8, style: IntervalStyle) Al
     return @import("postgres/array.zig").restyleIntervals(gpa, z, style);
 }
 
+/// The text of timestamptz[] `z` (as stored: its elements in UTC without
+/// an offset) with its elements in `zone` (null: UTC), in `gpa`; null if
+/// it is no array's text or PostgreSQL is not in the build.
+pub fn tzArrayText(gpa: Allocator, z: []const u8, zone: ?*const @import("datetime").tz.Zone) Allocator.Error!?[]u8 {
+    if (comptime !Dialect.postgres.built()) return null;
+    return @import("postgres/array.zig").rezone(gpa, z, zone);
+}
+
 // ============================================================== jsonb
 // jsonb as SQLite's JSONB (pkg/json/src/jsonb.zig): its JSON text with PostgreSQL's
 // spacing (`{"a": 1}`).

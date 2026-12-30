@@ -34,7 +34,11 @@ flowchart TD
 | `depend.zig` | `DROP`(열, 테이블, 뷰, 시퀀스, 스키마, 열거형)과 키의 `DROP CONSTRAINT`에서 의존하는 것 찾기, 뷰·생성 열이 쓰는 열의 `ALTER COLUMN TYPE` 거절. 뷰가 읽는 테이블·열·시퀀스, 캐스트하거나 문자열과 비교하는 열거형, `GROUP BY`가 기대는 기본 키는 뷰의 질의를 해석해 얻고(`sql/view_uses.zig`), `CASCADE`와 열에 딸린 인덱스·키는 앞서 실행할 방언 문장으로 바꿉니다(`alter.steps()`). |
 | `ddlcheck.zig` | SQLite는 받고 PostgreSQL은 거절하는 정의: 키의 열, CHECK·DEFAULT·생성 열·인덱스의 식, 외래 키의 대상과 타입, 뷰의 열. 식의 이름과 타입은 테이블 위의 질의로 따로 해석해 얻습니다(`ddltype.resolveApart()`). 모르는 타입은 통과시킵니다. |
 | `names.zig` | 이름 없는 제약, 인덱스, 시퀀스의 이름(`makeObjectName()`, `ChooseConstraintName()`). CHECK의 이름은 CREATE TABLE 텍스트에, 다른 제약은 열로 만든 이름과 다를 때만 카탈로그(`constraint:...`)에 둡니다. |
+| `longname.zig` | 63바이트를 넘는 식별자: 문장을 파싱하기 전에 긴 토큰의 값을 글자 경계에서 자르고 NOTICE `42622`를 남김. 파일에 긴 이름 그대로 있으면(v0.0.6까지) 자르지 않음. 카탈로그의 `name` 열과 비교하는 리터럴, `regclass`·`nextval()`의 이름은 알림 없이 자름. |
+| `bytea.zig` | `bytea`와 만나는 타입 없는 문자열 리터럴(저장, 비교, `IN`, `CASE`, `coalesce()`, `||` ...)을 컴파일할 때 BLOB 상수로 바꿈. 그래서 열의 인덱스를 쓰고, 스키마에는 `X'..'`가 저장됨. 타입이 있는 텍스트와 섞으면 PostgreSQL의 오류. `text::bytea`는 문장에서 `xq_pg_bytea()`. |
 | `indexkey.zig` | 고유 인덱스 위반의 DETAIL에 쓰는 키의 열과 식의 텍스트(`Constraint.key_columns`). |
+| `ctas.zig` | `CREATE TABLE ... AS`, `SELECT ... INTO`: 질의의 열 이름과 타입(`dml.probe()`)으로 보통의 `CREATE TABLE`과 같은 STRICT 테이블을 만듭니다. `WITH NO DATA`인 자기 자신과 `INSERT INTO ... 질의`의 두 단계이고(`alter.steps()`, 모두 되거나 모두 안 됨), 문장의 매개변수는 단계에도 바인딩됩니다(`ConnState.steps_of`). |
+| `params.zig` | 매개변수의 타입(`typing.Rules.params`): 비교하는 `varchar` 열은 `text`, `CASE`·`coalesce()`·`IN`·집합 연산의 공통 타입, 조건의 `boolean`, `LIMIT`의 `bigint`, 함수의 매개변수 타입. 와이어 서버의 `ParameterDescription`이 PostgreSQL과 같습니다. |
 | `matview.zig` | 구체화된 뷰: `CREATE`(질의의 열 이름과 타입은 `dml.probe()`, `*`는 열로 풀어 씀, `WITH NO DATA`로 만들고 `REFRESH`하는 두 문장), `REFRESH`(`DELETE`와 `INSERT ... SELECT`를 한 프로그램으로), `ALTER`, `DROP`, 다른 문장의 쓰기와 채워지지 않은 뷰의 읽기를 거절. 파일의 모양은 `src/catalog/matview.zig`: 행은 보통 STRICT 테이블, 질의는 그 옆의 뷰 `xq_matview:이름`, 둘을 잇는 `xq_catalog`의 `matview` 항목. 질의가 뷰이므로 이름 바꾸기, 열거형 레이블 바꾸기, `VACUUM`, `ROLLBACK`, 의존성 찾기가 뷰와 같고, sqlite3는 확장 없이 행을 읽습니다. |
 | `sequences.zig` | `ALTER SEQUENCE`(옵션, `RESTART`, `OWNED BY`)와 `ALTER VIEW`·`SCHEMA`·`SEQUENCE ... OWNER TO`. 소유는 `xq_catalog`의 열의 행(`key 'owns:시퀀스'`)입니다. |
 | `enums.zig` | 열거형: `xq_catalog`의 행(`tbl ''`, `col` 타입 이름, `key 'enum'`, 값은 레이블의 JSON 배열), 열마다의 CHECK, 캐스트 `xq_pg_enum_in()`, 순서(collation `xq_pg_enum:타입:레이블,...`, 배열은 `xq_pg_enum_array:...`), `enum_range()` 등, `CREATE`/`ALTER`/`DROP TYPE`과 이름을 바꾼 레이블의 스키마 텍스트(`Rewriter`). |
@@ -44,13 +48,32 @@ flowchart TD
 | `commands.zig` | `PREPARE`/`EXECUTE`/`DEALLOCATE`(세션의 문장 텍스트, `EXECUTE`는 인자를 넣어 `frontend.compile()`로 다시 컴파일하므로 문장의 명령(`Stmt.command()`)도 실행하는 문장의 것), `DISCARD`, `SET CONSTRAINTS`(이름을 찾고 `xq_pg_set_constraints()`를 부름), `LOCK TABLE`(`xq_pg_lock()`: 그 데이터베이스의 b-tree 트랜잭션을 `OP_Transaction`처럼 엶, `NOWAIT`는 바쁨 처리기를 부르지 않음). |
 | `copy.zig` | `COPY`: 옵션의 검사, 나갈 행의 질의나 한 줄을 넣는 `INSERT`로 컴파일, `Parse.xq_copy`(`sql/copy.zig`). 데이터는 와이어 서버(`src/server/pg/copy.zig`)가 나릅니다. |
 | `dtcompare.zig` | 날짜·시각의 비교: 날짜·시각과 만나는 리터럴과 매개변수를 상대의 타입으로 읽는 함수(`xq_pg_date()`, `xq_pg_timestamptz()` ...)로 감싸고, `date`와 `timestamp`를 비교하면 `date`를 `timestamp`로 바꿈. `overload.zig`가 비교·`IN`·`BETWEEN`에서 부름. |
+| `timezone.zig` | 이름으로 시간대 찾기: 시스템의 TZif 파일, 없으면 바이너리의 표, 없으면 POSIX 문자열. 연결에 캐시(`State.zones`). |
+| `dttz.zig` | 세션의 시간대를 쓰는 함수(`xq_pg_in_timestamptz()`, `xq_pg_tz_out()`, `xq_pg_tz_trunc()` ...). 모두 stable이라 인덱스와 생성 열에 쓸 수 없습니다. |
+| `dtcast.zig` | 피연산자와 인자의 타입으로 그 함수를 고름: 리터럴과 매개변수의 읽기, `date`·`timestamp`에서 `timestamptz`로의 암묵 변환, 캐스트와 텍스트. `overload.zig`가 부릅니다. |
 | `setconstraints.zig` | `SET CONSTRAINTS`의 외래 키별 모드(`State.constraints`, 세이브포인트별로 저장). `fkey.zig`가 `dialect.fkDeferred()`로 묻고, 모드가 바뀌거나 트랜잭션이 끝나면 문장을 만료시킴. `IMMEDIATE`와 실패한 `COMMIT`은 `PRAGMA foreign_key_check`로 미뤄 둔 위반을 찾음. `Hooks.commit_ends`면 `OP_AutoCommit`이 그 `COMMIT`에서 트랜잭션을 되돌려 끝냄. |
+| `txn.zig` | 트랜잭션의 격리 수준·읽기 전용·`DEFERRABLE`(`State.tx`, `BEGIN`의 모드는 `Command.modes`로 `OP_AutoCommit`에), 그것을 바꾸는 규칙(`25001`), 읽기 전용 트랜잭션의 거절(`25006`: 문장이 시작할 때 `dialect.starting()`이 문장의 명령과 `OP_Transaction`이 쓰는 데이터베이스로 정함), 스냅숏을 지키는지(`keepsSnapshot()`, `src/sql/txnwait.zig`가 물음). |
 | `cursor.zig` | 커서: `DECLARE`(실행할 때 질의를 돌려 행을 세션의 메모리에 둠, `xq_pg_cursor_declare()`), `FETCH`(커서의 열을 `json_each(xq_pg_cursor_fetch(...))`의 행 번호 위에서 `xq_pg_cursor_value()`로 읽는 질의, 열마다 질의가 준 타입: `tree.Func.result_type_id`), `MOVE`(`changes()`가 지나간 행 수), `CLOSE`, `WHERE CURRENT OF`(`rowid = xq_pg_cursor_rowid(...)`), `pg_cursors`(`xq_pg_cursors()`). 트랜잭션과 세이브포인트의 끝은 코어가 `dialect.transactionEnded()`·`savepointEnded()`로 알립니다. |
+| `peers.zig` | 서버의 다른 세션과 나누는 것의 인터페이스(`Peers`: 와이어 서버의 `src/server/pg/Hub.zig`가 구현하고 `Db.setPeers()`로 답니다)와 연결의 상태(`State`: 쥔 잠금과 횟수, 커밋을 기다리는 알림과 `LISTEN`, 세이브포인트별). 커밋·롤백·세이브포인트는 코어의 `dialect.transactionEnded()`·`savepointEnded()`, 트랜잭션 블록 밖 문장의 끝은 `dialect.statementEnded()`로 압니다. |
+| `advisory.zig` | `pg_advisory_*` 함수와 그 오류, `pg_locks`의 행(`xq_pg_locks()`). |
+| `hash.zig` | `hashtext()`, `hashtextextended()`, `hashint4()`, `hashint8()`: PostgreSQL의 `hash_bytes()`(lookup3). 인덱스가 저장하므로 값이 바뀌지 않습니다. |
+| `notify.zig` | `LISTEN`·`UNLISTEN`·`NOTIFY`(`xq_pg_listen()`, `xq_pg_unlisten()`, `xq_pg_notify()`를 부르는 문장), `pg_notify()`, 듣는 채널의 목록. |
 | `inet.zig` | `inet`·`cidr`의 입력·출력 함수(`xq_pg_inet_in()`, `xq_pg_cidr_in()` ...), 연산자와 함수, 순서(collation `xq_pg_inet`). 주소의 파싱·출력·계산과 이진 형식은 `pkg/pgtext/src/net.zig`에 있고 와이어 서버도 씁니다. `xq_pg_inet()`·`xq_pg_cidr()`는 v0.0.6까지의 스키마가 부르던 입력입니다. |
 | `macaddr.zig` | `macaddr`·`macaddr8`의 입력, 연산자, `trunc()`. 텍스트의 순서가 곧 값의 순서라 collation이 없습니다. |
 | `netops.zig` | 식에서의 네트워크 주소: 상대가 주소인 리터럴·매개변수를 그 타입으로 읽는 함수로 감싸고, `cidr`를 `inet`으로 올리고, 순서 비교에 collation을 답니다. `overload.zig`가 비교·`IN`·`BETWEEN`·`CASE`·호출에서 부릅니다. |
 | `dml.zig` | `MERGE`와 데이터 변경 `WITH`: 문장이 돌 때 실행할 단계(문장들)와, 단계가 남긴 행을 읽는 바깥 질의를 만듭니다([6장](#6-merge와-데이터-변경-with)). |
 | `viewdml.zig` | 자동으로 갱신할 수 있는 뷰: 어느 뷰와 열에 쓸 수 있는지와 PostgreSQL의 오류, `WITH CHECK OPTION`과 뷰의 옵션([7장](#7-자동으로-갱신할-수-있는-뷰)). |
+| `truncate.zig` | `TRUNCATE`: 참조하는 테이블의 검사와 `CASCADE`, 모든 테이블을 비우는 한 프로그램, 시퀀스 되돌리기. |
+| `fromfunc.zig` | `FROM`에 쓴 값 하나짜리 함수: 행 하나의 서브쿼리 `(SELECT f(...) AS f) AS f`로 바꿉니다. |
+| `plpgsql.zig`, `errcodes.zig` | `DO` 블록: 컴파일할 때 읽어(`Reader`) 문법과 지원하지 않는 문장을 가리고, 프로그램은 블록의 텍스트를 실행하는 명령 하나(`OP_SqlExec`, `rows.zig`의 `block`)입니다. 실행할 때 다시 읽어 해석하며(`Run`) 문장은 차례가 오면 컴파일합니다. 조건 이름과 SQLSTATE의 표가 `errcodes.zig`입니다. |
+| `tempfunc.zig` | Sequelize `findOrCreate()`의 `pg_temp` 함수. 함수는 세션(`State.functions`)에 있고, 읽는 `SELECT`는 데이터 변경 `WITH`로 바뀌어 고유 위반의 DETAIL을 행의 값으로 냅니다. |
+| `textformat.zig` | `format()`. 새 스키마는 `xq_postgres_format`을 부르고, 옛 스키마의 `format`은 SQLite의 것(`printf`)으로 남습니다. |
+| `defaults.zig` | PostgreSQL이 보여 줄 DEFAULT의 텍스트를 만들어 `xq_catalog`의 `default` 키에 둡니다. 없으면(옛 테이블, 다른 식) `pgcatalog.defaultTexts()`가 스키마의 텍스트로 만듭니다. |
+| `extension.zig` | `CREATE`·`DROP EXTENSION`. 설치한 것은 `xq_catalog`의 항목입니다. |
+| `tablelike.zig` | `CREATE TABLE ... (LIKE ...)`: 원본의 열과 제약을 카탈로그의 텍스트로 풀어 쓴 문장을 컴파일합니다. |
+| `indexopts.zig` | 인덱스의 방법, 연산자 클래스, `NULLS`, collation. B-Tree의 기본과 다르면 인덱스 텍스트의 주석(`/*xq_index:방법;항목...*/`)에 남고 카탈로그만 읽습니다. sqlite3와 다른 방언에는 보통 인덱스입니다. |
+| `rename.zig` | 인덱스, 제약, 시퀀스, 뷰의 이름 바꾸기. |
+| `maintenance.zig` | `VACUUM`, `ANALYZE`, `REINDEX`. SQLite의 모양(`VACUUM INTO`, `REINDEX t`)은 그대로 SQLite의 파서로 갑니다. |
 | `rows.zig` | 단계의 실행(`Hooks.run_steps`, `OP_SqlExec`의 `0x0008`)과 단계가 남긴 행의 슬롯, 그것을 읽는 테이블 값 함수 `"xq_pg_rows_<hash>:<spec>"(slot)`. |
 
 ---
@@ -72,6 +95,15 @@ flowchart TD
 ### 2.3 배열 (Arrays)
 - **텍스트 정규화**: PostgreSQL의 표준 배열 출력 형식(예: `{1,2,3}`, `{"hello world","foo"}`)으로 정규화되어 `TEXT`로 저장됩니다.
 - **다차원 배열**: `{{1,2},{3,4}}` 형태의 중첩 브레이스 구조를 유지하며, 인덱스 접근(`a[1][2]`) 시 필요한 부분만 파싱하여 읽어 들입니다.
+
+### 2.4 timestamptz와 시간대
+
+- `timestamptz`는 오프셋 없는 UTC 텍스트(`2024-01-02 03:04:05.5`)로 저장합니다. 시간대를 지원하기 전과 같은 형식이고, 세션의 시간대는 저장된 값과 인덱스의 순서를 바꾸지 않습니다. 세션의 시간대는 텍스트를 읽을 때와 보여 줄 때, 현지 시각으로 계산할 때만 씁니다.
+- `infinity`와 `-infinity`는 그 텍스트 그대로입니다. 바이너리 순서에서 `-`는 숫자보다 앞이고 `i`는 뒤이므로 유한한 값의 인코딩을 바꾸지 않고 정렬됩니다.
+- **스키마에 저장되는 함수의 뜻은 그대로입니다.** 세션의 시간대를 쓰는 계산은 새 이름의 stable 함수(`xq_pg_tz_*`, `xq_pg_in_*`)이고, 옛 함수(`xq_pg_timestamptz()`, `xq_postgres_date_trunc()` ...)는 전처럼 UTC로 계산합니다.
+- 리터럴은 컴파일할 때 세션의 시간대로 읽어 UTC 상수로 바꿉니다(`z > '2024-01-02 09:00'`은 서울에서 `xq_pg_timestamptz('2024-01-02 00:00:00+00')`). 그래서 CHECK, 뷰, 부분 인덱스는 어느 세션에서도 같은 뜻이고 sqlite3 + 확장도 같게 읽습니다. `'now'`, `'today'`는 실행할 때 읽습니다.
+- DEFAULT의 `now()`, `current_date`는 SQLite가 아는 텍스트로 저장하고 넣을 때 바꿉니다.
+- **시간대 자료**: 시스템의 TZif 파일(`$TZDIR`, 없으면 `/usr/share/zoneinfo`)을 먼저 씁니다. 운영체제가 자료를 갱신하면 따라가기 위해서입니다. 이름은 글자, 숫자, `_`, `-`, `+`, `/`만 받고 `..`와 절대 경로는 열지 않습니다. 시스템에 없는 곳(WebAssembly, Windows, 작은 컨테이너)을 위해 599개 이름을 모두 압축한 표(tzdata 2026f, 29.5 KB, `pkg/datetime/src/tzdata.bin`)를 바이너리에 넣습니다. PostgreSQL 방언이 없는 빌드에는 들어가지 않습니다. 표는 `cd pkg/datetime && zig build tzdata -- /usr/share/zoneinfo`로 다시 만듭니다.
 
 ---
 
@@ -146,7 +178,8 @@ PostgreSQL 와이어 프로토콜 서버 및 드라이버 연동을 위해 내�
 - `xq_pg_array_valid(text)`: 배열 리터럴 구문 유효성 검사.
 - `xq_pg_uuid(text)`: 텍스트를 16바이트 UUID BLOB으로 변환.
 - `xq_pg_uuid_text(blob)`: 16바이트 UUID BLOB을 표준 36자 텍스트로 역변환.
-- `xq_pg_interval_add(...)`: timestamptz와 interval 간의 복합 덧셈 연산.
+- `xq_pg_interval_add(...)`: timestamptz와 interval 간의 복합 덧셈 연산(UTC).
+- `xq_pg_in_timestamptz(text)`, `xq_pg_tz_out(z)`, `xq_pg_tz_date(z)`, `xq_pg_tz_pl_interval(z, iv)` ...: 세션의 시간대로 읽고, 보여 주고, 바꾸고, 더하는 함수(`dttz.zig`).
 
 ---
 

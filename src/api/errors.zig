@@ -199,6 +199,36 @@ pub const ResultCode = enum(i32) {
         return engine.errStr(@backingInt(c));
     }
 
+    /// The SQLSTATE the code stands for, where it tells the error apart:
+    /// that of an error raised without one (ErrorInfo.sqlstate).
+    pub fn sqlstate(c: ResultCode) ?*const [5]u8 {
+        return switch (c) {
+            .constraint_unique, .constraint_primarykey, .constraint_rowid => "23505",
+            .constraint_notnull => "23502",
+            .constraint_foreignkey => "23503",
+            .constraint_check => "23514",
+            .constraint_datatype, .mismatch => "42804",
+            .busy_snapshot => "40001",
+            .interrupt => "57014",
+            .nomem => "53200",
+            .full => "53100",
+            .toobig => "54000",
+            .auth => "42501",
+            .range => "22023",
+            .misuse, .internal => "XX000",
+            .abort, .abort_rollback => "40000",
+            else => switch (c.primary()) {
+                .constraint => "23000",
+                .busy, .locked => "55P03",
+                .readonly => "25006",
+                .ioerr => "58030",
+                .cantopen => "58P01",
+                .corrupt, .notadb => "XX001",
+                else => null,
+            },
+        };
+    }
+
     /// Whether the code reports an error: anything but OK, ROW and DONE,
     /// and the NOTICE and WARNING codes, which are only logged.
     pub fn isError(c: ResultCode) bool {
@@ -263,6 +293,10 @@ pub const ErrorInfo = struct {
     /// Where those lines start in `message`, as the engine recorded them
     /// where it wrote them (fields()); none if it has none.
     fields_at: FieldsAt = .{},
+    /// The objects the error is about, where the dialect names them
+    /// (PostgreSQL's schema, table, column and constraint of a violated
+    /// constraint), recorded where it was raised (Fields.names).
+    names: Names = .{},
     /// Byte offset in the SQL text of the token that caused the error
     /// (sqlite3_error_offset()), if known.
     offset: ?usize,
@@ -277,18 +311,24 @@ pub const ErrorInfo = struct {
 
     /// The fields of an error message: the message without their lines,
     /// and its DETAIL, HINT and CONTEXT if it has them (PostgreSQL's
-    /// ErrorResponse fields M, D, H and W). Slices of the message.
+    /// ErrorResponse fields M, D, H and W), slices of the message; and
+    /// `names`.
     pub const Fields = @import("../sql/util.zig").ErrorFields;
     pub const FieldsAt = @import("../sql/sqlite_int.zig").ErrorState.FieldsAt;
+    /// The objects an error is about, each null if it names none:
+    /// PostgreSQL's ErrorResponse fields s, t, c, d and n.
+    pub const Names = @import("../sql/sqlite_int.zig").ErrorNames;
 
     /// The fields of the message, taken apart at `fields_at` (not by its
     /// text: a value it quotes cannot pass for a field).
     pub fn fields(e: *const ErrorInfo) Fields {
-        return splitFields(e.message, e.fields_at);
+        var f = splitFields(e.message, e.fields_at);
+        f.names = e.names;
+        return f;
     }
 
     /// The fields of `message` (an ErrorInfo's, or a copy of it) at the
-    /// offsets `at` (its `fields_at`).
+    /// offsets `at` (its `fields_at`), without its names.
     pub fn splitFields(message: []const u8, at: FieldsAt) Fields {
         return @import("../sql/util.zig").splitFields(message, at);
     }

@@ -1,0 +1,115 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-ctas-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 2d52403dfc5574f0 create table as
+id|n|v|m|ms|iv|u|j|d
+1|70.00|ab|ok|{ok,sad}|1 day|a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11|{"a": 1}|2020-01-02
+2|0.02|cd|sad||2 mons||[]|
+(2 rows)
+attname|format_type|attnotnull
+id|integer|f
+n|numeric(10,2)|f
+v|character varying(4)|f
+m|mood|f
+ms|mood[]|f
+iv|interval|f
+u|uuid|f
+j|jsonb|f
+d|date|f
+(9 rows)
+ERROR:  value too long for type character varying(4)
+ERROR:  invalid input value for enum mood: "nope"
+LINE 1: INSERT INTO a (m) VALUES ('nope');
+                                  ^
+n
+1.01
+(1 row)
+ERROR:  relation "a" already exists
+count
+0
+(1 row)
+x|Y y|v
+1|70.00|ab
+2|0.02|cd
+(2 rows)
+ERROR:  too many column names were specified
+ERROR:  column "x" specified more than once
+ERROR:  column "x" specified more than once
+ERROR:  column "nope" does not exist
+LINE 1: CREATE TABLE c5 AS SELECT nope FROM t;
+                                  ^
+ERROR:  division by zero
+ERROR:  relation "c6" does not exist
+LINE 1: SELECT * FROM c6;
+                      ^
+column1|column2
+1|x
+2|
+(2 rows)
+id|v
+1|ab
+(1 row)
+count
+2
+(1 row)
+id|m
+2|sad
+1|ok
+(2 rows)
+ERROR:  relation "tx" does not exist
+LINE 1: SELECT * FROM tx;
+                      ^
+id
+1
+2
+5
+(3 rows)
+==== case 0ac02ec422266579 numerics of a compound
+n
+0.02
+1.50
+70.00
+(3 rows)
+count
+2
+(1 row)
+count
+2
+(1 row)
+id
+1
+(1 row)
+id
+1
+(1 row)
+n
+0.02
+1.5
+70
+(3 rows)
+x
+1.5
+2.5
+3.5
+4.5
+5.5
+(5 rows)
+id|a|b
+1|140.00|71.000
+2|0.04|1.020
+(2 rows)
+id
+1
+(1 row)
+==== case 544467807ce17bc8 settings
+?column?|f|?column?
+t|f|f
+(1 row)
+DateStyle
+ISO, MDY
+(1 row)
+DateStyle
+ISO, YMD
+(1 row)
+ERROR:  invalid value for parameter "DateStyle": "bogus"
+DETAIL:  Unrecognized key word: "bogus".
+ERROR:  invalid value for parameter "client_encoding": "nope"

@@ -822,6 +822,12 @@ pub const Lowerer = struct {
         // OFFSET alone: LIMIT -1 OFFSET n.
         const n = if (lim) |x| try l.expr(x) else try ir.expr.binary(p, TK.UMINUS, try l.intConst(1), null);
         const o = if (off) |x| try l.expr(x) else null;
+        // A parameter there is a bigint (PostgreSQL's).
+        if (p.db.xq.lang.dialect != .sqlite) {
+            const id = try typing.intern(p.db, p.db.xq.lang.dialect, "bigint");
+            try typing.castParam(p, n, id);
+            if (o) |x| try typing.castParam(p, x, id);
+        }
         return ir.expr.binary(p, TK.LIMIT, n, o);
     }
 
@@ -1134,7 +1140,7 @@ pub const Lowerer = struct {
         if (try l.identityOf(t, c)) |id| return sequence.nextvalExpr(l.p, id.sequence);
         if (build.columnExpr(t, c)) |d| {
             if (!c.col_flags.intersects(int.COLFLAG.GENERATED)) {
-                if (try expr_mod.exprDup(l.arena(), d)) |x| return x;
+                if (try expr_mod.exprDup(l.arena(), try typing.defaultValue(l.p, t, c, d, true))) |x| return x;
             }
         }
         return l.nullConst();
@@ -1409,9 +1415,10 @@ pub const Lowerer = struct {
         try l.check();
         if (t.restart_identity) {
             const schema = catalog.schemaName(p.db, tab);
-            if (catalog.exists(p.db, schema) and sequence.exists(p.db, catalog.main_schema)) {
-                catalog.codeExecFmt(p, schema, "UPDATE main.xq_sequence SET last_value=start_value,is_called=0 WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
-                    .{ .str = schema }, .{ .str = tab.name },
+            const in = l.sequencesOf(schema);
+            if (catalog.exists(p.db, schema) and sequence.exists(p.db, in)) {
+                catalog.codeExecFmt(p, schema, "UPDATE %Q.xq_sequence SET last_value=start_value,is_called=0 WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                    .{ .str = in }, .{ .str = schema }, .{ .str = tab.name },
                 });
             }
         }
@@ -1496,12 +1503,15 @@ pub const Lowerer = struct {
     fn recordColumn(l: *Lowerer, schema: []const u8, table: []const u8, c: tree.ColumnDef, create: bool) Error!void {
         const p = l.p;
         if (c.decl_type) |t| catalog.codeSet(p, schema, table, c.name.text, catalog.Key.decl_type, t);
+        for (c.constraints) |cc| if (cc.kind == .default) {
+            if (cc.shown) |t| catalog.codeSet(p, schema, table, c.name.text, catalog.Key.default, t);
+        };
         for (c.constraints) |cc| if (cc.kind == .identity) {
             if (!create) return l.fail(c.name.pos, "adding an identity or serial column is not supported", .{});
             const id = cc.kind.identity;
             catalog.codeSet(p, schema, table, c.name.text, catalog.Key.identity, id.sequence);
             if (id.always) |a| catalog.codeSet(p, schema, table, c.name.text, catalog.Key.identity_kind, if (a) "always" else "by default");
-            sequence.codeCreate(p, catalog.main_schema, id.sequence, seqOptions(id.opts), false);
+            sequence.codeCreate(p, sequence.schemaOf(id.sequence), id.sequence, seqOptions(id.opts), false);
         };
     }
 
@@ -1547,9 +1557,16 @@ pub const Lowerer = struct {
         if (v.entry) |e| catalog.codeSet(p, schema, name, "", e.key, e.value);
     }
 
-    /// CREATE SEQUENCE (in main, as the sequence functions look there).
+    /// The database of the sequences of the columns of a table of
+    /// database `schema`: main, but for PostgreSQL's temporary tables
+    /// (sequence.temp_prefix).
+    fn sequencesOf(l: *const Lowerer, schema: []const u8) []const u8 {
+        return if (l.p.db.xq.lang.dialect == .postgres and std.mem.eql(u8, schema, "temp")) "temp" else catalog.main_schema;
+    }
+
+    /// CREATE SEQUENCE (in main or temp, as its name says).
     pub fn createSequence(l: *Lowerer, s: *const tree.CreateSequence) void {
-        sequence.codeCreate(l.p, catalog.main_schema, s.name.name.text, seqOptions(s.opts), s.if_not_exists);
+        sequence.codeCreate(l.p, sequence.schemaOf(s.name.name.text), s.name.name.text, seqOptions(s.opts), s.if_not_exists);
     }
 
     /// ALTER TABLE, with the catalog following it (renames, a new
@@ -1584,9 +1601,10 @@ pub const Lowerer = struct {
             .add_column => |ac| try l.recordColumn(db_name, table, ac.def, false),
             .drop_column => |dc| {
                 const n = dc.name;
-                if (catalog.exists(p.db, db_name) and sequence.exists(p.db, catalog.main_schema)) {
-                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND col=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
-                        .{ .str = db_name }, .{ .str = table }, .{ .str = n.text },
+                const in = l.sequencesOf(db_name);
+                if (catalog.exists(p.db, db_name) and sequence.exists(p.db, in)) {
+                    catalog.codeExecFmt(p, db_name, "DELETE FROM %Q.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND col=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                        .{ .str = in }, .{ .str = db_name }, .{ .str = table }, .{ .str = n.text },
                     });
                 }
                 catalog.codeDeleteColumn(p, db_name, table, n.text);
@@ -1621,16 +1639,17 @@ pub const Lowerer = struct {
                 const t = tab orelse return;
                 const db_name = catalog.schemaName(p.db, t);
                 if (!catalog.exists(p.db, db_name)) return;
-                if (d.kind == .table and sequence.exists(p.db, catalog.main_schema)) {
-                    catalog.codeExecFmt(p, db_name, "DELETE FROM main.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
-                        .{ .str = db_name }, .{ .str = name },
+                const in = l.sequencesOf(db_name);
+                if (d.kind == .table and sequence.exists(p.db, in)) {
+                    catalog.codeExecFmt(p, db_name, "DELETE FROM %Q.xq_sequence WHERE name IN (SELECT value FROM %Q.xq_catalog WHERE tbl=%Q AND " ++ catalog.owned_sequence ++ ")", &.{
+                        .{ .str = in }, .{ .str = db_name }, .{ .str = name },
                     });
                 }
                 catalog.codeDeleteTable(p, db_name, name);
             },
             .index => ir.ddl.dropIndex(p, try l.target(q, null), d.if_exists),
             .sequence => {
-                sequence.codeDrop(p, catalog.main_schema, name);
+                sequence.codeDrop(p, sequence.schemaOf(name), name);
                 sequence.codeDisown(p, name);
             },
         }

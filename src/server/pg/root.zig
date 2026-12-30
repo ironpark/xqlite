@@ -20,7 +20,10 @@
 //!   (the parameter and result types before the statement runs), Execute
 //!   with a row limit (PortalSuspended), Close, Flush, Sync; after an
 //!   error the messages up to Sync are skipped.
-//! - COPY and the function call protocol are not supported (an error).
+//! - LISTEN, NOTIFY and the advisory locks are of all the sessions
+//!   (Hub.zig): a NotificationResponse comes between a client's
+//!   transactions, also while it waits.
+//! - The function call protocol is not supported (an error).
 //!
 //! See docs/server.md ("PostgreSQL 프로토콜").
 
@@ -30,6 +33,7 @@ const Connection = @import("../root.zig").Connection;
 pub const auth = @import("auth.zig");
 pub const values = @import("values.zig");
 pub const wire = @import("wire.zig");
+pub const Hub = @import("Hub.zig");
 const Backend = @import("Backend.zig");
 
 pub const Config = struct {
@@ -46,6 +50,8 @@ pub const Protocol = struct {
     config: Config,
     /// SCRAM's keys of the password, derived once.
     scram: auth.ScramSecret,
+    /// The advisory locks and the notifications of the sessions.
+    hub: Hub,
 
     /// SCRAM's PBKDF2 runs here, with a random salt (4096 iterations,
     /// PostgreSQL's default).
@@ -54,6 +60,7 @@ pub const Protocol = struct {
         io.random(&salt);
         return .{
             .config = config,
+            .hub = .init(io),
             .scram = if (config.auth.method == .@"scram-sha-256") .init(config.auth.password, salt, 4096) else undefined,
         };
     }
@@ -69,5 +76,6 @@ test {
     _ = wire;
     _ = @import("copy.zig");
     _ = Backend;
+    _ = Hub;
     _ = @import("test.zig");
 }

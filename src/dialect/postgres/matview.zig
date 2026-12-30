@@ -172,7 +172,7 @@ fn create(ps: *Parser) Error!void {
     var r = d.l.renderer();
     try d.l.lowerText(try r.createView(&v));
     const defs = try a.alloc(tree.ColumnDef, probed.len);
-    for (defs, names, probed) |*def, n, c| def.* = try columnDef(ps, q.name.text, .{ .text = n, .pos = q.name.pos }, c.spelling);
+    for (defs, names, probed) |*def, n, c| def.* = try columnDef(ps, q.name.text, .{ .text = n, .pos = q.name.pos }, c.spelling, false);
     try d.l.createTable(&.{
         .name = .{ .schema = .{ .text = dest.db }, .name = .{ .text = dest.name, .pos = q.name.pos } },
         .columns = defs,
@@ -182,6 +182,11 @@ fn create(ps: *Parser) Error!void {
         .{ .col = "", .key = store.key, .value = v.name.name.text },
         .{ .col = "", .key = store.unpopulated_key, .value = "1" },
     });
+    // The scale of a computed numeric's values, which PostgreSQL keeps
+    // with each.
+    for (defs, probed) |def, c| if (c.type.logical == .numeric and c.type.precision == null) if (c.type.scale) |n| {
+        catalog.codeSet(p, dest.db, dest.name, def.name.text, catalog.Key.scale, try std.fmt.allocPrint(a, "{d}", .{n}));
+    };
 }
 
 fn readCatalog(p: *int.Parse) Error!void {
@@ -192,11 +197,11 @@ fn readCatalog(p: *int.Parse) Error!void {
 }
 
 /// Column `name` of the type spelled `spelling` (of a query's result). It
-/// is stored as a column of a table is, without the type's CHECK, which a
-/// value of the type passes (but for an enum's: ALTER TYPE writes it
-/// again). One of no type known is text to PostgreSQL's clients, the
+/// is stored as a column of a table is; without `checks`, without the
+/// type's CHECK, which a value of the type passes (but for an enum's:
+/// ALTER TYPE writes it again). One of no type known is text to PostgreSQL's clients, the
 /// value as the query gives it.
-fn columnDef(ps: *Parser, table: []const u8, name: Name, spelling: []const u8) Error!tree.ColumnDef {
+pub fn columnDef(ps: *Parser, table: []const u8, name: Name, spelling: []const u8, checks: bool) Error!tree.ColumnDef {
     if (spelling.len > 0) known: {
         const z = try ps.arena.dupeSentinel(u8, spelling, 0);
         var sub = Parser.init(ps.arena, z, 0, null, .{}) catch break :known;
@@ -204,7 +209,7 @@ fn columnDef(ps: *Parser, table: []const u8, name: Name, spelling: []const u8) E
         try ps.userType(&ty);
         if (types.info(ty)) |_| {} else |_| break :known;
         var def = try ps.resolveColumn(table, name, ty, null, &.{});
-        if (ty.labels == null) def.constraints = &.{};
+        if (ty.labels == null and !checks) def.constraints = &.{};
         return def;
     }
     return .{ .name = name, .type = "ANY", .decl_type = "text" };
@@ -733,14 +738,13 @@ pub fn refuseDrop(d: *Ddl, kind: tree.ObjectKind, q: tree.QName) lower.Error!voi
 /// first).
 pub fn guard(ps: *Parser, stmt: tree.Stmt) Error!void {
     const db = ps.p.?.db;
-    const q: tree.QName, const fmt: enum { change, truncate } = switch (stmt) {
-        .insert => |x| .{ x.table, .change },
-        .update => |x| .{ x.table, .change },
-        .delete => |x| .{ x.table, .change },
-        .truncate => |x| .{ x.table, .truncate },
+    const q: tree.QName = switch (stmt) {
+        .insert => |x| x.table,
+        .update => |x| x.table,
+        .delete => |x| x.table,
         .explain => |x| return guard(ps, x.*),
         .select => |s| {
-            if (!ps.locks_rows or s.body.* != .core) return;
+            if (ps.locks == .none or s.body.* != .core) return;
             for (s.body.core.from) |it| if (it.source == .table and !isCte(ps, it.source.table)) {
                 const t = findTable(db, it.source.table) orelse continue;
                 if (store.is(db, t)) return ps.c.failState(null, .of("42809"), "cannot lock rows in materialized view \"{s}\"", .{ddl.shown(db, t.name)});
@@ -751,11 +755,7 @@ pub fn guard(ps: *Parser, stmt: tree.Stmt) Error!void {
     };
     const t = findTable(db, q) orelse return;
     if (!store.is(db, t)) return;
-    const name = ddl.shown(db, t.name);
-    return switch (fmt) {
-        .change => ps.c.failState(null, .of("42809"), "cannot change materialized view \"{s}\"", .{name}),
-        .truncate => ps.c.failState(null, .of("42809"), "\"{s}\" is not a table", .{name}),
-    };
+    return ps.c.failState(null, .of("42809"), "cannot change materialized view \"{s}\"", .{ddl.shown(db, t.name)});
 }
 
 /// guard() of MERGE INTO `q`.
@@ -843,7 +843,7 @@ pub fn reads(ps: *Parser, stmt: tree.Stmt) Error!void {
     }
     const t = r.found orelse return;
     const msg, const state = try util.joinFields(p.arena, .of("55000"), try notPopulated(p.arena, p.db, t));
-    build.haltDialectConstraint(p, .Halt, int.RC.ERROR, .Abort, try dconstraint.encodeError(p.arena, state, msg), .none);
+    build.haltDialectConstraint(p, .Halt, int.RC.ERROR, .Abort, try dconstraint.encodeError(p.arena, state, .{}, msg), .none);
 }
 
 /// The first materialized view without its rows that a query reads.

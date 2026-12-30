@@ -300,9 +300,11 @@ pub const Rules = struct {
     /// column (MariaDB's xq_coerce(v, ...)): the value is their first
     /// argument (assign()).
     store_wrappers: []const []const u8 = &.{},
-    /// Checks a value `e` stored into a column of type `id` when the
-    /// statement is compiled (assign()): an enum's label of PostgreSQL.
-    assigned: ?*const fn (c: *Ctx, e: *Expr, id: TypeId) Error!void = null,
+    /// Checks a value `e` stored into column `name` of type `id` when the
+    /// statement is compiled (assign()): an enum's label of PostgreSQL; a
+    /// string literal may be made what the column stores (a bytea's
+    /// bytes).
+    assigned: ?*const fn (c: *Ctx, e: *Expr, id: TypeId, name: []const u8) Error!void = null,
     /// The function (of one argument) a value stored into a column of
     /// type `t` (the catalog's) goes through, null for none: PostgreSQL
     /// reads a string stored into a boolean or numeric column as the
@@ -359,12 +361,11 @@ pub const Rules = struct {
     overload: ?*const fn (c: *Ctx, e: *Expr) Error!bool = null,
     /// The choices the dialect makes by the types of a compound's
     /// column (compoundColumns()): `xs` the column's value in each term,
-    /// leftmost first, `values` whether the terms are the rows of one
-    /// VALUES list. As overload, it may change the Exprs in place
+    /// leftmost first, `terms` what they are. As overload, it may change the Exprs in place
     /// (PostgreSQL reads a string literal met by a boolean as one:
     /// `VALUES (true), ('no')`) or fail the statement; not called for the
     /// SQL the schema keeps.
-    unify: ?*const fn (c: *Ctx, xs: []const *Expr, values: bool) Error!bool = null,
+    unify: ?*const fn (c: *Ctx, xs: []const *Expr, terms: Terms) Error!bool = null,
     /// The collation an ORDER BY sorts values of type `id` with (jsonb's
     /// order), null for the default; as overload, not in the schema's
     /// SQL. `e` is the term (a column of a compound's: its number), by
@@ -396,10 +397,28 @@ pub const Rules = struct {
     /// PostgreSQL's unknown literal, which fails the statement at the
     /// literal ("LINE 1: ..." and its caret) even where no row reads it.
     literal_input: bool = false,
+    /// The value a column of type `col` takes from its DEFAULT `x` (the
+    /// schema's text, resolved or not): `x`, or an Expr of the
+    /// statement's memory around or in the place of it, where the text
+    /// alone does not say the value (PostgreSQL's now() in a column of
+    /// dates: the date in the session's zone). With `typed`, for a value
+    /// that is stored as one of the statement's (VALUES (DEFAULT)), of
+    /// the column's type, so that it is stored as it is.
+    default_value: ?*const fn (p: *int.Parse, col: Type, x: *Expr, typed: bool) Oom!*Expr = null,
+    /// The function a string literal is read with then, in the place of
+    /// the conversion `def` (one that reads it in the session: its time
+    /// zone); null for `def`.
+    literal_def: ?*const fn (def: *const int.FuncDef) ?*const int.FuncDef = null,
     /// A parameter that is cast is of the type it is cast to
     /// (PostgreSQL's `$1::int`: an integer parameter), what a protocol
     /// describes it with (castParam()).
     cast_params: bool = false,
+    /// Types the parameters among the operands of an Expr (typed) by the
+    /// dialect's rules, before inferParams() gives what is left the type
+    /// of the operand it meets: PostgreSQL's `varchar_column = $1` is a
+    /// text, its `LIMIT $1` a bigint (postgres/params.zig). A WHERE and a
+    /// HAVING that is a parameter is then a boolean (condition()).
+    params: ?*const fn (c: *Ctx, e: *Expr) Oom!void = null,
     /// The error of a call no function matches by its name and number
     /// of arguments (`e`, its arguments resolved and typed): the
     /// dialect's words (PostgreSQL's `function f(integer, unknown) does
@@ -613,25 +632,41 @@ pub fn typeTree(nc: *int.NameContext, e: *Expr) int.ParseError!void {
     };
 }
 
+/// The terms of a compound (Rules.unify): the rows of one VALUES list,
+/// those of UNION ALLs, or of some operator that compares the rows.
+pub const Terms = enum { values, all, distinct };
+
 /// The columns of compound `s` (its last term, whose `prior`s are the
 /// others), after its terms are resolved and typed: Rules.unify of each.
 /// For a statement typed (active()); not for the SQL the schema keeps,
 /// nor for the rows of INSERT ... VALUES (Parse.xq_insert_values), each
 /// of which is stored into the columns as it is.
 pub fn compoundColumns(p: *int.Parse, s: *int.Select) int.ParseError!void {
-    if (p.xq_schema_text > 0 or p.xq_insert_values == s or s.prior == null) return;
+    if (p.xq_schema_text > 0 or s.prior == null) return;
     var c = ctxOf(p) orelse return;
+    if (p.xq_insert_values == s) {
+        var nc: int.NameContext = .{ .parse = p, .src_list = s.src };
+        c.nc = &nc;
+        return @import("insert.zig").convertRows(&c, s) catch |err| switch (err) {
+            error.OutOfMemory => p.db.oomFault(),
+            error.Failed => error.ParseFailed,
+        };
+    }
     const f = c.rules.unify orelse return;
-    var nc: int.NameContext = .{ .parse = p, .src_list = s.src };
-    c.nc = &nc;
     const n = (s.e_list orelse return).len();
     var terms: std.ArrayList(*int.Select) = .empty;
     var values = true;
+    var all = true;
     var it: ?*int.Select = s;
     while (it) |t| : (it = t.prior) {
         const list = t.e_list orelse return;
         if (list.len() != n) return;
         if (!t.sel_flags.Values) values = false;
+        if (t.prior != null and t.op != TK.ALL) all = false;
+        // The FROM of every term, whose columns its values read.
+        const nc = p.arena.create(int.NameContext) catch return p.db.oomFault();
+        nc.* = .{ .parse = p, .src_list = t.src, .next = c.nc };
+        c.nc = nc;
         terms.append(p.arena, t) catch return p.db.oomFault();
     }
     std.mem.reverse(*int.Select, terms.items);
@@ -642,7 +677,7 @@ pub fn compoundColumns(p: *int.Parse, s: *int.Select) int.ParseError!void {
         // place): the result keeps the column's name.
         const first = terms.items[0].e_list.?.at(i);
         const name = columnName(xs[0]);
-        _ = f(&c, xs, values) catch |err| switch (err) {
+        _ = f(&c, xs, if (values) .values else if (all) .all else .distinct) catch |err| switch (err) {
             error.OutOfMemory => return p.db.oomFault(),
             error.Failed => return error.ParseFailed,
         };
@@ -724,6 +759,7 @@ fn walk(c: *Ctx, e: *Expr) Error!bool {
         };
     }
     if (changed) expr_mod.setHeight(e);
+    if (c.rules.params) |f| try f(c, e);
     try inferParams(c, e);
     if (c.rules.overload) |f| if (c.p.xq_schema_text == 0 and try f(c, e)) {
         expr_mod.setHeight(e);
@@ -1106,7 +1142,8 @@ pub fn common(c: *Ctx, a: Operand, b: Operand) Oom!?TypeId {
             const s = @max(x.s, y.s);
             return try c.make(.{ .logical = .numeric, .precision = clampU8(@max(x.p -| x.s, y.p -| y.s) + s), .scale = clampU8(s) });
         },
-        .varchar, .char, .bytes => return try c.make(.{ .logical = la, .length = if (a.type.length != null and b.type.length != null) @max(a.type.length.?, b.type.length.?) else null }),
+        // (In PostgreSQL only one they share; else no typmod.)
+        .varchar, .char, .bytes => return try c.make(.{ .logical = la, .length = if (c.rules.unknown_strings) (if (a.type.length == b.type.length) a.type.length else null) else if (a.type.length != null and b.type.length != null) @max(a.type.length.?, b.type.length.?) else null }),
         // Arrays of the same element type.
         .array => return if (a.type.element == b.type.element and a.type.element != .unknown) a.id else null,
         // The same type under two spellings, or with other parameters.
@@ -1218,8 +1255,24 @@ pub const Store = struct {
     /// `typed`).
     also: []const Case = &.{},
     needed: ?Conv = null,
+    /// The rows of an INSERT ... VALUES are converted each by its own
+    /// type where they differ: a value that needs no conversion must not
+    /// go through another's (PostgreSQL's timestamptz: text is read in
+    /// the session's time zone, a timestamptz is UTC).
+    by_row: bool = false,
 
-    pub const Case = struct { types: std.EnumSet(Logical), conv: Conv };
+    pub const Case = struct {
+        types: std.EnumSet(Logical),
+        conv: Conv,
+        /// Of an array (`types` has .array): only of elements of these.
+        elements: ?std.EnumSet(Logical) = null,
+
+        fn has(case: Case, t: Type) bool {
+            if (!case.types.contains(t.logical)) return false;
+            const elements = case.elements orelse return true;
+            return t.logical == .array and elements.contains(t.element);
+        }
+    };
 
     /// Every value through `c`.
     pub fn all(c: Conv) Store {
@@ -1234,9 +1287,8 @@ pub const Store = struct {
     /// What a value of type `l` goes through, `needed` whether a value
     /// of no case needs a conversion.
     pub fn forType(s: Store, ty: Type, needed: bool) ?Conv {
-        const l = ty.logical;
-        if (s.typed) |t| if (t.types.contains(l)) return t.conv.of(ty);
-        for (s.also) |t| if (t.types.contains(l)) return t.conv.of(ty);
+        if (s.typed) |t| if (t.has(ty)) return t.conv.of(ty);
+        for (s.also) |t| if (t.has(ty)) return t.conv.of(ty);
         return if (needed) s.needed else null;
     }
 
@@ -1302,6 +1354,19 @@ pub const Conv = struct {
         return if (c.n_consts == 0) c.def else c.bare;
     }
 };
+
+/// What column `c` of `t` takes from its DEFAULT `x` (Rules.default_value).
+pub fn defaultValue(p: *int.Parse, t: *int.Table, c: *const int.Column, x: *Expr, typed: bool) Oom!*Expr {
+    if (!active(p.db) or !t.isOrdinary()) return x;
+    const rules = dialect_mod.hooks(p.db).typing orelse return x;
+    const f = rules.default_value orelse return x;
+    const m = (catalog.metaOf(p.db, t) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => null,
+    }) orelse return x;
+    const col = m.column(c.name()) orelse return x;
+    return f(p, col.type, x, typed);
+}
 
 /// What each column of `t` (by index) is stored through (Rules.store_column
 /// and Rules.store, by the column's type in the catalog), null if no
@@ -1374,10 +1439,12 @@ pub fn literalInput(db: *const int.Sqlite3) bool {
 /// Returns whether it failed. Nothing is read for a literal not in the
 /// text (no offset), with a function that is not deterministic (it may
 /// read the database: regclass's input), or after an error.
-pub fn readLiteral(p: *int.Parse, def: *const int.FuncDef, lit: *const Expr) Oom!bool {
+pub fn readLiteral(p: *int.Parse, def_arg: *const int.FuncDef, lit: *const Expr) Oom!bool {
     if (!literalReadable(p, lit)) return false;
     const db = p.db;
-    if (!def.func_flags.CONSTANT or def.x_finalize != null or (def.n_arg >= 0 and def.n_arg != 1)) return false;
+    const own = if (dialect_mod.hooks(db).typing.?.literal_def) |f| f(def_arg) else null;
+    const def = own orelse def_arg;
+    if ((own == null and !def.func_flags.CONSTANT) or def.x_finalize != null or (def.n_arg >= 0 and def.n_arg != 1)) return false;
     const f = def.x_sfunc orelse return false;
     const vi = @import("../vdbe/vdbe_int.zig");
     const mem = @import("../vdbe/mem.zig");
@@ -1473,15 +1540,32 @@ fn pair(c: *Ctx, a_arg: *Expr, b_arg: *Expr) Oom!void {
 
 /// `e` without the unary + and COLLATE around it (`x IN (?)` is lowered
 /// to `x = +?`).
-fn peel(e_arg: *Expr) *Expr {
+pub fn peel(e_arg: anytype) @TypeOf(e_arg) {
     var e = e_arg;
     while ((e.op == TK.UPLUS or e.op == TK.COLLATE) and e.left != null) e = e.left.?;
     return e;
 }
 
+/// The parameters among the arguments `list` (typed) of the table-valued
+/// function `name`: as those of a call of it (Rules.params).
+pub fn tableParams(nc: *int.NameContext, name: ?[:0]u8, list: ?*int.ExprList) void {
+    var c = ctxOf(nc.parse) orelse return;
+    c.nc = nc;
+    const f = c.rules.params orelse return;
+    var e: Expr = .{ .op = TK.FUNCTION, .u = .{ .token = name orelse return }, .x = .{ .list = list orelse return } };
+    f(&c, &e) catch nc.parse.db.oomFault();
+}
+
+/// `e` is a condition (WHERE, HAVING): a parameter that is one is a
+/// boolean (Rules.params).
+pub fn condition(p: *int.Parse, e_arg: ?*Expr) Oom!void {
+    const c = ctxOf(p) orelse return;
+    if (c.rules.params != null) try bindParam(p, peel(e_arg orelse return), boolean);
+}
+
 /// Give parameter `v` the type `id`, and record it as the type of its
 /// number (Parse.xq_param_types, the first type found).
-fn bindParam(p: *int.Parse, v: *Expr, id: TypeId) Oom!void {
+pub fn bindParam(p: *int.Parse, v: *Expr, id: TypeId) Oom!void {
     if (v.op != TK.VARIABLE or v.xq_type != unknown or id == unknown) return;
     v.xq_type = id;
     if (v.i_column < 1) return;
@@ -1506,14 +1590,14 @@ pub fn retypeParam(p: *int.Parse, v: *Expr, id: TypeId) Oom!void {
     if (list.items[i] == unknown or list.items[i] == old) list.items[i] = id;
 }
 
-/// `e` is stored into a column of type `id` (INSERT VALUES, UPDATE SET):
+/// `e` is stored into column `name` of type `id` (INSERT VALUES, UPDATE SET):
 /// a parameter that is the value gets that type, through the functions
 /// the frontend wraps stored values in (Rules.store_wrappers). For a
 /// statement typed (active()).
-pub fn assign(p: *int.Parse, e_arg: *Expr, id: TypeId) void {
+pub fn assign(p: *int.Parse, e_arg: *Expr, id: TypeId, name: []const u8) void {
     if (id == unknown) return;
     var c = ctxOf(p) orelse return;
-    if (c.rules.assigned) |f| f(&c, e_arg, id) catch |err| switch (err) {
+    if (c.rules.assigned) |f| f(&c, e_arg, id, name) catch |err| switch (err) {
         error.OutOfMemory => p.db.oomFault(),
         error.Failed => {},
     };
@@ -1531,11 +1615,15 @@ pub fn assign(p: *int.Parse, e_arg: *Expr, id: TypeId) void {
 }
 
 /// `x` is cast to type `id`: a parameter that is `x` gets that type
-/// (Rules.cast_params), unless it has one.
+/// (Rules.cast_params), unless it has one: the client's, or that of an
+/// earlier place (`$1::timestamptz, $1::text` casts a timestamptz).
 pub fn castParam(p: *int.Parse, x: *Expr, id: TypeId) Oom!void {
     if (x.op != TK.VARIABLE or id == unknown) return;
     const c = ctxOf(p) orelse return;
-    if (c.rules.cast_params) try bindParam(p, x, id);
+    if (!c.rules.cast_params) return;
+    const ids = p.xq_param_types.items;
+    const i: usize = @intCast(@max(x.i_column, 1) - 1);
+    try bindParam(p, x, if (x.i_column >= 1 and i < ids.len and ids[i] != unknown) ids[i] else id);
 }
 
 /// Whether the client declared the type of parameter `v` (Parse.xq_declared).

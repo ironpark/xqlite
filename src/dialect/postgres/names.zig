@@ -37,7 +37,7 @@ const Ddl = ddl.Ddl;
 const Error = alter.Error;
 
 /// NAMEDATALEN - 1.
-const max_len = 63;
+const max_len = @import("longname.zig").max_len;
 
 /// PostgreSQL's makeObjectName(): `<one>_<two>_<label>`, `one` and `two`
 /// cut (the longer first) for the whole to fit in a name.
@@ -52,12 +52,7 @@ pub fn objectName(a: Allocator, one: []const u8, two: ?[]const u8, label: []cons
     return if (two) |z| std.fmt.allocPrint(a, "{s}_{s}_{s}", .{ x, clip(z, n2), label }) else std.fmt.allocPrint(a, "{s}_{s}", .{ x, label });
 }
 
-/// The first `n` bytes of `z`, without a part of a character at the end.
-fn clip(z: []const u8, n: usize) []const u8 {
-    var k = n;
-    if (k < z.len) while (k > 0 and z[k] & 0xc0 == 0x80) : (k -= 1) {};
-    return z[0..k];
-}
+const clip = @import("longname.zig").clip;
 
 /// The columns of a key or an index in its name
 /// (ChooseIndexNameAddition()).
@@ -208,8 +203,15 @@ pub const Namespace = struct {
         for (n.relations.items) |z| if (std.mem.eql(u8, z, name)) return true;
         const db = n.d.l.p.db;
         const full = try std.mem.concat(n.a, u8, &.{ n.prefix, name });
-        return ddl.relationExists(db, full, n.db) or (!std.mem.eql(u8, n.db, "temp") and ddl.sequenceExists(db, full)) or
+        return ddl.relationExists(db, full, n.db) or ddl.sequenceExists(db, try n.sequence(name)) or
             try n.constraintIn(name, .keys);
+    }
+
+    /// What sequence `name` of the schema is called
+    /// (catalog/sequence.zig).
+    pub fn sequence(n: *const Namespace, name: []const u8) error{OutOfMemory}![]const u8 {
+        const temp = std.mem.eql(u8, n.db, "temp");
+        return std.mem.concat(n.a, u8, &.{ if (temp) @import("../../catalog/sequence.zig").temp_prefix else n.prefix, name });
     }
 
     /// Whether a constraint of a table of the schema is called `name`
@@ -405,7 +407,16 @@ pub fn create(d: *Ddl, ct: *tree.CreateTable, db: []const u8) Error!void {
     const a = l.p.arena;
     var n: Namespace = .init(d, db, ct.name.name.text);
     for (ct.columns) |c| for (c.constraints) |*cc| if (cc.kind == .identity) {
-        cc.kind.identity.sequence = try std.mem.concat(a, u8, &.{ n.prefix, try n.chooseRelation(&.{c.name.text}, "seq") });
+        // SEQUENCE NAME (its schema is the table's or the one written).
+        if (cc.kind.identity.named != .no) {
+            const z = cc.kind.identity.sequence;
+            const bare = if (std.mem.startsWith(u8, z, n.prefix)) z[n.prefix.len..] else z;
+            if (try n.relation(bare)) return l.failState(alter.nowhere, .of("42P07"), "relation \"{s}\" already exists", .{bare});
+            try n.relations.append(a, bare);
+            if (std.mem.eql(u8, n.db, "temp")) cc.kind.identity.sequence = try n.sequence(bare);
+            continue;
+        }
+        cc.kind.identity.sequence = try n.sequence(try n.chooseRelation(&.{c.name.text}, "seq"));
     };
     try n.relations.append(a, n.table);
     var list = try sites(a, ct);

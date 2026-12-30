@@ -33,6 +33,9 @@ pub const ColumnMeta = struct {
     /// decl_type read in the table's dialect (types.parse()); unknown
     /// without one.
     type: types.Type = .{ .logical = .unknown },
+    /// Key.scale, which `type` has though decl_type does not say it.
+    scale: ?[]const u8 = null,
+    shown_scale: bool = false,
     /// Key.identity: the sequence of an identity column.
     identity: ?[]const u8 = null,
     /// Key.identity_kind: "always" or "by default".
@@ -228,6 +231,8 @@ fn table(db: *Sqlite3, a: std.mem.Allocator, name: []const u8, list: []const Ent
         };
         const field: ?*?[]const u8 = if (std.mem.eql(u8, e.key, Key.decl_type))
             &c.decl_type
+        else if (std.mem.eql(u8, e.key, Key.scale))
+            &c.scale
         else if (std.mem.eql(u8, e.key, Key.identity))
             &c.identity
         else if (std.mem.eql(u8, e.key, Key.identity_kind))
@@ -243,6 +248,10 @@ fn table(db: *Sqlite3, a: std.mem.Allocator, name: []const u8, list: []const Ent
     if (m.dialect_name) |z| m.dialect = Dialect.fromName(z) orelse .sqlite;
     for (cols.items) |*c| {
         if (c.decl_type) |t| c.type = types.parse(m.dialect, t);
+        if (c.scale) |z| if (c.type.logical == .numeric and c.type.scale == null) {
+            c.type.scale = std.fmt.parseInt(u8, z, 10) catch null;
+            c.shown_scale = c.type.scale != null;
+        };
     }
     m.columns = cols.items;
     return m;

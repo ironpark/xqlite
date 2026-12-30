@@ -70,6 +70,8 @@ xqlite MariaDB 방언이 지원하는 데이터 타입, SQL 구문(DDL/DML), `sq
 - **트랜잭션**: `START TRANSACTION`, `BEGIN`, `COMMIT`, `ROLLBACK`(`AND [NO] CHAIN`), `SAVEPOINT`, `ROLLBACK TO`, `RELEASE SAVEPOINT`
   - 트랜잭션 밖의 `COMMIT`과 `ROLLBACK`은 아무 일도 하지 않고 성공합니다. 열린 트랜잭션에서 `START TRANSACTION`을 실행하면 그 트랜잭션을 커밋하고 새로 시작합니다.
   - `SET autocommit = 0`: `INSERT`, `REPLACE`, `UPDATE`, `DELETE`, `SAVEPOINT`가 트랜잭션을 열고, `COMMIT`이나 `ROLLBACK`까지 이어집니다. `SET autocommit = 1`은 꺼져 있던 동안 열린 트랜잭션을 커밋합니다. `@@autocommit`과 `@@in_transaction`으로 볼 수 있습니다.
+  - **읽기 전용**: `START TRANSACTION READ ONLY | READ WRITE`(`WITH CONSISTENT SNAPSHOT`과 함께도), `SET [SESSION] TRANSACTION READ ONLY | READ WRITE`, 변수 `transaction_read_only`(`tx_read_only`). 쓰는 문장, DDL(임시 테이블도), `SELECT ... FOR UPDATE`, `NEXT VALUE FOR`, `LOCK TABLES ... WRITE`는 1792(`25006`) "Cannot execute statement in a READ ONLY transaction"입니다. 임시 테이블의 행은 바꿀 수 있습니다.
+    - `SESSION`이 없는 `SET TRANSACTION`과 `SET @@transaction_read_only`는 다음 트랜잭션(자동 커밋이면 테이블을 쓰는 다음 문장)에만 적용되고, 트랜잭션 안에서는 1568(`25001`)입니다. `SET SESSION`은 다음 트랜잭션부터 계속입니다. 변수는 세션의 값을 보여 줍니다. `AND CHAIN`은 이어받습니다.
 
 ---
 

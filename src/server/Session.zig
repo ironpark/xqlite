@@ -47,6 +47,9 @@ aborted: bool = false,
 /// The open transaction is one the session began itself
 /// (implicit_transactions), to end at the end of the script or at sync().
 implicit: bool = false,
+/// A transaction the client began was open when the last statement
+/// started, and the statement does not end it (enter()).
+in_block: bool = false,
 /// The rows of the statement whose columns run() last gave its sink are
 /// to be sent in the binary format, where the protocol has one for the
 /// type (Stmt.binaryRows(): a FETCH from PostgreSQL's binary cursor).
@@ -91,6 +94,11 @@ pub const Column = struct {
     type_name: ?[]const u8,
     /// The table column it reads; null for an expression.
     origin: ?xqlite.Origin,
+    /// The table or view it is a column of (Stmt.columnSource()) by
+    /// PostgreSQL's OID, and its number there; 0 for an expression and in
+    /// another dialect.
+    table_oid: u32 = 0,
+    number: i16 = 0,
 };
 
 /// The current row of a statement. Values are borrowed: valid until the
@@ -131,8 +139,17 @@ pub const Failure = struct {
     message: []const u8,
     /// Where PostgreSQL's fields of the message start (ErrorInfo.fields_at).
     fields_at: xqlite.ErrorInfo.FieldsAt = .{},
+    /// The objects it is about (ErrorInfo.names), valid as `message`.
+    names: xqlite.ErrorInfo.Names = .{},
     /// The byte offset in the script of the token at fault, if known.
     offset: ?usize,
+
+    /// The message, its DETAIL, HINT and CONTEXT, and the names.
+    pub fn fields(f: *const Failure) xqlite.ErrorInfo.Fields {
+        var r = xqlite.ErrorInfo.splitFields(f.message, f.fields_at);
+        r.names = f.names;
+        return r;
+    }
 };
 
 /// A notice of a statement that ran: the statement's own (Stmt.notices():
@@ -151,6 +168,7 @@ pub fn open(gpa: Allocator, io: std.Io, path: []const u8, options: Options) xqli
     // generate_series(), as the shell has it (PostgreSQL's is built in;
     // psql's \d asks for it).
     if (xqlite.config.ext_series) _ = xqlite.ext.series.init(db.raw());
+    if (options.implicit_transactions) db.setStrictSavepoints();
     return .{
         .gpa = gpa,
         .db = db,
@@ -194,17 +212,21 @@ pub fn run(s: *Session, sql: []const u8, sink: anytype) !void {
     while (true) {
         const at = sql.len - it.rest.len;
         if (s.aborted and s.admit(command.classify(it.rest)) == .refuse) return s.refuse(sink);
+        s.in_block = s.inBlock();
+        s.db.refreshSnapshot();
         var stmt = (it.next() catch return s.fail(sink, at)) orelse return s.sync(sink);
         defer stmt.finalize();
         const cmd = stmt.command();
         // A single statement needs no transaction of its own, but a COPY,
         // which runs once for each line.
         const alone = onlyTrivia(it.rest);
-        switch (try s.enter(cmd, !alone or stmt.copy() != null, sink)) {
+        const more: More = if (!alone) .script else if (stmt.copy() != null) .batch else .none;
+        switch (try s.enter(cmd, more, sink)) {
             .run => {},
             .done => continue,
             .failed => return,
         }
+        s.lockFor(&stmt) catch return s.fail(sink, null);
         if (stmt.copy() != null) {
             switch (try s.runCopy(&stmt, cmd, alone, sink)) {
                 .complete => s.after(cmd),
@@ -216,6 +238,24 @@ pub fn run(s: *Session, sql: []const u8, sink: anytype) !void {
         if (!try s.runOne(&stmt, cmd, sink)) return s.fail(sink, at);
         s.after(cmd);
     }
+}
+
+/// A transaction the client began is open.
+fn inBlock(s: *const Session) bool {
+    return s.db.inTransaction() and !s.implicit;
+}
+
+/// Before `stmt` runs in a transaction: the snapshot its isolation level
+/// gives it, and the locks of what it writes, waited for. (Its compiling
+/// read the catalog: a transaction that has read cannot wait.)
+fn lockFor(s: *Session, stmt: *const xqlite.Stmt) xqlite.Error!void {
+    s.db.refreshSnapshot();
+    try stmt.acquireLocks();
+}
+
+fn setImplicit(s: *Session, implicit: bool) void {
+    s.implicit = implicit;
+    s.db.setImplicit(implicit);
 }
 
 /// Whether a statement may run in the session's state, decided before
@@ -239,8 +279,12 @@ pub fn admit(s: *const Session, cmd: command.Command) enum { run, refuse, roll_b
 pub fn sync(s: *Session, sink: anytype) !void {
     if (!s.implicit) return;
     // A failure rolls back (markFailed()).
-    if (s.db.inTransaction()) s.db.commit() catch return s.fail(sink, null);
-    s.implicit = false;
+    if (s.db.inTransaction()) {
+        // (Not the COMMIT of a client, which warns in an implicit block.)
+        s.db.setImplicit(false);
+        s.db.commit() catch return s.fail(sink, null);
+    }
+    s.setImplicit(false);
 }
 
 /// After a protocol's own failure in a statement (a value it cannot
@@ -248,9 +292,18 @@ pub fn sync(s: *Session, sink: anytype) !void {
 /// roll back the implicit one, or mark the open one failed.
 pub fn markFailed(s: *Session) void {
     if (s.implicit) {
-        s.implicit = false;
+        s.setImplicit(false);
         if (s.db.inTransaction()) s.db.rollback() catch {};
-    } else if (s.abort_failed_transactions and s.db.inTransaction()) s.aborted = true;
+    } else if (s.abort_failed_transactions) {
+        // A failure that made the engine roll back all of the client's
+        // transaction (a statement that writes canceled, a full disk): the
+        // block is still open to the client, and failed.
+        if (!s.db.inTransaction() and s.in_block) s.db.exec("BEGIN") catch {};
+        if (s.db.inTransaction()) {
+            if (!s.aborted) s.db.transactionFailed();
+            s.aborted = true;
+        }
+    }
 }
 
 fn refuse(s: *Session, sink: anytype) !void {
@@ -264,55 +317,47 @@ fn refuse(s: *Session, sink: anytype) !void {
     });
 }
 
+/// What may follow a statement in its implicit transaction: nothing, the
+/// other prepared statements up to sync() (or the lines of a COPY), or the
+/// rest of a script.
+const More = enum { none, batch, script };
+
 /// What to do with a compiled statement before it runs, for the
 /// transaction rules: run it, or not (`done`: reported complete; `failed`:
 /// reported failed). COMMIT of a failed transaction rolls back; with
 /// implicit_transactions, an implicit transaction begins (if `more`
-/// statements may follow), a BEGIN in it makes it the client's, and COMMIT
-/// or ROLLBACK outside a transaction is a warning.
-fn enter(s: *Session, cmd: command.Command, more: bool, sink: anytype) !enum { run, done, failed } {
+/// statements may follow).
+fn enter(s: *Session, cmd: command.Command, more: More, sink: anytype) !enum { run, done, failed } {
     if (s.admit(cmd) == .roll_back) {
         // COMMIT of a failed transaction rolls it back.
-        s.db.rollback() catch {
+        // (AND CHAIN: the next one has the same characteristics.)
+        s.db.exec(if (cmd.chain) "ROLLBACK AND CHAIN" else "ROLLBACK") catch {
             try s.fail(sink, null);
             return .failed;
         };
         s.aborted = false;
-        s.implicit = false;
-        if (cmd.chain) s.db.exec("BEGIN") catch {
-            try s.fail(sink, null);
-            return .failed;
-        };
+        s.setImplicit(false);
         try s.completeBare(sink, .{ .verb = .rollback });
         return .done;
     }
+    if ((cmd.verb == .commit or cmd.verb == .rollback) and !cmd.to_savepoint) s.in_block = false;
     if (!s.implicit_transactions) return .run;
-    const in_tx = s.db.inTransaction();
-    switch (cmd.verb) {
-        .begin => if (s.implicit) {
-            s.implicit = false;
-            try s.completeBare(sink, cmd);
-            return .done;
-        },
-        .commit, .rollback => if (!in_tx and !cmd.to_savepoint and !cmd.chain) {
-            // (ROLLBACK TO a savepoint and AND CHAIN fail instead.)
-            try s.notice(sink, .{
-                .level = .warning,
-                .sqlstate = "25P01".*,
-                .fields = .{ .message = "there is no transaction in progress" },
-            });
-            try s.completeBare(sink, cmd);
-            return .done;
-        },
-        // What cannot run in a transaction, or needs none.
-        .savepoint, .release, .vacuum, .attach, .detach, .pragma, .set, .reset, .show, .use => {},
-        else => if (!in_tx and more) {
-            s.db.exec("BEGIN") catch {
-                try s.fail(sink, null);
-                return .failed;
-            };
-            s.implicit = true;
-        },
+    const begins = switch (cmd.verb) {
+        // (Outside a block these warn or fail: OP_AutoCommit,
+        // OP_Savepoint.)
+        .begin, .commit, .rollback, .savepoint, .release => false,
+        // What cannot run in a transaction.
+        .vacuum, .attach, .detach, .pragma, .use => false,
+        // Alone they need none.
+        .set, .reset, .show => more == .script,
+        else => more != .none,
+    };
+    if (begins and !s.db.inTransaction()) {
+        s.db.exec("BEGIN") catch {
+            try s.fail(sink, null);
+            return .failed;
+        };
+        s.setImplicit(true);
     }
     return .run;
 }
@@ -322,8 +367,14 @@ fn enter(s: *Session, cmd: command.Command, more: bool, sink: anytype) !enum { r
 fn after(s: *Session, cmd: command.Command) void {
     if (!s.db.inTransaction()) {
         s.aborted = false;
-        s.implicit = false;
-    } else if (cmd.verb == .rollback) s.aborted = false;
+        s.setImplicit(false);
+        return;
+    }
+    if (cmd.verb == .rollback) s.aborted = false;
+    // BEGIN in the implicit transaction made it the client's.
+    if (cmd.verb == .begin) s.setImplicit(false);
+    // A client that is idle in its transaction holds no old snapshot.
+    s.db.refreshSnapshot();
 }
 
 fn completeBare(s: *Session, sink: anytype, cmd: command.Command) !void {
@@ -348,15 +399,33 @@ fn notice(s: *Session, sink: anytype, n: Notice) !void {
     try sink.notice(n);
 }
 
-/// The notices of a statement that started (Stmt.notices()), before its
-/// rows and its completion, as PostgreSQL sends them while it runs.
-fn statementNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void {
-    for (stmt.notices()) |n| try s.notice(sink, n);
+/// The notices of the compilation of a statement that started, before its
+/// columns; those of its run come after them (statementNotices()).
+fn compileNotices(s: *Session, stmt: *const xqlite.Stmt, sent: *usize, sink: anytype) !void {
+    const own = stmt.notices()[0 .. stmt.notices().len - stmt.stepNotices().len];
+    for (own) |n| {
+        // "SET LOCAL can only be used in transaction blocks", found when it
+        // was compiled: the script's implicit transaction began since.
+        if (s.implicit and std.mem.eql(u8, &n.sqlstate, "25P01")) continue;
+        try s.notice(sink, n);
+    }
+    sent.* = own.len;
+}
+
+/// The notices of a statement (Stmt.notices()) after the `sent` first,
+/// before the row it is on or its completion, as PostgreSQL sends them
+/// while it runs.
+fn statementNotices(s: *Session, stmt: *const xqlite.Stmt, sent: *usize, sink: anytype) !void {
+    const all = stmt.notices();
+    for (all[@min(sent.*, all.len)..]) |n| try s.notice(sink, n);
+    sent.* = all.len;
 }
 
 /// The notices of what a statement that then failed did (the actions of
-/// an ALTER TABLE before the one in error), before its error.
+/// an ALTER TABLE before the one in error), before its error; and those of
+/// reading its text (42622: a name longer than PostgreSQL's cut).
 fn failedNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void {
+    for (stmt.notices()) |n| if (std.mem.eql(u8, &n.sqlstate, "42622")) try s.notice(sink, n);
     for (stmt.stepNotices()) |n| try s.notice(sink, n);
 }
 
@@ -365,6 +434,8 @@ fn failedNotices(s: *Session, stmt: *const xqlite.Stmt, sink: anytype) !void {
 fn runCopy(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, alone: bool, sink: anytype) !enum { complete, failed, reported } {
     if (comptime !std.meta.hasMethod(@TypeOf(sink), "copy")) unreachable; // Db.carryCopies()
     if (comptime std.meta.hasMethod(@TypeOf(sink), "copy")) {
+        var sent: usize = 0;
+        try s.statementNotices(stmt, &sent, sink);
         const n: u64 = try sink.copy(stmt) orelse {
             s.markFailed();
             return .reported;
@@ -372,8 +443,9 @@ fn runCopy(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, alone: bool, s
         // Its own transaction ends before it is reported complete.
         if (alone and s.implicit) {
             stmt.reset();
+            s.db.setImplicit(false);
             s.db.commit() catch return .failed;
-            s.implicit = false;
+            s.setImplicit(false);
         }
         try sink.complete(.{ .command = cmd, .rows = n, .changes = n, .last_insert_id = s.db.lastInsertRowid() });
     }
@@ -387,12 +459,15 @@ fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) 
         try s.failedNotices(stmt, sink);
         return false;
     };
-    try s.statementNotices(stmt, sink);
+    var sent: usize = 0;
+    try s.compileNotices(stmt, &sent, sink);
     if (hasResult(stmt, cmd)) {
         defer _ = s.scratch.reset(.retain_capacity);
         s.binary_rows = stmt.binaryRows();
         try sink.columns(try s.describe(s.scratch.allocator(), stmt, has_row));
-    } else if (has_row) {
+    }
+    try s.statementNotices(stmt, &sent, sink);
+    if (has_row and !hasResult(stmt, cmd)) {
         // A SET the dialect makes a query of (set_config()): no result.
         while (stmt.step() catch return false) {}
     }
@@ -401,7 +476,9 @@ fn runOne(s: *Session, stmt: *xqlite.Stmt, cmd: command.Command, sink: anytype) 
         while (true) {
             try sink.row(&row);
             rows += 1;
-            if (!(stmt.step() catch return false)) break;
+            const more = stmt.step();
+            try s.statementNotices(stmt, &sent, sink);
+            if (!(more catch return false)) break;
         }
     }
     try sink.complete(.{
@@ -421,7 +498,7 @@ fn hasResult(stmt: *const xqlite.Stmt, cmd: command.Command) bool {
     return (stmt.columnCount() > 0 or stmt.queryOfNoColumns()) and switch (cmd.verb) {
         // (A COPY's rows are its data.)
         .copy => false,
-        .set, .reset, .declare, .move, .close, .prepare, .deallocate, .discard, .lock => false,
+        .set, .reset, .declare, .move, .close, .prepare, .deallocate, .discard, .lock, .listen, .unlisten, .notify => false,
         // (Queries of the steps a dialect makes of them.)
         .create, .alter, .drop, .truncate, .comment => false,
         else => true,
@@ -440,6 +517,7 @@ fn fail(s: *Session, sink: anytype, at: ?usize) !void {
         .code = info.code,
         .message = info.message,
         .fields_at = info.fields_at,
+        .names = info.names,
         .offset = if (at) |a| if (info.offset) |o| a + o else null else null,
     });
 }
@@ -449,6 +527,9 @@ fn fail(s: *Session, sink: anytype, at: ?usize) !void {
 /// expressions the statement does not know; else they are `.unknown`.
 pub fn describe(s: *Session, a: Allocator, stmt: *xqlite.Stmt, has_row: bool) ![]Column {
     const cols = try a.alloc(Column, stmt.columnCount());
+    // Columns of one table come together, with the same name.
+    var last: xqlite.ColumnSource = .{};
+    var last_oid: u32 = 0;
     for (cols, 0..) |*c, i| {
         const declared = try s.type_cache.ofStmt(stmt, i);
         c.* = .{
@@ -458,6 +539,17 @@ pub fn describe(s: *Session, a: Allocator, stmt: *xqlite.Stmt, has_row: bool) ![
             .type_name = if (declared) |d| try a.dupe(u8, d.name) else null,
             .type = if (declared) |d| d.type else if (has_row) types.ofKind(stmt.columnKind(i)) else .{ .logical = .unknown },
         };
+        const from = stmt.columnSource(i) orelse continue;
+        if (from.table.ptr != last.table.ptr) {
+            last = from;
+            last_oid = s.db.relationOid(from.database, from.table) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => null,
+            } orelse 0;
+        }
+        if (last_oid == 0) continue;
+        c.table_oid = last_oid;
+        c.number = from.number;
     }
     return cols;
 }
@@ -485,6 +577,10 @@ pub const Prepared = struct {
     described_at: u32 = 0,
     /// An execution is in progress (execute() returned `.suspended`).
     running: bool = false,
+    /// How many of the statement's notices this execution has sent.
+    sent: usize = 0,
+    /// It stopped at a row limit before.
+    suspended: bool = false,
 
     pub const Outcome = enum {
         /// Ran to its end (sink.complete()).
@@ -500,6 +596,12 @@ pub const Prepared = struct {
     pub fn parameterCount(p: *const Prepared) usize {
         // (Those of a COPY are the fields of its lines.)
         return if (p.stmt) |*st| (if (st.copy() != null) 0 else st.parameterCount()) else 0;
+    }
+
+    /// Whether the statement has parameter `i` (1-based), or only one of a
+    /// larger number (`SELECT $2`).
+    pub fn hasParameter(p: *const Prepared, i: usize) bool {
+        return if (p.stmt) |*st| st.parameterName(i) != null else false;
     }
 
     /// The type the statement gives parameter `i` (1-based), if it knows
@@ -544,17 +646,19 @@ pub const Prepared = struct {
         const s = p.session;
         const st = if (p.stmt) |*x| x else return .empty;
         errdefer p.reset();
+        if (!p.running) s.in_block = s.inBlock();
         var has_row: bool = undefined;
         if (!p.running) {
             if (s.admit(p.command) == .refuse) {
                 try s.refuse(sink);
                 return .failed;
             }
-            switch (try s.enter(p.command, true, sink)) {
+            switch (try s.enter(p.command, .batch, sink)) {
                 .run => {},
                 .done => return .complete,
                 .failed => return .failed,
             }
+            s.lockFor(st) catch return p.failed(sink);
             if (st.copy() != null) switch (try s.runCopy(st, p.command, false, sink)) {
                 .complete => {
                     p.reset();
@@ -568,11 +672,12 @@ pub const Prepared = struct {
                 },
             };
             p.running = true;
+            p.suspended = false;
             has_row = st.step() catch {
                 try s.failedNotices(st, sink);
                 return p.failed(sink);
             };
-            try s.statementNotices(st, sink);
+            try s.compileNotices(st, &p.sent, sink);
             if (hasResult(st, p.command)) {
                 // The schema changed since prepare() (Stmt.step()
                 // recompiled it).
@@ -580,26 +685,45 @@ pub const Prepared = struct {
                 defer _ = s.scratch.reset(.retain_capacity);
                 try sink.columns(try p.ofFirstRow(has_row));
             }
-        } else has_row = st.step() catch return p.failed(sink);
+            try s.statementNotices(st, &p.sent, sink);
+        } else {
+            // Each Execute has its own statement_timeout.
+            st.restartClock();
+            has_row = try p.next(sink) orelse return p.failed(sink);
+        }
         var rows: u64 = 0;
         var row: Row = .{ .stmt = st };
         while (has_row) {
             if (hasResult(st, p.command)) {
                 try sink.row(&row);
                 rows += 1;
-                if (max_rows != 0 and rows == max_rows) return .suspended;
+                if (max_rows != 0 and rows == max_rows) {
+                    p.suspended = true;
+                    return .suspended;
+                }
             }
-            has_row = st.step() catch return p.failed(sink);
+            has_row = try p.next(sink) orelse return p.failed(sink);
         }
         try sink.complete(.{
             .command = p.command,
             .rows = rows,
-            .changes = if (st.countsChanges()) @intCast(@max(s.db.changes(), 0)) else 0,
+            // Of a RETURNING that stopped at a row limit, the rows of
+            // this call (as PostgreSQL's tag of the portal counts).
+            .changes = if (!st.countsChanges()) 0 else if (p.suspended) rows else @intCast(@max(s.db.changes(), 0)),
             .last_insert_id = s.db.lastInsertRowid(),
         });
         p.reset();
         s.after(p.command);
         return .complete;
+    }
+
+    /// The next row, if there is one, after the notices of it; null if it
+    /// failed.
+    fn next(p: *Prepared, sink: anytype) !?bool {
+        const st = &p.stmt.?;
+        const r = st.step();
+        try p.session.statementNotices(st, &p.sent, sink);
+        return r catch null;
     }
 
     fn failed(p: *Prepared, sink: anytype) !Outcome {
@@ -667,6 +791,8 @@ pub fn prepareTyped(s: *Session, sql: []const u8, declared: []const ?[]const u8,
             return null;
         }
     }
+    s.in_block = s.inBlock();
+    s.db.refreshSnapshot();
     const p = try s.gpa.create(Prepared);
     errdefer s.gpa.destroy(p);
     p.* = .{ .session = s, .stmt = null, .command = .{ .verb = .other }, .arena = .init(s.gpa), .sql = "", .columns = &.{} };
@@ -849,7 +975,7 @@ test "run: the command of each statement, as its dialect parses it" {
         .{ "PREPARE p AS INSERT INTO t VALUES ($1, 'p')", "PREPARE" },
         .{ "EXECUTE p(1)", "INSERT" },
         .{ "DEALLOCATE PREPARE ALL", "DEALLOCATE ALL" },
-        .{ "START TRANSACTION", "BEGIN" },
+        .{ "START TRANSACTION", "START TRANSACTION" },
         .{ "DECLARE c CURSOR FOR SELECT a FROM t", "DECLARE" },
         .{ "FETCH c", "FETCH" },
         .{ "MOVE c", "MOVE" },

@@ -94,21 +94,21 @@ pub const Kind = enum(u8) {
 };
 
 /// A call's arena and error.
-const Call = struct {
+pub const Call = struct {
     ctx: *Context,
     arena: std.heap.ArenaAllocator,
     diag: numformat.Diag = .{},
 
-    fn a(c: *Call) Allocator {
+    pub fn a(c: *Call) Allocator {
         return c.arena.allocator();
     }
 };
 
-fn begin(ctx: *Context) Call {
+pub fn begin(ctx: *Context) Call {
     return .{ .ctx = ctx, .arena = .init(dfunc.gpa(ctx)) };
 }
 
-fn report(c: *Call, err: anyerror) void {
+pub fn report(c: *Call, err: anyerror) void {
     switch (err) {
         error.OutOfMemory => api.resultErrorNomem(c.ctx),
         error.Reported => {},
@@ -157,7 +157,7 @@ fn parse(c: *Call, a: Allocator, fmt: []const u8, comptime which: Which) !Parsed
 }
 
 /// Template `fmt` parsed, once per statement.
-fn template(c: *Call, fmt: []const u8, comptime which: Which) !Parsed(which) {
+pub fn template(c: *Call, fmt: []const u8, comptime which: Which) !Parsed(which) {
     if (api.getAuxdataTyped(c.ctx, template_arg, Cached.destroy)) |t| {
         if (t.parsed == which and std.mem.eql(u8, t.text, fmt)) return @field(t.parsed, @tagName(which));
     }
@@ -238,7 +238,7 @@ fn toChar(c: *Call, m: *Mem, fm: *Mem, kind_in: Kind) !void {
             const raw = dfunc.text(c.ctx, m) orelse return error.Reported;
             const tz = kind == .timestamptz or kind == .date;
             const t = datetime.parseTimestamp(raw, tz) catch return badInput(c, "timestamp", raw);
-            if (fmt.len == 0) return api.resultNull(c.ctx);
+            if (fmt.len == 0 or !datetime.isFinite(t)) return api.resultNull(c.ctx);
             const z = try dtformat.timestampToChar(a, t, tz, try template(c, fmt, .dt), &c.diag);
             return api.resultText(c.ctx, z, .transient);
         },

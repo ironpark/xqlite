@@ -118,6 +118,10 @@ pub const Key = struct {
     /// ("varchar(20)", "numeric(10,2)"); the SQLite schema holds the
     /// storage type the frontend chose (see ir.ddl.strictStorageType()).
     pub const decl_type = "type";
+    /// Column of numerics of no declared scale: the scale all of its values
+    /// are shown with (a materialized view's `n * 2` of a numeric(10,2),
+    /// whose type is numeric; a stored numeric has no scale of its own).
+    pub const scale = "scale";
     /// Column: the sequence (sequence.zig) that numbers an identity,
     /// SERIAL or AUTO_INCREMENT column.
     pub const identity = "identity";
@@ -131,7 +135,8 @@ pub const Key = struct {
     /// as named in the dialect; the SQLite schema holds the built-in
     /// collation it maps to.
     pub const collation = "collation";
-    /// Column: the default expression as written in the dialect.
+    /// Column: the default expression as written in the dialect (or as it
+    /// shows it: postgres/defaults.zig).
     pub const default = "default";
     /// Table (col ''): the name the user gave a UNIQUE, PRIMARY KEY or
     /// FOREIGN KEY constraint, which SQLite does not keep, for the

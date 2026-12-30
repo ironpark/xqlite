@@ -57,6 +57,12 @@ pub const Verb = enum {
     discard,
     lock,
     copy,
+    /// PostgreSQL's LISTEN, UNLISTEN, NOTIFY.
+    listen,
+    unlisten,
+    notify,
+    /// PostgreSQL's DO.
+    do,
     other,
 };
 
@@ -73,10 +79,39 @@ pub const Command = struct {
     to_savepoint: bool = false,
     /// A COMMIT or ROLLBACK with AND CHAIN: another transaction begins.
     chain: bool = false,
+    /// A BEGIN written START TRANSACTION (PostgreSQL's tag is that).
+    start: bool = false,
+    /// The modes a BEGIN gives its transaction (PostgreSQL's).
+    modes: Modes = .{},
+    /// CREATE TABLE ... AS query written SELECT ... INTO.
+    into: bool = false,
+    /// The rows a query locks (FOR UPDATE ...), and whether it waits for
+    /// them.
+    locks: Locks = .none,
+    nowait: bool = false,
+    /// The query calls nextval() or setval() itself.
+    advances: bool = false,
+    /// The statement of an EXPLAIN ANALYZE, which PostgreSQL runs.
+    analyzed: Verb = .other,
+
+    /// PostgreSQL's locking clauses, weakest first.
+    pub const Locks = enum { none, key_share, share, no_key_update, update };
+    pub const Isolation = enum { read_uncommitted, read_committed, repeatable_read, serializable };
+    /// The modes of a transaction, null where not said.
+    pub const Modes = struct {
+        isolation: ?Isolation = null,
+        read_only: ?bool = null,
+        deferrable: ?bool = null,
+
+        pub fn any(m: Modes) bool {
+            return m.isolation != null or m.read_only != null or m.deferrable != null;
+        }
+    };
 
     /// The words of the command upper case, as PostgreSQL's command tag
-    /// has them ("CREATE TABLE", "SELECT"; START TRANSACTION is "BEGIN").
+    /// has them ("CREATE TABLE", "SELECT", "START TRANSACTION").
     pub fn format(c: *const Command, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        if (c.start) return w.writeAll("START TRANSACTION");
         var name: [16]u8 = undefined;
         try w.writeAll(std.ascii.upperString(&name, @tagName(c.verb)));
         if (c.object.len > 0) try w.print(" {s}", .{c.object});

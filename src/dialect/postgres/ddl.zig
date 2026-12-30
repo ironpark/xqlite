@@ -138,8 +138,8 @@ pub const Ddl = struct {
     fn createSequence(d: *Ddl, s: *const tree.CreateSequence) Error!void {
         const name = s.name.name.text;
         if (s.if_not_exists) {
-            if (try skipExisting(d.l.p, name, catalog.main_schema, .sequence) != .none) return;
-        } else if (try existing(d.l.p, name, catalog.main_schema, .sequence) != .none) {
+            if (try skipExisting(d.l.p, name, sequence.schemaOf(name), .sequence) != .none) return;
+        } else if (try existing(d.l.p, name, sequence.schemaOf(name), .sequence) != .none) {
             return d.failState(s.name.name.pos, .of("42P07"), "relation \"{s}\" already exists", .{shown(d.l.p.db, name)});
         }
         d.l.createSequence(s);
@@ -163,7 +163,7 @@ pub const Ddl = struct {
         switch (a.action) {
             .add_column => |ac| if (build.columnIndex(tab, ac.def.name.text) >= 0) {
                 if (ac.if_not_exists) return notice(p, "42701", "column \"{s}\" of relation \"{s}\" already exists, skipping", .{ ac.def.name.text, shown(p.db, table) });
-                return d.failState(ac.def.name.pos, .of("42710"), "column \"{s}\" of relation \"{s}\" already exists", .{ ac.def.name.text, shown(p.db, table) });
+                return d.failState(ac.def.name.pos, .of("42701"), "column \"{s}\" of relation \"{s}\" already exists", .{ ac.def.name.text, shown(p.db, table) });
             },
             .drop_column => |dc| if (build.columnIndex(tab, dc.name.text) < 0) {
                 if (dc.if_exists) return notice(p, "00000", "column \"{s}\" of relation \"{s}\" does not exist, skipping", .{ dc.name.text, shown(p.db, table) });
@@ -301,8 +301,10 @@ pub const Ddl = struct {
         all.others = names.items[1..];
         try d.l.drop(&all);
         // A serial column's sequence, which was still its own.
-        if (x.kind == .sequence and catalog.exists(p.db, catalog.main_schema)) for (names.items) |q| {
-            catalog.codeExecFmt(p, catalog.main_schema, "DELETE FROM main.xq_catalog WHERE key='" ++ catalog.Key.identity ++ "' AND value=%Q", &.{.{ .str = q.name.text }});
+        if (x.kind == .sequence) for (names.items) |q| {
+            const in = sequence.schemaOf(q.name.text);
+            if (!catalog.exists(p.db, in)) continue;
+            catalog.codeExecFmt(p, in, "DELETE FROM %Q.xq_catalog WHERE key='" ++ catalog.Key.identity ++ "' AND value=%Q", &.{ .{ .str = in }, .{ .str = q.name.text } });
         };
     }
 
@@ -347,7 +349,7 @@ fn article(k: tree.ObjectKind) []const u8 {
 pub fn kindOf(p: *Parse, name: []const u8, db: ?[]const u8) ?tree.ObjectKind {
     if (build.findTable(p.db, name, db)) |t| return if (t.isView()) .view else .table;
     if (build.findIndex(p.db, name, db) != null) return .index;
-    if (sequenceExists(p.db, name)) return .sequence;
+    if (db == null or std.mem.eql(u8, db.?, sequence.schemaOf(name))) if (sequenceExists(p.db, name)) return .sequence;
     if ((naming.keyTable(p, db orelse "main", name) catch null) != null) return .index;
     return null;
 }
@@ -375,8 +377,12 @@ const Existing = enum { none, made, other };
 /// The kind of relation a CREATE makes.
 const Made = enum { table, index, sequence };
 
-fn existing(p: *Parse, name: []const u8, schema: []const u8, kind: Made) error{OutOfMemory}!Existing {
+fn existing(p: *Parse, full: []const u8, schema: []const u8, kind: Made) error{OutOfMemory}!Existing {
     const db = p.db;
+    // (A temporary sequence's name says so: sequence.temp_prefix.)
+    const temp = std.mem.eql(u8, schema, "temp");
+    const name = if (temp) sequence.shortName(full) else full;
+    const seq = if (temp) try std.mem.concat(p.arena, u8, &.{ sequence.temp_prefix, name }) else full;
     const table = build.findTable(db, name, schema) != null;
     const index = !table and build.findIndex(db, name, schema) != null;
     const made = switch (kind) {
@@ -385,7 +391,7 @@ fn existing(p: *Parse, name: []const u8, schema: []const u8, kind: Made) error{O
         .sequence => false,
     };
     if (made) return .made;
-    return if (table or index or sequenceExists(db, name) or try naming.isKey(p, schema, name)) .other else .none;
+    return if (table or index or sequenceExists(db, seq) or try naming.isKey(p, schema, name)) .other else .none;
 }
 
 /// existing() for CREATE ... IF NOT EXISTS, with PostgreSQL's NOTICE when
@@ -406,8 +412,9 @@ pub fn relationExists(db: *int.Sqlite3, name: []const u8, schema: []const u8) bo
 
 /// Whether sequence `name` exists (a query of xq_sequence, now).
 pub fn sequenceExists(db: *int.Sqlite3, name: []const u8) bool {
-    if (!sequence.exists(db, catalog.main_schema)) return false;
-    var q = catalog.Query.init(db, "SELECT 1 FROM main.xq_sequence WHERE name=?1") catch return false;
+    const in = sequence.schemaOf(name);
+    if (!sequence.exists(db, in)) return false;
+    var q = catalog.Query.initFmt(db, "SELECT 1 FROM %Q.xq_sequence WHERE name=?1", &.{.{ .str = in }}) catch return false;
     defer q.deinit();
     q.bindText(1, name) catch return false;
     return q.step() catch false;
@@ -417,5 +424,6 @@ pub fn sequenceExists(db: *int.Sqlite3, name: []const u8) bool {
 /// if it is an object of a schema of CREATE SCHEMA ("s.t" is t).
 pub fn shown(db: *int.Sqlite3, name: []const u8) []const u8 {
     const s = catalog.schemas.split(name) orelse return name;
+    if (name.ptr != sequence.shortName(name).ptr) return sequence.shortName(name);
     return if (catalog.schemas.exists(db, s.schema) catch false) s.name else name;
 }

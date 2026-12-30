@@ -64,9 +64,12 @@ const state = @import("state.zig");
 const parser = @import("parser.zig");
 const deparse = @import("deparse.zig");
 const enums = @import("enums.zig");
+const defaults = @import("defaults.zig");
 const enumcat = @import("enumcat.zig");
+const extension = @import("extension.zig");
 
 const Allocator = std.mem.Allocator;
+const indexopts = @import("indexopts.zig");
 const Sqlite3 = int.Sqlite3;
 const Oom = error{OutOfMemory};
 
@@ -626,6 +629,79 @@ pub fn assign(a: Allocator, cat: u8, keys: []const []const u8) Oom![]u32 {
     return out;
 }
 
+/// dialect.Hooks.relation_oid: the OID of table or view `table` of
+/// `database`, the one a snapshot gives it, without making one: that of
+/// its key, unless the key of another relation has the same number (then
+/// the snapshot's). Kept while the schemas in memory are the same ones
+/// (another relation is not one of xq_sequence alone, which would have
+/// to have the same number as well).
+pub fn relationOid(db: *Sqlite3, database: []const u8, table: []const u8) int.Error!?u32 {
+    var h = std.hash.Wyhash.init(0);
+    for (db.dbs.items) |d| {
+        h.update(std.mem.asBytes(&[3]usize{ @intFromPtr(d.schema), @as(u32, @bitCast(d.schema.schema_cookie)), @as(u32, @bitCast(d.schema.i_generation)) }));
+    }
+    const stamp = h.final();
+    const cache = &db.xq.postgres.relation_oids;
+    if (cache.stamp != stamp or cache.map.count() > 1000) {
+        cache.clear(db.gpa);
+        cache.stamp = stamp;
+    }
+    var buf: [256]u8 = undefined;
+    const key = std.fmt.bufPrint(&buf, "{s}\x00{s}", .{ database, table }) catch return snapshotOid(db, database, table);
+    if (cache.map.get(key)) |oid| return oid;
+    if (!Builder.userName(table) or build.findTable(db, table, database) == null) return null;
+    const oid = if (try soleOid(db, key)) |o| o else try snapshotOid(db, database, table) orelse return null;
+    const own = try db.gpa.dupe(u8, key);
+    errdefer db.gpa.free(own);
+    try cache.map.put(db.gpa, own, oid);
+    return oid;
+}
+
+fn snapshotOid(db: *Sqlite3, database: []const u8, table: []const u8) int.Error!?u32 {
+    const s = acquire(db) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else null;
+    defer release(db, s);
+    return if (s.tableRel(database, table)) |r| r.oid else null;
+}
+
+/// The number of the relation of key `key` (Builder.rel_keys) if no other
+/// relation's key has it: assign() gives it that one.
+fn soleOid(db: *Sqlite3, key: []const u8) int.Error!?u32 {
+    const oid = hashOid('r', key, small_first, small_span);
+    var arena: std.heap.ArenaAllocator = .init(db.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Other = struct {
+        a: Allocator,
+        key: []const u8,
+        oid: u32,
+
+        fn has(o: @This(), comptime fmt: []const u8, args: anytype) Oom!bool {
+            const k = try std.fmt.allocPrint(o.a, fmt, args);
+            return hashOid('r', k, small_first, small_span) == o.oid and !eql(k, o.key);
+        }
+    };
+    const o: Other = .{ .a = a, .key = key, .oid = oid };
+    for (db.dbs.items, 0..) |d, i| {
+        const dname: []const u8 = if (i == 1) "temp" else d.name;
+        var it = d.schema.tbl_hash.valueIterator();
+        while (it.next()) |tp| {
+            const t = tp.*;
+            if (!Builder.userName(t.name) or t.isVirtual()) continue;
+            if (try o.has("{s}\x00{s}", .{ dname, t.name })) return null;
+            if (t.isView()) continue;
+            if (try o.has("{s}\x00{s}\x00pkey", .{ dname, t.name })) return null;
+            var ix = t.index;
+            while (ix) |x| : (ix = x.next) if (try o.has("{s}\x00{s}", .{ dname, x.name })) return null;
+        }
+    }
+    if (catalog.sequence.exists(db, "main")) {
+        var q = try catalog.Query.init(db, "SELECT name FROM main.xq_sequence");
+        defer q.deinit();
+        while (try q.step()) if (try o.has("S\x00{s}", .{api.columnText(q.v, 0) orelse ""})) return null;
+    }
+    return oid;
+}
+
 // ============================================================= snapshot
 
 pub const Nsp = struct {
@@ -680,6 +756,8 @@ pub const Rel = struct {
     /// Not of a materialized view WITH NO DATA.
     populated: bool = true,
     seq: ?Seq = null,
+    /// An index's method (relam).
+    am: u32 = 403,
 };
 
 pub const Attr = struct {
@@ -711,6 +789,13 @@ pub const IndexRow = struct {
     exprs: ?[]const u8 = null,
     /// The predicate (indpred): its Expr in Snapshot.exprs.
     pred: ?u32 = null,
+    /// What the text keeps of it (indexopts.zig): of an index column, or
+    /// one without.
+    options: indexopts.Options = .{},
+
+    pub fn option(x: *const IndexRow, i: usize) indexopts.Item {
+        return if (i < x.options.items.len) x.options.items[i] else .{};
+    }
 };
 
 /// An expression of the schema (a DEFAULT, a generated column's, a
@@ -729,6 +814,9 @@ pub const Expr = struct {
     /// A default's or generated column's: the column's type.
     type_oid: u32 = 0,
     col_type: ?ctypes.Type = null,
+    /// A default's: the text recorded of it (defaults.zig).
+    shown: ?[]const u8 = null,
+    typmod: i32 = -1,
 
     done: bool = false,
     /// conbin, adbin or indpred (deparse.zig's, else the older text),
@@ -770,7 +858,7 @@ pub const Def = struct { oid: u32, rel: u32, num: i16, expr: u32 };
 pub const comment_key = "pg.comment";
 
 /// pg_description's row: a comment on a relation (subid 0) or a column.
-pub const Desc = struct { obj: u32, subid: i32, text: []const u8 };
+pub const Desc = struct { obj: u32, class: u32 = 1259, subid: i32, text: []const u8 };
 
 /// pg_depend's row of a sequence an identity or serial column owns.
 pub const Dep = struct { seq: u32, rel: u32, num: i16, type: u8 };
@@ -1046,7 +1134,10 @@ pub const Snapshot = struct {
                 e.bin = t.plain orelse try pgText(a, e.src, s.registered);
                 e.pretty = t.pretty;
             },
-            .default => {
+            .default => if (e.shown) |z| {
+                e.bin = z;
+                e.pretty = try defaults.pretty(a, z, e.type_oid, e.typmod);
+            } else {
                 const t = try defaultTexts(a, e.src, e.type_oid, s.registered, e.col_type, as);
                 e.bin = t.plain;
                 e.pretty = t.pretty;
@@ -1309,6 +1400,10 @@ const Builder = struct {
         for (types) |*t| t.name = try a.dupe(u8, t.name);
         for (types) |*t| t.json = try a.dupe(u8, t.json);
         b.s.enums = types;
+        for (&extension.known) |*k| {
+            const v = catalog.get(b.db, a, catalog.main_schema, "", k.name, extension.key) catch |e| return mapErr(e);
+            if (v != null) try b.descs.append(a, .{ .obj = k.oid, .class = 3079, .subid = 0, .text = k.comment });
+        }
 
         for (b.db.dbs.items, 0..) |d, i| {
             const n: ?*const Nsp = if (i == 0) &b.nsps.items[2] else for (b.nsps.items) |*x| {
@@ -1569,32 +1664,35 @@ const Builder = struct {
 
     fn sequences(b: *Builder) Error!void {
         const a = b.a;
-        if (!catalog.sequence.exists(b.db, "main")) return;
-        var q = catalog.Query.init(b.db, "SELECT name,last_value,start_value,increment,min_value,max_value,cycle,is_called FROM main.xq_sequence") catch |e| return mapErr(e);
-        defer q.deinit();
-        while (q.step() catch |e| return mapErr(e)) {
-            const name = try a.dupe(u8, api.columnText(q.v, 0) orelse "");
-            const where = b.place(0, name);
-            const v = q.v;
-            try b.rels.append(a, .{
-                .oid = 0,
-                .name = where[1],
-                .nsp = where[0],
-                .kind = 'S',
-                .db = "main",
-                .sqlite_name = name,
-                .natts = 3,
-                .seq = .{
-                    .last = api.columnInt64(v, 1),
-                    .start = api.columnInt64(v, 2),
-                    .increment = api.columnInt64(v, 3),
-                    .min = api.columnInt64(v, 4),
-                    .max = api.columnInt64(v, 5),
-                    .cycle = api.columnInt64(v, 6) != 0,
-                    .is_called = api.columnInt64(v, 7) != 0,
-                },
-            });
-            try b.rel_keys.append(a, try std.fmt.allocPrint(a, "S\x00{s}", .{name}));
+        for ([_][]const u8{ "main", "temp" }, 0..) |dname, i| {
+            if (!catalog.sequence.exists(b.db, dname)) continue;
+            var q = catalog.Query.initFmt(b.db, "SELECT name,last_value,start_value,increment,min_value,max_value,cycle,is_called FROM %Q.xq_sequence", &.{.{ .str = dname }}) catch |e| return mapErr(e);
+            defer q.deinit();
+            while (q.step() catch |e| return mapErr(e)) {
+                const name = try a.dupe(u8, api.columnText(q.v, 0) orelse "");
+                const where = b.place(i, if (i == 1) catalog.sequence.shortName(name) else name);
+                const v = q.v;
+                try b.rels.append(a, .{
+                    .oid = 0,
+                    .name = where[1],
+                    .nsp = where[0],
+                    .kind = 'S',
+                    .db = dname,
+                    .sqlite_name = name,
+                    .persistence = if (i == 1) 't' else 'p',
+                    .natts = 3,
+                    .seq = .{
+                        .last = api.columnInt64(v, 1),
+                        .start = api.columnInt64(v, 2),
+                        .increment = api.columnInt64(v, 3),
+                        .min = api.columnInt64(v, 4),
+                        .max = api.columnInt64(v, 5),
+                        .cycle = api.columnInt64(v, 6) != 0,
+                        .is_called = api.columnInt64(v, 7) != 0,
+                    },
+                });
+                try b.rel_keys.append(a, try std.fmt.allocPrint(a, "S\x00{s}", .{name}));
+            }
         }
     }
 
@@ -1648,7 +1746,7 @@ const Builder = struct {
                 .typmod = ty[1],
                 .notnull = col.not_null != .None or col.col_flags.PRIMKEY,
                 .generated = if (generated) 's' else 0,
-                .collation = collationOf(ty[0], if (cm) |c| c.collation else build.columnColl(col)),
+                .collation = collationOf(ty[0], (if (cm) |c| c.collation else null) orelse build.columnColl(col)),
             };
             if (cm) |c| if (c.identity_kind) |k| {
                 at.identity = if (eql(k, "always")) 'a' else 'd';
@@ -1659,7 +1757,7 @@ const Builder = struct {
             if (m) |x| for (x.entries) |e| {
                 if (std.mem.startsWith(u8, e.key, catalog.Key.owns) and std.ascii.eqlIgnoreCase(e.col, col.name())) try b.ownedSequence(e.value, r.oid, num, 'a');
             };
-            if (at.identity == 0) if (build.columnExpr(t, col)) |e| {
+            if (at.identity == 0) if (build.columnExpr(t, col)) |e| if (generated or !defaults.isNull(std.mem.sliceTo(e.token(), 0))) {
                 const text = if (generated) blk: {
                     if (generated_texts == null) generated_texts = try generatedTexts(a, r.sql orelse "");
                     break :blk generatedOf(generated_texts.?, col.name());
@@ -1674,7 +1772,9 @@ const Builder = struct {
                     .attrs = @intCast(first_attr),
                     .natts = @intCast(t.cols.len),
                     .type_oid = ty[0],
+                    .typmod = ty[1],
                     .col_type = if (cm) |c| c.type else null,
+                    .shown = if (generated) null else if (defaults.recorded(m, col.name())) |z| try a.dupe(u8, z) else null,
                 });
                 try b.def_keys.append(a, try std.fmt.allocPrint(a, "{s}\x00{d}", .{ key, num }));
             };
@@ -1724,6 +1824,8 @@ const Builder = struct {
             const n: usize = x.n_key_col;
             ir.natts = @intCast(n);
             const items = indexItems(a, ir.sql orelse "") catch &.{};
+            const options = try indexopts.of(a, ir.sql orelse "");
+            ir.am = @backingInt(options.method);
             var keys = try a.alloc(i16, n);
             var desc = try a.alloc(bool, n);
             var coldefs = try a.alloc([]const u8, n);
@@ -1760,15 +1862,26 @@ const Builder = struct {
                     // The older text where deparse.zig has none.
                     const old = if (tx.expr.plain == null or tx.column.plain == null) try pgText(a, src, b.registered) else "";
                     const e = tx.expr.plain orelse old;
+                    for (builtin_types) |bt| if (eql(bt.fmt, tx.type)) {
+                        type_oid = bt.oid;
+                    };
                     attname = try exprName(a, e);
                     coldefs[k] = tx.column.plain orelse if (try looksLikeCall(a, old)) old else try std.fmt.allocPrint(a, "({s})", .{old});
                     coldefs_pretty[k] = tx.column.pretty orelse coldefs[k];
                     if (exprs.items.len > 0) try exprs.appendSlice(a, ", ");
                     try exprs.appendSlice(a, e);
                 }
-                if (desc[k]) {
-                    coldefs[k] = try std.fmt.allocPrint(a, "{s} DESC", .{coldefs[k]});
-                    coldefs_pretty[k] = try std.fmt.allocPrint(a, "{s} DESC", .{coldefs_pretty[k]});
+                var tail: std.ArrayList(u8) = .empty;
+                if (k < options.items.len) if (options.items[k].collation) |cl| try tail.print(a, " COLLATE {s}", .{try quoteIdent(a, cl)});
+                if (k < options.items.len) if (options.items[k].class) |cl| {
+                    // (get_opclass_name(): nothing for the default one.)
+                    if (indexopts.named(options.method, cl) != indexopts.default(options.method, type_oid)) try tail.print(a, " {s}", .{cl});
+                };
+                if (desc[k]) try tail.appendSlice(a, " DESC");
+                if (k < options.items.len) if (options.items[k].nulls_first) |f| try tail.appendSlice(a, if (f) " NULLS FIRST" else " NULLS LAST");
+                if (tail.items.len > 0) {
+                    coldefs[k] = try std.mem.concat(a, u8, &.{ coldefs[k], tail.items });
+                    coldefs_pretty[k] = try std.mem.concat(a, u8, &.{ coldefs_pretty[k], tail.items });
                 }
                 try b.attrs.append(a, .{ .rel = ir.oid, .name = try a.dupe(u8, attname), .num = @intCast(k + 1), .type_oid = type_oid, .typmod = typmod });
             }
@@ -1789,6 +1902,7 @@ const Builder = struct {
                 .coldefs_pretty = coldefs_pretty,
                 .exprs = if (exprs.items.len > 0) exprs.items else null,
                 .pred = pred,
+                .options = options,
             });
             if (x.idx_type == .primarykey or x.idx_type == .unique or indexIsConstraint(m, t, x)) {
                 try b.addCon(key, .{ .oid = 0, .name = ir.name, .nsp = r.nsp, .type = if (x.idx_type == .primarykey) 'p' else 'u', .rel = r.oid, .index = ir.oid, .keys = try a.dupe(i16, keys) });
@@ -1863,7 +1977,7 @@ const Builder = struct {
     }
 
     fn ownedSequence(b: *Builder, seq: []const u8, rel_oid: u32, num: i16, kind: u8) Oom!void {
-        const s = b.relOf("main", seq, 'S') orelse return;
+        const s = b.relOf(catalog.sequence.schemaOf(seq), seq, 'S') orelse return;
         try b.deps.append(b.a, .{ .seq = s.oid, .rel = rel_oid, .num = num, .type = kind });
     }
 
@@ -2168,6 +2282,8 @@ pub fn defaultTexts(a: Allocator, text: []const u8, type_oid: u32, registered: [
     const z = std.mem.trim(u8, text, " ");
     const one = DefaultTexts.one;
     if (col_type) |ty| if (try blobDefault(a, z, ty, type_oid)) |d| return one(d);
+    // A bytea's constant, which the schema keeps as X'..'.
+    if (type_oid == 17 and z.len >= 3 and (z[0] == 'X' or z[0] == 'x') and z[1] == '\'') return one(try std.fmt.allocPrint(a, "'\\x{s}::bytea", .{try std.ascii.allocLowerString(a, z[2..])}));
     // A DEFAULT stored as a function of the type's form (an interval's
     // xq_pg_iv('2 hours')): the constant.
     inline for (repr.all) |r| if (r.default_text) |f| if (try f(a, z)) |d| {
@@ -2177,14 +2293,24 @@ pub fn defaultTexts(a: Allocator, text: []const u8, type_oid: u32, registered: [
     if (eql(z, "strftime('%Y-%m-%d %H:%M:%f', 'now')") or std.ascii.eqlIgnoreCase(z, "CURRENT_TIMESTAMP")) return one("now()");
     if (eql(z, "date('now')") or std.ascii.eqlIgnoreCase(z, "CURRENT_DATE")) return one("CURRENT_DATE");
     if (std.mem.startsWith(u8, z, "nextval('") and std.mem.endsWith(u8, z, "')")) {
-        return one(try std.fmt.allocPrint(a, "{s}'::regclass)", .{z[0 .. z.len - 2]}));
+        // (A serial column's is the sequence's name in SQLite.)
+        // A temporary one is found by its name alone.
+        const name = catalog.sequence.shortName(z["nextval('".len .. z.len - 2]);
+        if (std.mem.indexOfAny(u8, name, "\"'") != null) return one(try std.fmt.allocPrint(a, "nextval('{s}'::regclass)", .{name}));
+        const dot = if (std.mem.indexOfScalar(u8, name, '.')) |i| i + 1 else 0;
+        return one(try std.fmt.allocPrint(a, "nextval('{s}{s}'::regclass)", .{ name[0..dot], try quoteIdent(a, name[dot..]) }));
     }
-    const tname = try deparse.typeName(a, scope, type_oid);
+    const type_name = try deparse.typeName(a, scope, type_oid);
+    const tname = if (eql(type_name, "character")) "bpchar" else type_name;
     if (z.len >= 2 and z[0] == '\'' and z[z.len - 1] == '\'') {
         // One string constant.
         var s = try Scanner.init(a, z);
         const t = s.next();
-        if (t.end == z.len) return one(try std.fmt.allocPrint(a, "{s}::{s}", .{ z, tname }));
+        if (t.end == z.len) {
+            // (A timestamptz is stored in UTC.)
+            const utc = type_oid == pg_types.oid.timestamptz and z.len > 12 and std.ascii.isDigit(z[1]) and std.mem.indexOfAny(u8, z[11..], "+-") == null;
+            return one(try std.fmt.allocPrint(a, "{s}{s}'::{s}", .{ z[0 .. z.len - 1], if (utc) "+00" else "", tname }));
+        }
     }
     if (z.len > 1 and z[0] == '-' and std.ascii.isDigit(z[1])) {
         var digits = true;
@@ -2281,7 +2407,7 @@ fn generatedTexts(a: Allocator, sql: []const u8) Oom![]const Generated {
 
 /// A constant DEFAULT the dialect stored as its column's BLOB (X'..': a
 /// numeric's key, a uuid's 16 bytes, a jsonb's JSONB, an interval's
-/// BLOB) as PostgreSQL shows the constant: a numeric as its digits (as
+/// BLOB, a bytea) as PostgreSQL shows the constant: a numeric as its digits (as
 /// written, not in the column's scale: 0 for DEFAULT 0), another as its
 /// text cast to the type ('…'::uuid). Null if `z` is no such literal.
 fn blobDefault(a: Allocator, z: []const u8, t: ctypes.Type, type_oid: u32) Oom!?[]const u8 {
@@ -2290,6 +2416,7 @@ fn blobDefault(a: Allocator, z: []const u8, t: ctypes.Type, type_oid: u32) Oom!?
     if (hex.len % 2 != 0) return null;
     const bytes = try a.alloc(u8, hex.len / 2);
     _ = std.fmt.hexToBytes(bytes, hex) catch return null;
+    if (t.logical == .bytes) return try std.fmt.allocPrint(a, "'\\x{x}'::bytea", .{bytes});
     const bare = if (repr.of(t.logical)) |r| r.default_bare else false;
     var shown = t;
     if (bare) shown.scale = null;
@@ -2600,9 +2727,9 @@ pub const Type = enum {
 
     /// The spelling of the type of the column (EngineModule
     /// .column_types), as the parser spells cast()'s type; "" for none
-    /// (text and "char" are of no type, as an unknown literal).
+    /// (text is of no type, as an unknown literal).
     pub fn spelling(comptime t: Type) [:0]const u8 {
-        if (t == .char_array) return "char[]";
+        if (t == .char) return "\"char\"";
         const z = t.cast();
         return if (z.len == 0) "" else z[2..] ++ "";
     }
@@ -2730,10 +2857,10 @@ fn fillNamespace(s: *const Snapshot, r: *Rows) Oom!void {
     for (s.nsps) |n| try r.row(.{ n.oid, n.name, n.owner, null });
 }
 
-fn relam(kind: u8) u32 {
-    return switch (kind) {
+fn relam(x: *const Rel) u32 {
+    return switch (x.kind) {
         'r', 'm' => 2,
-        'i' => 403,
+        'i' => x.am,
         else => 0,
     };
 }
@@ -2751,7 +2878,7 @@ fn classRows(r: anytype, rels: []const Rel) !void {
 fn classRow(r: anytype, x: *const Rel) !void {
     const sys = x.oid < first_user_oid;
     try r.row(.{
-        x.oid,       x.name,   x.nsp,               x.rowtype,    0,         oid_superuser, relam(x.kind), x.oid,          0,     @as(i32, if (x.kind == 'i') 1 else 0), @as(f64, if (x.kind == 'i') 0 else -1), 0,           0,                                                                 0,
+        x.oid,       x.name,   x.nsp,               x.rowtype,    0,         oid_superuser, relam(x),      x.oid,          0,     @as(i32, if (x.kind == 'i') 1 else 0), @as(f64, if (x.kind == 'i') 0 else -1), 0,           0,                                                                 0,
         x.has_index, x.shared, char(x.persistence), char(x.kind), x.natts,   x.checks,      x.kind == 'm', x.has_triggers, false, false,                                 false,                                  x.populated, char(if (x.kind == 'm' or (x.kind == 'r' and !sys)) 'd' else 'n'), false,
         0,           "0",      "1",                 x.acl,        x.options, null,
     });
@@ -2776,8 +2903,11 @@ fn attributeRows(r: anytype, cat: anytype, attrs: []const Attr) !void {
 /// pg_attribute's row of `x` into `r` (Rows, or StaticRows).
 fn attrRow(r: anytype, cat: anytype, x: Attr) !void {
     const t: ?*const BuiltinType = typeInfo(x.type_oid) orelse if (cat.enumOf(x.type_oid)) |f| (if (f.array) null else &enum_info) else null;
+    // (An array of a table; a view's columns are declared without bounds.)
+    const array = if (t) |b| b.cat == 'A' else if (cat.enumOf(x.type_oid)) |f| f.array else false;
+    const ndims: i16 = if (array) if (cat.rel(x.rel)) |o| @intFromBool(o.kind == 'r') else 0 else 0;
     try r.row(.{
-        x.rel,                                x.name,                              x.type_oid, if (t) |b| b.len else -1, x.num,    x.typmod, 0,                if (t) |b| b.byval else false,
+        x.rel,                                x.name,                              x.type_oid, if (t) |b| b.len else -1, x.num,    x.typmod, ndims,            if (t) |b| b.byval else false,
         char(if (t) |b| b.@"align" else 'i'), char(if (t) |b| b.storage else 'x'), char(0),    x.notnull,                x.hasdef, false,    char(x.identity), char(x.generated),
         false,                                true,                                0,          x.collation,              null,     null,     null,             null,
         null,
@@ -2951,15 +3081,23 @@ fn indexRows(r: anytype, cat: anytype, xs: []const IndexRow) !void {
         x: *const IndexRow,
 
         fn opt(o: @This(), i: usize) i64 {
-            return if (o.x.desc[i]) 3 else 0;
+            const desc = o.x.desc[i];
+            const first = o.x.option(i).nulls_first orelse desc;
+            return @as(i64, @intFromBool(desc)) | @as(i64, @intFromBool(first)) << 1;
         }
 
         fn coll(o: @This(), i: usize) i64 {
             const k = o.x.keys[i];
+            if (o.x.option(i).collation) |z| if (eql(z, "C")) return 950;
+            // (An expression's: of its type.)
+            if (k == 0) return if (o.cat.attr(o.x.rel, @intCast(i + 1))) |at| (if (builtinType(at.type_oid)) |b| (if (b.cat == 'S') 100 else 0) else 0) else 0;
             return if (k > 0) (if (o.cat.attr(o.x.table, k)) |at| at.collation else 0) else 0;
         }
 
         fn class(o: @This(), i: usize) i64 {
+            const m = o.x.options.method;
+            if (o.x.option(i).class) |c| if (indexopts.named(m, c)) |oid| return oid;
+            if (m != .btree) return if (o.cat.attr(o.x.rel, @intCast(i + 1))) |at| indexopts.default(m, at.type_oid) else 0;
             return if (o.cat.attr(o.x.rel, @intCast(i + 1))) |at| (if (o.cat.enumOf(at.type_oid)) |f| defaultOpclass(if (f.array) 2277 else enum_info.oid) else defaultOpclass(at.type_oid)) else 0;
         }
     };
@@ -3038,7 +3176,7 @@ fn fillDepend(s: *const Snapshot, r: *Rows) Oom!void {
 fn fillDescription(s: *const Snapshot, r: *Rows) Oom!void {
     // pg_extension's plpgsql (catalog_views.zig), as PostgreSQL has it.
     try r.row(.{ 13603, 3079, 0, "PL/pgSQL procedural language" });
-    for (s.descs) |d| try r.row(.{ d.obj, 1259, d.subid, d.text });
+    for (s.descs) |d| try r.row(.{ d.obj, d.class, d.subid, d.text });
 }
 
 fn fillProc(s: *const Snapshot, r: *Rows) Oom!void {

@@ -166,6 +166,11 @@ pub fn errorState(h: *const Handle) ?int.ErrorState {
     return if (h.err_code != RC.OK) h.err_state else null;
 }
 
+/// The objects the error of state `st` is about.
+pub fn errorNames(h: *const Handle, st: int.ErrorState) int.ErrorNames {
+    return h.xq.error_names.of(st);
+}
+
 pub fn extendedErrcode(h: *const Handle) i32 {
     return main_mod.extendedErrcode(h);
 }
@@ -438,6 +443,24 @@ pub fn columnOrigin(v: *Vm, i: usize) ?Origin {
     };
 }
 
+/// The table or view a result column names (Stmt.ColumnSource).
+pub const ColumnSource = vi.ColumnSource;
+
+/// The table or view in FROM that result column `i` names, in a dialect
+/// with types (typing.active()); null for an expression.
+pub fn columnSource(v: *Vm, i: usize) ?ColumnSource {
+    if (v.explain != .none or !prepare_mod.columnMetadata(v) or i >= v.xq_col_sources.len) return null;
+    const s = v.xq_col_sources[i];
+    return if (s.number == 0) null else s;
+}
+
+/// The number the connection's dialect gives table or view `table` of
+/// database `database` (PostgreSQL's pg_class.oid); null if it numbers
+/// none.
+pub fn relationOid(h: *Handle, database: []const u8, table: []const u8) Error!?u32 {
+    return @import("../dialect/dialect.zig").relationOid(h, database, table);
+}
+
 /// Record the origins of result columns while compiling (as
 /// SQLITE_ENABLE_COLUMN_METADATA builds do), rather than compiling a
 /// statement again on its first columnOrigin().
@@ -462,6 +485,16 @@ pub fn notices(v: *const Vm) []const Notice {
 /// Those of notices() that are of the statements `v` ran.
 pub fn stepNotices(v: *const Vm) []const Notice {
     return v.xq_notices[v.xq_own_notices..];
+}
+
+/// xqlite: the snapshots and locks of a client's transaction on a wire
+/// server (sql/txnwait.zig).
+pub fn refreshSnapshot(h: *Handle) void {
+    @import("../sql/txnwait.zig").refresh(h);
+}
+
+pub fn acquireLocks(v: *Vm) Error!void {
+    if (!@import("../sql/txnwait.zig").acquire(v)) return codeError(v.db.err_code);
 }
 
 /// The lowest level of notice the connection's client is sent, by its
@@ -607,6 +640,16 @@ pub fn schemaVersion(h: *const Handle, name: []const u8) ?u32 {
     }
     return null;
 }
+
+const timeout = @import("../dialect/postgres/timeout.zig");
+/// Forget how long `v` ran (statement_timeout).
+pub fn restartClock(v: *Vm) void {
+    v.xq_ran = 0;
+}
+/// The end of a COPY FROM STDIN that begins now (statement_timeout), to be
+/// compared with monotonicUs(); 0: none.
+pub const statementDeadline = timeout.deadline;
+pub const monotonicUs = @import("../util/platform.zig").monotonicUs;
 
 /// sqlite3_interrupt(): stop the statements running on `h` at their next
 /// check. Safe from any thread (an atomic flag).

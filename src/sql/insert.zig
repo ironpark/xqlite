@@ -9,6 +9,7 @@ const vtab = @import("vtab.zig");
 const vi = @import("../vdbe/vdbe_int.zig");
 const aux = @import("../vdbe/aux.zig");
 const build = @import("build.zig");
+const callback = @import("callback.zig");
 const expr_mod = @import("expr.zig");
 const ec = @import("expr_code.zig");
 const resolve = @import("resolve.zig");
@@ -340,23 +341,112 @@ pub fn autoincrementEnd(p: *Parse) void {
 /// (typing.assign()).
 fn typeParams(p: *Parse, t: *Table, column: ?*IdList, list: *ExprList) Oom!void {
     for (list.slice(), 0..) |item, i| {
-        // The column the value is for.
-        const j: usize = if (column) |cl| blk: {
-            if (i >= cl.names.items.len) return;
-            const k = build.columnIndex(t, cl.names.items[i]);
-            if (k < 0) continue;
-            break :blk @intCast(k);
-        } else blk: {
-            var n: usize = 0;
-            for (t.cols, 0..) |*c, k| {
-                if (c.col_flags.intersects(COLFLAG.NOINSERT)) continue;
-                if (n == i) break :blk k;
-                n += 1;
-            }
-            return;
-        };
-        typing.assign(p, item.expr.?, try resolve.tableColumnType(p, t, j));
+        const j = valueColumn(t, column, i) orelse continue;
+        typing.assign(p, item.expr.?, try resolve.tableColumnType(p, t, j), t.cols[j].name());
     }
+}
+
+/// xqlite: typeParams() of `INSERT INTO t SELECT $1, 'x'` and of the rows
+/// of a VALUES list, before the query is compiled (a parameter of no type
+/// is a text in it), of the parameters and the string literals.
+fn selectParams(p: *Parse, t: *Table, column: ?*IdList, s: *Select) Oom!void {
+    const list = s.e_list orelse return;
+    // (A star is not expanded yet: what follows is in no known place.)
+    for (list.slice(), 0..) |item, i| {
+        const e = item.expr orelse return;
+        if (e.op == TK.ASTERISK or (e.op == TK.DOT and e.right.?.op == TK.ASTERISK)) return;
+        if (e.op != TK.VARIABLE and e.op != TK.STRING) continue;
+        const j = valueColumn(t, column, i) orelse continue;
+        const id = try resolve.tableColumnType(p, t, j);
+        if (e.op == TK.STRING) typing.assign(p, e, id, t.cols[j].name()) else try typing.bindParam(p, e, id);
+    }
+}
+
+/// xqlite: the parameter that `e`, a result column of `s`, is one of the
+/// queries in FROM for (a frontend wraps the query to add the columns'
+/// defaults); null for another expression.
+fn throughSubqueries(s_arg: *Select, e_arg: *Expr) ?*Expr {
+    var s = s_arg;
+    var e = e_arg;
+    while (e.op == TK.COLUMN and e.i_column >= 0) {
+        const item = for ((s.src orelse return null).slice()) |*x| {
+            if (x.i_cursor == e.i_table) break x;
+        } else return null;
+        s = item.subquery() orelse return null;
+        const list = s.e_list orelse return null;
+        if (s.prior != null or e.i_column >= list.len()) return null;
+        e = list.at(@intCast(e.i_column)).expr orelse return null;
+    }
+    return if (e.op == TK.VARIABLE) e else null;
+}
+
+/// xqlite: the column of `t` that value `i` of an INSERT is for, by its
+/// column list `column`; null for none.
+fn valueColumn(t: *Table, column: ?*IdList, i: usize) ?usize {
+    if (column) |cl| {
+        if (i >= cl.names.items.len) return null;
+        const k = build.columnIndex(t, cl.names.items[i]);
+        return if (k < 0) null else @intCast(k);
+    }
+    var n: usize = 0;
+    for (t.cols, 0..) |*c, k| {
+        if (c.col_flags.intersects(COLFLAG.NOINSERT)) continue;
+        if (n == i) return k;
+        n += 1;
+    }
+    return null;
+}
+
+/// xqlite: the values of the rows of INSERT ... VALUES `s` for a column
+/// whose store is of each row (typing.Store.by_row), converted in place
+/// where the rows are of different conversions.
+pub fn convertRows(c: *typing.Ctx, s: *Select) typing.Error!void {
+    const p = c.p;
+    const to = p.xq_insert_table orelse return;
+    const stores = try typing.storeFunctions(p, to.t) orelse return;
+    const n = (s.e_list orelse return).len();
+    for (0..n) |i| {
+        const j = valueColumn(to.t, to.column, i) orelse continue;
+        const st = stores[j] orelse continue;
+        if (!st.by_row) continue;
+        var differ = false;
+        var it: ?*Select = s;
+        const first = if (st.pick(p.db, s.e_list.?.at(i).expr.?)) |x| x.def else null;
+        while (it) |term| : (it = term.prior) {
+            const list = term.e_list orelse return;
+            if (list.len() != n) return;
+            const def = if (st.pick(p.db, list.at(i).expr.?)) |x| x.def else null;
+            if (def != first) differ = true;
+        }
+        if (!differ) continue;
+        it = s;
+        while (it) |term| : (it = term.prior) {
+            const x = term.e_list.?.at(i).expr.?;
+            typing.assign(p, x, try resolve.tableColumnType(p, to.t, j), to.t.cols[j].name());
+            const conv = st.pick(p.db, x) orelse continue;
+            // (One no statement can call is of a column of text, which
+            // every row then goes through.)
+            if (callback.findFunction(p.db, conv.def.name, 1 + @as(i32, conv.n_consts), p.db.enc, false) == null) continue;
+            if (try typing.readStoredLiteral(p, conv, x)) return error.Failed;
+            const inner = try p.arena.create(Expr);
+            inner.* = x.*;
+            x.xq_type = typing.unknown;
+            var args: [3]*Expr = undefined;
+            args[0] = inner;
+            for (conv.consts[0..conv.n_consts], args[1..][0..conv.n_consts]) |k, *a| a.* = try expr_mod.exprInt32(p.arena, k);
+            try c.toCall(x, conv.def.name, args[0 .. 1 + @as(usize, conv.n_consts)]);
+            // (The text is read already as it is stored.)
+            x.flags.FromDDL = true;
+        }
+    }
+}
+
+/// The DEFAULT of column `c` of `t` in `reg`.
+fn codeDefault(p: *Parse, t: *Table, c: *const int.Column, reg: Reg) void {
+    var e = build.columnExprAuth(t, c, p);
+    // xqlite: what the dialect's column takes from it.
+    if (e) |x| e = typing.defaultValue(p, t, c, x, false) catch return build.oomFault(p);
+    ec.codeFactorable(p, e, reg);
 }
 
 /// xqlite: the value in register `val`, stored into a column, through
@@ -664,14 +754,14 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
                     if (tmask & int.TRIGGER_BEFORE != 0) _ = aux.emit(v, .SoftNull, .{store_reg});
                     continue;
                 } else if (column == null) {
-                    ec.codeFactorable(p, build.columnExprAuth(t, c, p), store_reg);
+                    codeDefault(p, t, c, store_reg);
                     continue;
                 }
             }
             if (column != null) {
                 k = @intCast(map.pos[ii] orelse {
                     // Not in the IDLIST: the DEFAULT.
-                    ec.codeFactorable(p, build.columnExprAuth(t, c, p), store_reg);
+                    codeDefault(p, t, c, store_reg);
                     continue;
                 });
             } else {
@@ -698,7 +788,7 @@ fn insertImpl(p: *Parse, tab_list: *SrcList, sel_arg: ?*Select, column: ?*IdList
                     continue;
                 },
                 .default_values => {
-                    ec.codeFactorable(p, build.columnExprAuth(t, c, p), store_reg);
+                    codeDefault(p, t, c, store_reg);
                     continue;
                 },
             };
@@ -1000,9 +1090,19 @@ fn codeSource(p: *Parse, t: *Table, i_db: usize, trig: ?*Trigger, column: ?*IdLi
         dest.i_sdst = if (in_order) row.data() else .none;
         dest.n_sdst = @intCast(t.cols.len);
         const saved_values = p.xq_insert_values;
-        if (s.sel_flags.Values) p.xq_insert_values = s;
+        const saved_table = p.xq_insert_table;
+        if (s.sel_flags.Values) {
+            p.xq_insert_values = s;
+            p.xq_insert_table = .{ .t = t, .column = column };
+        }
+        if (typing.active(db)) {
+            var row_of: ?*Select = if (s.prior == null or s.sel_flags.Values) s else null;
+            while (row_of) |r| : (row_of = r.prior) try selectParams(p, t, column, r);
+            if (p.n_err != 0) return null;
+        }
         const rc = select_mod.select(p, s, &dest);
         p.xq_insert_values = saved_values;
+        p.xq_insert_table = saved_table;
         rc catch return null;
         if (p.n_err != 0) return null;
         if (typing.active(db)) {
@@ -1010,6 +1110,11 @@ fn codeSource(p: *Parse, t: *Table, i_db: usize, trig: ?*Trigger, column: ?*IdLi
             while (it) |term| : (it = term.prior) typeParams(p, t, column, term.e_list.?) catch {
                 build.oomFault(p);
                 return null;
+            };
+            if (s.prior == null) for (s.e_list.?.slice(), 0..) |item, i| {
+                const e = throughSubqueries(s, item.expr.?) orelse continue;
+                const j = valueColumn(t, column, i) orelse continue;
+                try typing.bindParam(p, e, try resolve.tableColumnType(p, t, j));
             };
         }
         aux.endCoroutine(v, yield_reg);

@@ -732,6 +732,9 @@ pub const ColConstraint = struct {
     /// CONSTRAINT name (a CHECK's name is its message: "CHECK constraint
     /// failed: name").
     name: ?[]const u8 = null,
+    /// Of a DEFAULT: its text as the dialect shows it, recorded in the
+    /// catalog (catalog.Key.default); null records none.
+    shown: ?[]const u8 = null,
     kind: union(enum) {
         not_null,
         /// NULL (allowed: nothing is rendered).
@@ -752,6 +755,9 @@ pub const ColConstraint = struct {
 
 pub const Identity = struct {
     sequence: []const u8,
+    /// The sequence's name is the user's (SEQUENCE NAME), not chosen:
+    /// `bare` is one of the table's schema.
+    named: enum { no, bare, qualified } = .no,
     /// GENERATED ALWAYS (an INSERT may not give a value, without
     /// OVERRIDING SYSTEM VALUE) or BY DEFAULT; null for neither (SERIAL),
     /// which records no identity_kind.
@@ -800,6 +806,9 @@ pub const CreateIndex = struct {
     table: Name,
     items: []IndexItem,
     where: ?*Expr = null,
+    /// Kept in a comment of the text for the dialect's catalog
+    /// (postgres/indexopts.zig).
+    note: ?[]const u8 = null,
 };
 
 pub const CreateView = struct {

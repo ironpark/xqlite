@@ -73,6 +73,7 @@ pub fn begin(s: *Parser) int.Oom!void {
 /// "Table 'db.x' doesn't exist". A name without a database is in the
 /// current one; a mangled name "db.x" (Parser.relation()) reads the same.
 pub fn translateError(p: *int.Parse) int.Oom!void {
+    @import("txn.zig").refuseFailed(p);
     const m: []const u8 = p.err_msg orelse return;
     // MariaDB's numbers of the engine's errors.
     dialect.numberError(p, &.{
@@ -101,7 +102,10 @@ fn keepsWarnings(s: *Parser) bool {
 pub fn statement(s: *Parser) Error!void {
     const t = s.c.peek();
     if (t.isKw("SELECT") or t.isKw("WITH") or t.kind == .lparen or t.isKw("VALUES")) {
-        return s.lowerStmt(.{ .select = try s.selectStmt() });
+        try s.lowerStmt(.{ .select = try s.selectStmt() });
+        s.p.xq_command.locks = s.locks;
+        s.p.xq_command.nowait = s.locks_nowait;
+        return;
     }
     if (t.isAnyKw(&.{ "INSERT", "REPLACE", "UPDATE", "DELETE" })) {
         try s.lowerStmt(if (t.isKw("UPDATE")) try dml.update(s) else if (t.isKw("DELETE")) try dml.delete(s) else try dml.insert(s));
@@ -249,6 +253,7 @@ const functions = [_]int.FuncDef{
     dfunc.scalar("xq_set_sysvar", 2, .{ .direct_only = true }, session.setSysvarFunc),
     dfunc.scalar("xq_uservar", 1, .{}, session.uservarFunc),
     dfunc.scalar("xq_set_uservar", 2, .{ .direct_only = true }, session.setUservarFunc),
+    dfunc.scalar("xq_maria_next_tx", 1, .{ .direct_only = true }, @import("txn.zig").nextTxFunc),
     dfunc.scalar("xq_maria_in_tx", 0, .{ .direct_only = true }, session.inTxFunc),
     dfunc.scalar("xq_maria_open_tx", 0, .{ .direct_only = true }, session.openTxFunc),
     dfunc.scalar("xq_maria_commit_due", 0, .{ .direct_only = true }, session.commitDueFunc),

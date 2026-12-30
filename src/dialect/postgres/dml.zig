@@ -56,6 +56,7 @@ const main_mod = @import("../../sql/main.zig");
 const typing = @import("../../sql/typing.zig");
 const types = @import("../../sql/types.zig");
 const util = @import("../../sql/util.zig");
+const expr_mod = @import("../../sql/expr.zig");
 const catalog = @import("../../catalog/catalog.zig");
 const aux = @import("../../vdbe/aux.zig");
 const lower = @import("../../ir/lower.zig");
@@ -75,6 +76,9 @@ const Allocator = std.mem.Allocator;
 // ============================================================ the tree
 
 pub const Merge = struct {
+    /// What the statement is: a MERGE, or an UPDATE or DELETE run as one
+    /// (fromReturning()).
+    as: @import("../../sql/command.zig").Verb = .merge,
     with: ?*tree.With = null,
     /// `WITH ...` as written before MERGE, or "".
     with_text: []const u8 = "",
@@ -91,7 +95,7 @@ pub const Merge = struct {
     /// alias).
     source_alias: []const u8,
     on_text: []const u8,
-    clauses: []Clause = &.{},
+    clauses: []const Clause = &.{},
     returning: []tree.ResultCol = &.{},
     returning_pos: u32 = 0,
     pos: u32,
@@ -245,7 +249,8 @@ pub fn probe(ps: *Parser, s: *tree.Select) Error![]rows.Col {
     const db = outer.db;
     const a = ps.arena;
     try @import("jtype.zig").statement(ps, .{ .select = s });
-    var q: int.Parse = .{ .db = db, .arena = outer.arena, .tail = outer.tail, .outer_parse = outer };
+    var q: int.Parse = .{ .db = db, .arena = outer.arena, .tail = outer.tail, .outer_parse = outer, .xq_declared = outer.xq_declared };
+    try q.xq_param_types.appendSlice(outer.arena, outer.xq_declared);
     defer build.releaseTableRefs(&q);
     const saved_parse = db.parse;
     db.parse = &q;
@@ -417,15 +422,16 @@ fn colList(a: Allocator, cols: []const rows.Col) error{OutOfMemory}![]const u8 {
     return out.items;
 }
 
-/// The largest $N of the statement: the statements of the steps take
-/// the statement's parameters (rows.zig), which must have them.
-fn maxParam(ps: *Parser) u32 {
-    var n: u32 = 0;
+/// The parameters of the statement, which no Expr of its own names: the
+/// statements of the steps take them (rows.zig, txn.zig's execDialect()).
+pub fn takeParams(ps: *Parser) error{OutOfMemory}!void {
+    const p = ps.p.?;
     for (ps.c.src.toks) |t| if (t.kind == .param) {
-        const x = std.fmt.parseInt(u32, ps.val(t), 10) catch continue;
-        n = @max(n, x);
+        const x = std.fmt.parseInt(i16, ps.val(t), 10) catch continue;
+        if (x < 1) continue;
+        p.n_var = @max(p.n_var, x);
+        if (expr_mod.vlistNumToName(p, x) == null) try p.vlist.append(p.arena, .{ .name = try std.fmt.allocPrint(p.arena, "${d}", .{x}), .num = x });
     };
-    return n;
 }
 
 // ============================================================== MERGE
@@ -543,7 +549,12 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
         if (twice.items.len > 0) try twice.append(a, ',');
         try twice.print(a, "{d}", .{n});
     };
-    if (twice.items.len > 0) try plan.steps.append(a, .{ .kind = .twice, .a = join_slot, .sql = twice.items });
+    if (twice.items.len > 0) try plan.steps.append(a, .{
+        .kind = .twice,
+        .a = join_slot,
+        .b = @intFromBool(m.as != .merge),
+        .sql = twice.items,
+    });
 
     // 3. The actions.
     const ret_slot: ?u32 = if (m.returning.len > 0) try plan.slot(a, db) else null;
@@ -620,8 +631,7 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
     }
 
     // The parameters, for the statements of the steps.
-    const np = maxParam(ps);
-    if (np > p.n_var) p.n_var = @intCast(np);
+    try takeParams(ps);
 
     const r = ret_slot orelse {
         // No query: the slots are freed now.
@@ -640,8 +650,9 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
             sn[0] = .{ .text = salias_name, .pos = at };
             const tn = try a.alloc(Name, 1);
             tn[0] = .{ .text = m.alias, .pos = at };
-            try list.append(a, .{ .table_star = .{ .names = sn, .star_pos = at } });
-            try list.append(a, .{ .table_star = .{ .names = tn, .star_pos = at } });
+            // (An UPDATE's or DELETE's: the target's first.)
+            const order = if (m.as == .merge) [_][]Name{ sn, tn } else [_][]Name{ tn, sn };
+            for (order) |names| try list.append(a, .{ .table_star = .{ .names = names, .star_pos = at } });
         },
         .expr => |x| {
             var y = x;
@@ -664,6 +675,62 @@ fn mergeIn(ps: *Parser, m: *Merge, plan: *Plan, scope: ?*tree.With, with_text: [
     } });
     try items.append(a, src_item);
     return .{ .select = try selectOf(a, list.items, items.items, m.returning_pos) };
+}
+
+// ============================= UPDATE ... FROM, DELETE ... USING RETURNING
+
+/// UPDATE ... FROM and DELETE ... USING whose RETURNING names a column of
+/// the FROM list, which SQLite's RETURNING cannot see: run as the MERGE
+/// `m` of one clause (`WHEN MATCHED THEN` `action`), left in ps.merge. A
+/// target's row that several rows of the FROM list match is changed once,
+/// by the first. Whether it is one.
+pub fn fromReturning(ps: *Parser, m: Merge, from: []tree.FromItem, action: @FieldType(Clause, "action"), sets: []tree.SetItem) Error!bool {
+    const p = ps.p orelse return false;
+    try ps.readSchema();
+    const tab = build.findTable(p.db, m.target.name.text, if (m.target.schema) |s| s.text else null) orelse return false;
+    if (tab.isView()) build.viewGetColumnNames(p, tab) catch |err| {
+        ps.err_in_parse = true;
+        return err;
+    };
+    const at = for (m.returning) |rc| {
+        if (outside(rc, m.alias, tab)) |x| break x;
+    } else return false;
+    if (from.len > 1 or from[0].source == .nested) return ps.unsupported(at, "RETURNING a column of a FROM list of several tables");
+    var x = m;
+    if (from[0].alias) |a| {
+        x.source_alias = a.name.text;
+    } else if (from[0].source == .table) x.source_alias = from[0].source.table.name.text;
+    const clauses = try ps.arena.alloc(Clause, 1);
+    clauses[0] = .{ .kind = .matched, .action = action, .sets = sets, .pos = m.pos };
+    x.clauses = clauses;
+    ps.merge = try ps.new(Merge, x);
+    return true;
+}
+
+/// Where `rc` names a column that is not one of the target `tab`, called
+/// `alias`.
+fn outside(rc: tree.ResultCol, alias: []const u8, tab: *const int.Table) ?u32 {
+    return switch (rc) {
+        .star => |at| at,
+        .table_star => |ts| if (std.mem.eql(u8, ts.names[0].text, alias)) null else ts.names[0].pos,
+        .expr => |x| outsideExpr(x.e, alias, tab),
+    };
+}
+
+fn outsideExpr(e: *const tree.Expr, alias: []const u8, tab: *const int.Table) ?u32 {
+    if (e.kind == .column) {
+        const n = e.kind.column;
+        if (n.len > 1) {
+            const q = n[n.len - 2].text;
+            return if (std.mem.eql(u8, q, alias) or isMarker(q)) null else e.pos;
+        }
+        if (std.mem.eql(u8, n[0].text, alias)) return null;
+        for (tab.cols) |*c| if (std.ascii.eqlIgnoreCase(c.name(), n[0].text)) return null;
+        return e.pos;
+    }
+    var it = tree.Children.of(@constCast(e));
+    while (it.next()) |c| if (outsideExpr(c, alias, tab)) |x| return x;
+    return null;
 }
 
 // ======================================================= MERGE INTO view
@@ -830,7 +897,9 @@ pub fn with(ps: *Parser, w: *tree.With, plan: *Plan) Error!void {
             else => unreachable,
         };
         const tgt = try target(ps, q);
-        plan.write_mask |= @as(u32, 1) << @intCast(tgt.i_db);
+        // (A temporary function's opens a savepoint: this statement cannot
+        // be one that writes.)
+        if (!ps.catching) plan.write_mask |= @as(u32, 1) << @intCast(tgt.i_db);
         const name = if (alias) |n| n.text else q.name.text;
         const pos = cte.name.pos;
         const label = try std.fmt.allocPrint(a, "WITH {s}: {s}", .{ cte.name.text, actionWord(d.*) });
@@ -859,6 +928,7 @@ pub fn with(ps: *Parser, w: *tree.With, plan: *Plan) Error!void {
         try plan.steps.append(a, .{
             .kind = .run,
             .a = slot,
+            .e = @intFromBool(ps.catching),
             .sql = try std.fmt.allocPrint(a, "{s}{s} RETURNING {s}", .{ head, stmt_text, try capture(a, tgt.cols) }),
             .label = label,
         });
@@ -879,8 +949,7 @@ pub fn with(ps: *Parser, w: *tree.With, plan: *Plan) Error!void {
         try text.print(a, " AS (SELECT {s} FROM {f}({d}) AS {f})", .{ ret_text, Quoted{ .z = try rows.moduleName(a, tgt.cols) }, slot, Quoted{ .z = name } });
         try prefix.append(a, text.items);
     }
-    const np = maxParam(ps);
-    if (np > p.n_var) p.n_var = @intCast(np);
+    try takeParams(ps);
 }
 
 // ============================================================== tests

@@ -501,6 +501,10 @@ pub const SrcItem = struct {
     /// The database name, the schema (fg.fixed_schema), or the subquery
     /// (fg.is_subquery).
     u4: union { schema: ?*Schema, database: ?[:0]u8, subq: ?*Subquery } = .{ .database = null },
+    /// xqlite: of a recursive reference (fg.is_recursive), the terms of
+    /// the query of WITH that are not recursive (the last, whose `prior`s
+    /// are the others): its columns are of their types.
+    xq_anchor: ?*Select = null,
     /// xqlite: the offset of the name in the statement, 0 if not known
     /// (set by the IR's lowering): the offset of a table not found
     /// (sqlite3_error_offset()).
@@ -1251,6 +1255,9 @@ pub const Savepoint = struct {
     /// Deferred constraint violations when it opened.
     n_deferred_cons: i64,
     n_deferred_imm_cons: i64,
+    /// xqlite: whether the transaction was read-only (PostgreSQL's
+    /// dialect), which the end of the savepoint gives back.
+    xq_read_only: bool = false,
     next: ?*Savepoint,
 };
 
@@ -1639,6 +1646,10 @@ pub const ErrorState = struct {
     /// (util.detail_mark), set by the one that wrote them
     /// (util.FieldsText); none if the message has none.
     fields: FieldsAt = .{},
+    /// xqlite: the objects the error is about (ErrorNames), as the number
+    /// under which the connection keeps them (ErrorNames.Store.record());
+    /// 0 if it names none.
+    names: u32 = 0,
 
     /// The byte offsets in the message of its lines "\nDETAIL:  ...",
     /// "\nHINT:  ..." and "\nCONTEXT:  ..." (util.detail_mark ...),
@@ -1695,6 +1706,8 @@ pub const ErrorFields = struct {
     detail: ?[]const u8 = null,
     hint: ?[]const u8 = null,
     context: ?[]const u8 = null,
+    /// The objects the message is about (not in the text of format()).
+    names: ErrorNames = .{},
 
     pub const detail_mark = "\nDETAIL:  ";
     pub const hint_mark = "\nHINT:  ";
@@ -1714,6 +1727,93 @@ pub const ErrorFields = struct {
         };
     }
 };
+
+/// xqlite: the objects an error is about, which a client reads apart from
+/// the message (PostgreSQL's ErrorResponse fields s, t, c, d and n: an
+/// ORM tells a violation by the name of its constraint). Set where the
+/// error is raised, never read out of the message; null for what the
+/// dialect does not name.
+pub const ErrorNames = struct {
+    schema: ?[]const u8 = null,
+    table: ?[]const u8 = null,
+    column: ?[]const u8 = null,
+    data_type: ?[]const u8 = null,
+    constraint: ?[]const u8 = null,
+
+    pub const count = 5;
+
+    pub fn values(n: ErrorNames) [count]?[]const u8 {
+        return .{ n.schema, n.table, n.column, n.data_type, n.constraint };
+    }
+
+    pub fn ofValues(v: [count]?[]const u8) ErrorNames {
+        return .{ .schema = v[0], .table = v[1], .column = v[2], .data_type = v[3], .constraint = v[4] };
+    }
+
+    pub fn any(n: ErrorNames) bool {
+        for (n.values()) |v| if (v != null) return true;
+        return false;
+    }
+
+    /// The names of the last error of a connection that has any
+    /// (dialect.ConnState.error_names). An ErrorState is copied from a
+    /// statement to its connection and to other statements, so it holds
+    /// no text but the number of the names: one that is older than the
+    /// names kept has none, and never another error's.
+    pub const Store = struct {
+        last: u32 = 0,
+        names: ErrorNames = .{},
+        text: []u8 = &.{},
+
+        pub fn deinit(s: *Store, gpa: std.mem.Allocator) void {
+            gpa.free(s.text);
+            s.* = .{};
+        }
+
+        /// Keep `n` (copied) in place of the names before: the number for
+        /// ErrorState.names, 0 for none (or without memory: the error
+        /// is reported without them).
+        pub fn record(s: *Store, gpa: std.mem.Allocator, n: ErrorNames) u32 {
+            if (!n.any()) return 0;
+            var vals = n.values();
+            var len: usize = 0;
+            for (vals) |v| if (v) |z| {
+                len += z.len;
+            };
+            const text = gpa.alloc(u8, len) catch return 0;
+            var at: usize = 0;
+            for (&vals) |*v| if (v.*) |z| {
+                @memcpy(text[at..][0..z.len], z);
+                v.* = text[at..][0..z.len];
+                at += z.len;
+            };
+            gpa.free(s.text);
+            s.text = text;
+            s.names = .ofValues(vals);
+            s.last = if (s.last == std.math.maxInt(u32)) 1 else s.last + 1;
+            return s.last;
+        }
+
+        /// The names of `st`, valid until record().
+        pub fn of(s: *const Store, st: ErrorState) ErrorNames {
+            return if (st.names != 0 and st.names == s.last) s.names else .{};
+        }
+    };
+};
+
+test "ErrorNames.Store: names go with their error only" {
+    const gpa = std.testing.allocator;
+    var s: ErrorNames.Store = .{};
+    defer s.deinit(gpa);
+    var st: ErrorState = .of("23505");
+    try std.testing.expect(!s.of(st).any());
+    st.names = s.record(gpa, .{ .table = "t", .constraint = "t_pkey" });
+    try std.testing.expectEqualStrings("t_pkey", s.of(st).constraint.?);
+    try std.testing.expect(s.of(st).schema == null);
+    try std.testing.expectEqual(@as(u32, 0), s.record(gpa, .{}));
+    _ = s.record(gpa, .{ .column = "c" });
+    try std.testing.expect(!s.of(st).any());
+}
 
 /// xqlite: a message of a statement that is not an error (PostgreSQL's
 /// NOTICE: `table "t" does not exist, skipping` of DROP TABLE IF EXISTS),
@@ -1738,6 +1838,8 @@ pub const Notice = struct {
         notice,
         warning,
         @"error",
+        /// PostgreSQL's INFO: sent whatever the setting.
+        info,
 
         /// The severity as PostgreSQL spells it ("NOTICE").
         pub fn name(l: Level) []const u8 {
@@ -1747,6 +1849,7 @@ pub const Notice = struct {
                 .notice => "NOTICE",
                 .warning => "WARNING",
                 .@"error" => "ERROR",
+                .info => "INFO",
             };
         }
 
@@ -2103,6 +2206,10 @@ pub const Parse = struct {
     returning: bool = false,
     has_with: bool = false,
     check_schema: bool = false,
+    /// xqlite: the RETURNING list is of a statement written over `tab`, a
+    /// view, whose column (from 1; 0: none) each result column is, though
+    /// the list reads the table's (view_dml.returning()).
+    xq_returning: ?struct { tab: *Table, cols: []const i16 } = null,
     /// xqlite: SQLite's grammar does not finish the statement it parses
     /// (ir.stmt.lowerSqliteText(): a frontend adds to it and finishes).
     xq_hold_finish: bool = false,
@@ -2156,6 +2263,9 @@ pub const Parse = struct {
     /// are stored into the columns each as it is: not one query of a
     /// common type of its columns (typing.compoundColumns()).
     xq_insert_values: ?*Select = null,
+    /// xqlite: the table and column list of that INSERT, whose rows may
+    /// each need another conversion (typing.Store.by_row).
+    xq_insert_table: ?struct { t: *Table, column: ?*IdList } = null,
     n_err: i32 = 0,
     /// Counter for Select.sel_id.
     n_select: i32 = 0,

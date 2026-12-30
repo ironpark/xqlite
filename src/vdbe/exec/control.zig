@@ -146,7 +146,7 @@ fn dialectConstraintError(e: *Exec, op: *const Op) Error!void {
     const d = constraint.decode(std.mem.span(op.p4As(.z)));
     const msg, const state = try constraint.render(e.db.gpa, v.xq_lang.dialect, d, e);
     defer e.db.gpa.free(msg);
-    aux.vdbeErrorState(v, state, "{s}", .{msg});
+    aux.vdbeErrorNames(v, state, d.names, msg);
 }
 
 pub fn opOnce(e: *Exec, op: *OpFor(.Once)) Flow {
@@ -317,9 +317,10 @@ pub fn opFkCounter(e: *Exec, op: *OpFor(.FkCounter)) Error!Flow {
 /// dialect.fkCommitError().
 fn fkDeferred(e: *Exec, op: *const Op, count: i64) error{OutOfMemory}!void {
     const gpa = e.db.gpa;
-    const msg, const state = try constraint.render(gpa, e.v.xq_lang.dialect, constraint.decode(std.mem.span(op.p4As(.z))), e);
+    const d = constraint.decode(std.mem.span(op.p4As(.z)));
+    const msg, const state = try constraint.render(gpa, e.v.xq_lang.dialect, d, e);
     defer gpa.free(msg);
-    const z = try constraint.encodeError(gpa, state, msg);
+    const z = try constraint.encodeError(gpa, state, d.names, msg);
     if (!dialect.fkDeferredError(e.v.xq_lang.dialect, e.db, count, z)) gpa.free(z);
 }
 
@@ -341,7 +342,7 @@ fn fkCounted(e: *Exec, op: *const Op, count: i64) error{OutOfMemory}!void {
     const gpa = e.db.gpa;
     const msg, const state = try constraint.render(gpa, v.xq_lang.dialect, d, e);
     defer gpa.free(msg);
-    const owned = try constraint.encodeError(gpa, state, msg);
+    const owned = try constraint.encodeError(gpa, state, d.names, msg);
     if (v.xq_fk_owned) |old| gpa.free(old);
     v.xq_fk_owned = owned;
     v.xq_fk_error = owned.ptr;

@@ -801,6 +801,60 @@ test "mariadb: USE an attached database" {
     try c.expectRows("SELECT v FROM t", "a\n");
 }
 
+test "mariadb: READ ONLY transactions" {
+    var c: Conn = undefined;
+    try open(&c);
+    defer c.close();
+    const no = "Cannot execute statement in a READ ONLY transaction";
+    const late = "Transaction characteristics can't be changed while a transaction is in progress";
+    try c.exec(
+        \\CREATE TABLE t (a INT PRIMARY KEY); INSERT INTO t VALUES (1);
+        \\CREATE TEMPORARY TABLE tt (id INT AUTO_INCREMENT PRIMARY KEY, a INT);
+        \\CREATE SEQUENCE s;
+        \\START TRANSACTION READ ONLY;
+    );
+    for ([_][:0]const u8{
+        "INSERT INTO t VALUES (2)",         "UPDATE t SET a = 2 WHERE a = 9",   "DELETE FROM t",
+        "SELECT * FROM t FOR UPDATE",       "SELECT NEXT VALUE FOR s",          "INSERT INTO tt (a) SELECT NEXT VALUE FOR s",
+        "CREATE TABLE u (a INT)",           "CREATE TEMPORARY TABLE u (a INT)", "DROP TABLE t",
+        "DROP TABLE nosuch",                "ALTER TABLE t ADD b INT",          "TRUNCATE TABLE tt",
+        "CREATE INDEX i ON t (a)",          "RENAME TABLE t TO u",              "CREATE VIEW v AS SELECT 1",
+        "LOCK TABLES t READ, t AS x WRITE",
+    }) |sql| {
+        try c.expectError(sql, no);
+        try std.testing.expectEqual(@as(u32, 1792), c.db.err_state.?.number);
+        try std.testing.expectEqualStrings("25006", &c.db.err_state.?.sqlstate);
+    }
+    try c.expectError("SET TRANSACTION READ WRITE", late);
+    try c.expectError("SET @@tx_read_only = 0", late);
+    // Temporary tables are written; the variable is the session's.
+    try c.exec("INSERT INTO tt (a) SELECT a FROM t; UPDATE tt SET a = 7; LOCK TABLES tt WRITE");
+    try c.expectRows("SELECT id, a, @@tx_read_only, @@in_transaction FROM tt", "1|7|0|1\n");
+    try c.expectRows("SELECT * FROM t LOCK IN SHARE MODE", "1\n");
+    // AND CHAIN keeps it; the next one is as the session's.
+    try c.exec("COMMIT AND CHAIN");
+    try c.expectError("DELETE FROM t", no);
+    try c.exec("COMMIT; INSERT INTO t VALUES (2)");
+    // SET TRANSACTION: the next transaction, or statement on a table.
+    try c.exec("SET TRANSACTION READ ONLY");
+    try c.expectError("DELETE FROM t", no);
+    try c.expectRows("SELECT count(*), @@transaction_read_only FROM t", "2|0\n");
+    try c.exec("INSERT INTO t VALUES (3); SET @@transaction_read_only = 1; BEGIN");
+    try c.expectError("DELETE FROM t", no);
+    try c.exec("ROLLBACK; DELETE FROM t WHERE a = 3; SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY; START TRANSACTION READ WRITE; INSERT INTO t VALUES (3); COMMIT");
+    // SET SESSION: each from now on, not the open one.
+    try c.exec("BEGIN; SET SESSION TRANSACTION READ ONLY; INSERT INTO t VALUES (4); COMMIT");
+    try c.expectRows("SELECT @@tx_read_only, @@session.transaction_read_only", "1|1\n");
+    try c.expectError("DELETE FROM t", no);
+    try c.expectError("DROP TABLE t", no);
+    try c.exec("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ WRITE; DELETE FROM t WHERE a = 4; COMMIT");
+    try c.exec("SET transaction_read_only = OFF; DELETE FROM t WHERE a = 3");
+    try c.expectRows("SELECT * FROM t", "1\n2\n");
+    inline for (.{ "START TRANSACTION READ ONLY, READ WRITE", "SET TRANSACTION", "SET TRANSACTION READ", "SET TRANSACTION ISOLATION LEVEL READ", "START TRANSACTION WITH SNAPSHOT" }) |sql| {
+        try std.testing.expectError(error.ExecFailed, c.exec(sql));
+    }
+}
+
 test "DROP COLUMN of a column a view names, in every dialect" {
     const Dialect = @import("../dialect.zig").Dialect;
     for ([_]Dialect{ .mariadb, .mssql, .oracle, .postgres }) |d| {

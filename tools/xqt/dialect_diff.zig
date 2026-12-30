@@ -553,7 +553,8 @@ fn normPg(gpa: Allocator, text: []const u8) Allocator.Error![]u8 {
             in_error = true;
             continue;
         }
-        if (in_error and (fieldLine(line) or dependentLine(line))) {
+        if (in_error and std.mem.startsWith(u8, line, "QUERY:  ")) continue;
+        if (in_error and (fieldLine(line) or dependentLine(line) or callerLine(line))) {
             try out.appendSlice(gpa, line);
             try out.append(gpa, '\n');
             skip = false;
@@ -639,6 +640,12 @@ fn dependentLine(line: []const u8) bool {
     return std.mem.startsWith(u8, line, "drop cascades to ") or std.mem.indexOf(u8, line, " depends on ") != null;
 }
 
+/// A line of a CONTEXT after its first: what called the statement of the
+/// line before (a DO block).
+fn callerLine(line: []const u8) bool {
+    return startsWithAny(line, &.{ "PL/pgSQL function ", "SQL statement \"" });
+}
+
 /// The lines of PostgreSQL's fields of an error (DETAIL, HINT,
 /// CONTEXT), which psql and the shell print under its message.
 fn fieldLine(line: []const u8) bool {
@@ -681,7 +688,8 @@ fn normXqFields(gpa: Allocator, text: []const u8, fields: bool) Allocator.Error!
             continue;
         }
         if (skip and std.mem.startsWith(u8, line, "  ")) continue;
-        skip = false;
+        if (fields and skip and std.mem.startsWith(u8, line, "QUERY:  ")) continue;
+        skip = fields and skip and callerLine(line);
         try out.appendSlice(gpa, line);
         try out.append(gpa, '\n');
     }
@@ -1281,6 +1289,14 @@ test "normPg: a DETAIL of several lines" {
     const out = try normPg(a, "ERROR:  cannot drop t\nDETAIL:  view v depends on table t\nview w depends on view v\nHINT:  h\na\n1\n(1 row)\n");
     defer a.free(out);
     try std.testing.expectEqualStrings("ERROR: cannot drop t\nDETAIL:  view v depends on table t\nview w depends on view v\nHINT:  h\na\n1\n", out);
+}
+
+test "normPg: a CONTEXT of several lines" {
+    const a = std.testing.allocator;
+    const text = "ERROR:  division by zero\nCONTEXT:  SQL statement \"SELECT 1/0\"\nPL/pgSQL function inline_code_block line 1 at PERFORM\na\n1\n(1 row)\n";
+    const out = try normPg(a, text);
+    defer a.free(out);
+    try std.testing.expectEqualStrings("ERROR: division by zero\nCONTEXT:  SQL statement \"SELECT 1/0\"\nPL/pgSQL function inline_code_block line 1 at PERFORM\na\n1\n", out);
 }
 
 test "normPg and normXqPg: notices and their DETAIL" {

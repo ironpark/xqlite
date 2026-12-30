@@ -57,6 +57,32 @@ const Client = struct {
     key: u32 = 0,
     server_version: [32]u8 = undefined,
     server_version_len: usize = 0,
+    /// Startup parameters after connect()'s own: a name, its value ...
+    startup: []const []const u8 = &.{},
+    /// The TimeZone of the last ParameterStatus of it, by connect().
+    time_zone: [64]u8 = undefined,
+    time_zone_len: usize = 0,
+    /// answer() ends with a NotificationResponse.
+    one_note: bool = false,
+    /// answer() tells the table and number of a RowDescription's columns
+    /// too (`name:oid[i.number]`: `i` its place in `tables`), and the
+    /// objects an ErrorResponse names (s, t, c, d, n).
+    all: bool = false,
+    tables: []const u32 = &.{},
+
+    /// The next notification, which comes without a question.
+    fn notification(c: *Client) ![]const u8 {
+        c.one_note = true;
+        defer c.one_note = false;
+        return c.answer();
+    }
+
+    /// Send a query whose answer() is for later.
+    fn ask(c: *Client, sql: []const u8) !void {
+        c.msg.clearRetainingCapacity();
+        try c.str(sql);
+        try c.send('Q');
+    }
 
     fn deinit(c: *Client) void {
         c.msg.deinit(gpa);
@@ -87,6 +113,7 @@ const Client = struct {
         c.msg.clearRetainingCapacity();
         try c.int(u32, 196608);
         for ([_][]const u8{ "user", user, "database", "x", "application_name", "pgtest" }) |s| try c.str(s);
+        for (c.startup) |s| try c.str(s);
         try c.msg.append(gpa, 0);
         try c.writer.interface.writeInt(u32, @intCast(c.msg.items.len + 4), .big);
         try c.writer.interface.writeAll(c.msg.items);
@@ -146,6 +173,10 @@ const Client = struct {
                     if (std.mem.eql(u8, name, "server_version")) {
                         @memcpy(c.server_version[0..value.len], value);
                         c.server_version_len = value.len;
+                    }
+                    if (std.mem.eql(u8, name, "TimeZone")) {
+                        @memcpy(c.time_zone[0..value.len], value);
+                        c.time_zone_len = value.len;
                     }
                 },
                 'K' => {
@@ -209,6 +240,11 @@ const Client = struct {
                         try c.log.print(gpa, " {s}:{d}", .{ name, oid });
                         if (typmod != -1) try c.log.print(gpa, "({d})", .{typmod});
                         if (format == 1) try c.log.appendSlice(gpa, "b");
+                        const table = std.mem.readInt(u32, rest[0..4], .big);
+                        if (c.all and table != 0) {
+                            const i = std.mem.indexOfScalar(u32, c.tables, table) orelse return error.UnknownTable;
+                            try c.log.print(gpa, "[{d}.{d}]", .{ i, std.mem.readInt(u16, rest[4..6], .big) });
+                        }
                         rest = rest[18..];
                     }
                 },
@@ -259,6 +295,16 @@ const Client = struct {
                     } else true;
                     if (text) try c.log.print(gpa, "d {f}", .{std.zig.fmtString(body)}) else try c.log.print(gpa, "d 0x{x}", .{body});
                 },
+                'A' => {
+                    const channel = std.mem.sliceTo(body[4..], 0);
+                    const payload = std.mem.sliceTo(body[4 + channel.len + 1 ..], 0);
+                    const own = std.mem.readInt(u32, body[0..4], .big) == c.pid;
+                    try c.log.print(gpa, "A{s} {s} {s}", .{ if (own) " own" else "", channel, payload[0..@min(payload.len, 20)] });
+                    if (c.one_note) {
+                        try c.log.append(gpa, '\n');
+                        return c.log.items;
+                    }
+                },
                 '1', '2', '3', 'n', 's', 'I', 'c' => try c.log.append(gpa, t),
                 else => try c.log.print(gpa, "? {c}", .{t}),
             }
@@ -294,6 +340,13 @@ const Client = struct {
         try c.log.print(gpa, " {s} {s}", .{ code, msg });
         if (pos.len > 0) try c.log.print(gpa, " @{s}", .{pos});
         for (fields, "DHW") |f, k| if (f.len > 0) try c.log.print(gpa, " {c}:{s}", .{ k, f });
+        if (!c.all) return;
+        rest = body;
+        while (rest.len > 0 and rest[0] != 0) {
+            const v = std.mem.sliceTo(rest[1..], 0);
+            if (std.mem.indexOfScalar(u8, "stcdn", rest[0]) != null) try c.log.print(gpa, " {c}={s}", .{ rest[0], v });
+            rest = rest[v.len + 2 ..];
+        }
     }
 
     fn query(c: *Client, sql: []const u8) ![]const u8 {
@@ -889,12 +942,92 @@ test "pg: dates and times on the wire" {
         \\
     , try c.query("SELECT * FROM t"));
     // A date out of range, a value of another size.
-    for ([_][]const u8{ "\x7f\xff\xff\xfe", "\x00" }) |z| {
+    for ([_][]const u8{ "\x7f\xff\xff\xfe", "\x00" }, [_][]const u8{ "22008", "08P01" }) |z, code| {
         try c.parse("", "SELECT $1::date", &.{});
         try c.bind("", "", &.{.{ .binary = z }}, &.{});
         const out = try c.sync();
-        try testing.expect(std.mem.indexOf(u8, out, "22P03") != null);
+        try testing.expect(std.mem.indexOf(u8, out, code) != null);
     }
+    try c.terminate();
+}
+
+test "pg: the time zone of the session on the wire" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    // The startup packet's, by its own name, in options; one that is none.
+    for ([_][]const []const u8{ &.{ "TimeZone", "asia/seoul" }, &.{ "options", "-c timezone=Asia/Seoul" } }) |startup| {
+        var o: Client = .{ .startup = startup };
+        defer o.deinit();
+        try testing.expectEqual(@as(?[]const u8, null), try o.connect(f.srv.address(), "gina", ""));
+        defer o.close();
+        try testing.expectEqualStrings("Asia/Seoul", o.time_zone[0..o.time_zone_len]);
+        try testing.expectEqualStrings("T timestamptz:1184\nD 2024-01-01 09:00:00+09\nC SELECT 1\nZ I\n", try o.query("SELECT timestamptz '2024-01-01 00:00+00'"));
+        try o.terminate();
+    }
+    {
+        var o: Client = .{ .startup = &.{ "timezone", "Mars/Phobos" } };
+        defer o.deinit();
+        const refused = try o.connect(f.srv.address(), "gina", "");
+        defer o.close();
+        try testing.expect(std.mem.indexOf(u8, refused.?, "invalid value for parameter \"TimeZone\": \"Mars/Phobos\"") != null);
+    }
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "gina", ""));
+    defer c.close();
+    // The client is told of a change, and of its end.
+    try testing.expectEqualStrings("C SET\nS TimeZone Asia/Seoul\nZ I\n", try c.query("SET TIME ZONE 'asia/seoul'"));
+    try testing.expectEqualStrings("C BEGIN\nC SET\nC ROLLBACK\nZ I\n", try c.query("BEGIN; SET TIME ZONE 'Europe/Paris'; ROLLBACK"));
+    _ = try c.query("CREATE TABLE t (k int, z timestamptz, a timestamptz[], d date)");
+    // Text parameters are read in the zone, binary ones are instants.
+    try c.parse("", "INSERT INTO t VALUES (1, $1, $2, $3), (2, $4, NULL, NULL)", &.{});
+    try c.bind("", "", &.{ .{ .text = "2024-01-01 09:00" }, .{ .text = "{2024-01-01 09:00,infinity}" }, .{ .text = "infinity" }, .{ .binary = "\x00\x00\x00\x00\x00\x00\x00\x00" } }, &.{});
+    try c.execute("", 0);
+    try c.parse("", "SELECT k, z, a, d FROM t WHERE z = $1", &.{});
+    try c.bind("", "", &.{.{ .text = "2024-01-01 00:00+00" }}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings(
+        \\1
+        \\2
+        \\C INSERT 0 2
+        \\1
+        \\2
+        \\D 1 2024-01-01 09:00:00+09 {"2024-01-01 09:00:00+09",infinity} infinity
+        \\C SELECT 1
+        \\Z I
+        \\
+    , try c.sync());
+    // Binary: the same instant in every zone; the infinities.
+    for ([_][]const u8{ "UTC", "America/New_York" }) |z| {
+        var buf: [64]u8 = undefined;
+        _ = try c.query(try std.fmt.bufPrint(&buf, "SET TIME ZONE '{s}'", .{z}));
+        try c.parse("", "SELECT z, d FROM t WHERE k = 1", &.{});
+        try c.bind("", "", &.{}, &.{1});
+        try c.execute("", 0);
+        try testing.expectEqualStrings("1\n2\nD 0x0002b0d5d4e94000 0x7fffffff\nC SELECT 1\nZ I\n", try c.sync());
+    }
+    try testing.expectEqualStrings("T k:23 z:1184 z:25\nD 1 2023-12-31 19:00:00-05 2023-12-31 19:00:00-05\nD 2 1999-12-31 19:00:00-05 1999-12-31 19:00:00-05\nC SELECT 2\nZ I\n", try c.query("SELECT k, z, z::text FROM t ORDER BY k"));
+    // A declared parameter cast to another type is cast in the zone.
+    try c.parse("", "SELECT $1::text, $1::date, $1::time", &.{1184});
+    try c.bind("", "", &.{.{ .text = "2024-03-10 02:30" }}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nD 2024-03-10 03:30:00-04 2024-03-10 03:30:00\nC SELECT 1\nZ I\n", try c.sync());
+    // Values that are none, in the client's own words.
+    for ([_][]const u8{ "2024-01-01 Mars/Phobos", "x", "2024-13-01" }, [_][]const u8{ "E 22023 time zone \"mars/phobos\" not recognized", "E 22007 invalid input syntax for type timestamp with time zone: \"x\"", "E 22008 date/time field value out of range: \"2024-13-01\"" }) |v, want| {
+        try c.parse("", "SELECT $1::timestamptz", &.{});
+        try c.bind("", "", &.{.{ .text = v }}, &.{});
+        const out = try c.sync();
+        try testing.expect(std.mem.indexOf(u8, out, want) != null);
+    }
+    // COPY, both ways.
+    try testing.expectEqualStrings("H 0:3\nd 1\\t2023-12-31 19:00:00-05\\tinfinity\\n\nd 2\\t1999-12-31 19:00:00-05\\t\\\\N\\n\nc\nC COPY 2\nZ I\n", try c.query("COPY t (k, z, d) TO STDOUT"));
+    try testing.expectEqualStrings("G 0:2\n", try c.query("COPY t (k, z) FROM STDIN"));
+    try c.copyData("3\t2024-07-01 00:00\n4\t-infinity\n5\t2024-07-01 00:00 Asia/Seoul\n");
+    try testing.expectEqualStrings("C COPY 3\nZ I\n", try c.copyDone());
+    _ = try c.query("SET TIME ZONE 'UTC'");
+    try testing.expectEqualStrings("T k:23 z:1184\nD 3 2024-07-01 04:00:00+00\nD 4 -infinity\nD 5 2024-06-30 15:00:00+00\nC SELECT 3\nZ I\n", try c.query("SELECT k, z FROM t WHERE k > 2 ORDER BY k"));
     try c.terminate();
 }
 
@@ -1135,7 +1268,7 @@ test "pg: catalogs and settings" {
     try testing.expectEqualStrings(shown, try c.query("SHOW server_version"));
     try testing.expectEqualStrings("T ?column?:16\nD t\nC SELECT 1\nZ I\n", try c.query("SELECT version() LIKE 'PostgreSQL 18.%' AND current_setting('server_version_num') = '180006'"));
     // The database the client named.
-    try testing.expectEqualStrings("T current_database:25\nD x\nC SELECT 1\nZ I\n", try c.query("SELECT current_database()"));
+    try testing.expectEqualStrings("T current_database:19\nD x\nC SELECT 1\nZ I\n", try c.query("SELECT current_database()"));
     // RESET: its tag, and the startup packet's value.
     try testing.expectEqualStrings("C SET\nC RESET\nT application_name:25\nD pgtest\nC SHOW\nZ I\n", try c.query("SET application_name = 'x'; RESET application_name; SHOW application_name"));
     // A setting the client is told of: ParameterStatus before
@@ -1146,9 +1279,9 @@ test "pg: catalogs and settings" {
     // The catalogs: OIDs agree, booleans are t/f, the type OIDs are the
     // ones RowDescription uses.
     _ = try c.query("CREATE TABLE book (id integer PRIMARY KEY, title varchar(20))");
-    try testing.expectEqualStrings("T ?column?:16 relname:25 relhasindex:16\nD t book t\nC SELECT 1\nZ I\n", try c.query("SELECT c.oid = 'book'::regclass::oid, c.relname, c.relhasindex FROM pg_catalog.pg_class c WHERE c.relname = 'book'"));
+    try testing.expectEqualStrings("T ?column?:16 relname:19 relhasindex:16\nD t book t\nC SELECT 1\nZ I\n", try c.query("SELECT c.oid = 'book'::regclass::oid, c.relname, c.relhasindex FROM pg_catalog.pg_class c WHERE c.relname = 'book'"));
     var buf: [256]u8 = undefined;
-    const types_ = try std.fmt.bufPrint(&buf, "T attname:25 atttypid:26 atttypmod:23\nD id {d} -1\nD title {d} 24\nC SELECT 2\nZ I\n", .{ pg_types.oid.int4, pg_types.oid.varchar });
+    const types_ = try std.fmt.bufPrint(&buf, "T attname:19 atttypid:26 atttypmod:23\nD id {d} -1\nD title {d} 24\nC SELECT 2\nZ I\n", .{ pg_types.oid.int4, pg_types.oid.varchar });
     try testing.expectEqualStrings(types_, try c.query("SELECT attname, atttypid, atttypmod FROM pg_attribute WHERE attrelid = 'book'::regclass AND attnum > 0 ORDER BY attnum"));
     // A parameter compared with an INTEGER PRIMARY KEY is an integer.
     try c.parse("q", "SELECT title FROM book WHERE id = $1", &.{});
@@ -1302,5 +1435,805 @@ test "pg wire: a COMMIT that a deferred foreign key fails ends the transaction" 
     try testing.expectEqualStrings("E 23514 check constraint \"t_c_check\" of relation \"t\" is violated by some row\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 CHECK (c > 1)"));
     try testing.expectEqualStrings("E 23505 could not create unique index \"t_c_key\" D:Key (c)=(1) is duplicated.\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 UNIQUE"));
     try testing.expectEqualStrings("E 23503 insert or update on table \"t\" violates foreign key constraint \"t_c_fkey\" D:Key (c)=(1) is not present in table \"p\".\nZ I\n", try c.query("ALTER TABLE t ADD COLUMN c int DEFAULT 1 REFERENCES p"));
+    try c.terminate();
+}
+
+/// Clients of one server, and its hub.
+const Sessions = struct {
+    f: Fixture = undefined,
+    c: [3]Client = @splat(.{}),
+
+    fn start(s: *Sessions) !void {
+        try s.f.start(.{});
+        for (&s.c) |*c| try testing.expectEqual(@as(?[]const u8, null), try c.connect(s.f.srv.address(), "u", ""));
+    }
+
+    fn stop(s: *Sessions) void {
+        for (&s.c) |*c| {
+            c.close();
+            c.deinit();
+        }
+        s.f.stop();
+        // The last session to leave takes everything with it.
+        const h = &s.f.protocol.hub;
+        testing.expect(h.members.first == null and h.first == null and h.bytes == 0 and h.locks.count() == 0) catch @panic("the hub is not empty");
+    }
+
+    fn expect(s: *Sessions, i: usize, sql: []const u8, want: []const u8) !void {
+        try testing.expectEqualStrings(want, try s.c[i].query(sql));
+    }
+
+    /// Until `n` sessions wait for a lock.
+    fn waiting(s: *Sessions, n: usize) !void {
+        const h = &s.f.protocol.hub;
+        while (true) {
+            var got: usize = 0;
+            {
+                h.mutex.lockUncancelable(io);
+                defer h.mutex.unlock(io);
+                var it = h.members.first;
+                while (it) |node| : (it = node.next) got += @intFromBool(pg.Hub.Member.of(node).waiting != null);
+            }
+            if (got == n) return;
+            try io.sleep(.fromMilliseconds(2), .awake);
+        }
+    }
+};
+
+test "pg: LISTEN and NOTIFY" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var s: Sessions = .{};
+    try s.start();
+    defer s.stop();
+    const a = &s.c[0];
+    const b = &s.c[1];
+    try s.expect(0, "LISTEN ch", "C LISTEN\nZ I\n");
+    try s.expect(0, "LISTEN \"Ch 2\"; LISTEN ch", "C LISTEN\nC LISTEN\nZ I\n");
+    try s.expect(0, "SELECT pg_listening_channels()", "T pg_listening_channels:25\nD ch\nD Ch 2\nC SELECT 2\nZ I\n");
+    // Told while it waits for nothing; one's own before ReadyForQuery.
+    try s.expect(1, "NOTIFY other; NOTIFY ch, 'one'", "C NOTIFY\nC NOTIFY\nZ I\n");
+    try testing.expectEqualStrings("A ch one\n", try a.notification());
+    try s.expect(0, "NOTIFY \"Ch 2\"", "C NOTIFY\nA own Ch 2 \nZ I\n");
+    try s.expect(0, "SELECT pg_notify('ch', 'f')", "T pg_notify:2278\nD \nC SELECT 1\nA own ch f\nZ I\n");
+    // Sent by the commit, once each, but for those rolled back.
+    _ = try b.query("BEGIN; NOTIFY ch, '1'; NOTIFY ch, '2'; NOTIFY ch, '1'; SAVEPOINT s; NOTIFY ch, '3'; ROLLBACK TO s; NOTIFY ch, '4'");
+    try s.expect(0, "SELECT 1", "T ?column?:23\nD 1\nC SELECT 1\nZ I\n");
+    _ = try b.query("COMMIT; BEGIN; NOTIFY ch, 'no'; ROLLBACK");
+    _ = try b.query("BEGIN; NOTIFY ch, 'no'; SELECT 1/0");
+    try s.expect(1, "COMMIT", "C ROLLBACK\nZ I\n");
+    _ = try b.query("SELECT pg_notify('ch', 'no'), 1/0");
+    try s.expect(1, "NOTIFY ch, 'last'", "C NOTIFY\nZ I\n");
+    for ([_][]const u8{ "1", "2", "4", "last" }) |want| {
+        var buf: [16]u8 = undefined;
+        try testing.expectEqualStrings(try std.fmt.bufPrint(&buf, "A ch {s}\n", .{want}), try a.notification());
+    }
+    // A session in a transaction is told at its end.
+    try s.expect(0, "BEGIN", "C BEGIN\nZ T\n");
+    try s.expect(1, "NOTIFY ch, 'later'", "C NOTIFY\nZ I\n");
+    try s.expect(0, "SELECT 1", "T ?column?:23\nD 1\nC SELECT 1\nZ T\n");
+    try s.expect(0, "COMMIT", "C COMMIT\nA ch later\nZ I\n");
+    // LISTEN and UNLISTEN are of the transaction too.
+    _ = try a.query("BEGIN; LISTEN no; UNLISTEN ch; ROLLBACK");
+    _ = try b.query("NOTIFY no; NOTIFY ch, 'yes'");
+    try testing.expectEqualStrings("A ch yes\n", try a.notification());
+    _ = try a.query("BEGIN; UNLISTEN ch");
+    _ = try b.query("NOTIFY ch, 'gone'");
+    try s.expect(0, "COMMIT", "C COMMIT\nZ I\n");
+    // The extended protocol.
+    try b.parse("", "SELECT pg_notify($1, $2)", &.{});
+    try b.bind("", "", &.{ .{ .text = "Ch 2" }, .{ .text = "ext" } }, &.{});
+    try b.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nD \nC SELECT 1\nZ I\n", try b.sync());
+    try testing.expectEqualStrings("A Ch 2 ext\n", try a.notification());
+    try s.expect(0, "DISCARD ALL", "C DISCARD ALL\nZ I\n");
+    _ = try b.query("NOTIFY ch; NOTIFY \"Ch 2\"");
+    try s.expect(0, "SELECT pg_listening_channels()", "T pg_listening_channels:25\nC SELECT 0\nZ I\n");
+}
+
+test "pg: a listener that does not read holds up nobody, and the queue is bounded" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var s: Sessions = .{};
+    try s.start();
+    defer s.stop();
+    s.f.protocol.hub.queue_limit = 8 << 20;
+    const a = &s.c[0];
+    try s.expect(0, "LISTEN ch", "C LISTEN\nZ I\n");
+    const fill = "SELECT count(pg_notify('ch', i || repeat('x', 7000))) FROM generate_series(1, 500) i";
+    var sent: usize = 0;
+    while (true) : (sent += 500) {
+        const got = try s.c[1].query(fill);
+        if (std.mem.startsWith(u8, got, "T count:20\nD 500\n")) continue;
+        try testing.expectEqualStrings("E 54000 too many notifications in the NOTIFY queue\nZ I\n", got);
+        break;
+    }
+    try testing.expect(sent >= 1000);
+    // The others go on.
+    try s.expect(2, "SELECT pg_notification_queue_usage() > 0.5", "T ?column?:16\nD t\nC SELECT 1\nZ I\n");
+    // Nothing is lost or out of order once it reads.
+    for (0..sent) |i| {
+        var buf: [32]u8 = undefined;
+        const want = try std.fmt.bufPrint(&buf, "A ch {d}xxx", .{i % 500 + 1});
+        const got = try a.notification();
+        try testing.expectEqualStrings(want, got[0..@min(got.len, want.len)]);
+    }
+    try s.expect(0, "SELECT pg_notification_queue_usage()", "T pg_notification_queue_usage:701\nD 0\nC SELECT 1\nZ I\n");
+    // One that leaves without reading.
+    _ = try s.c[1].query(fill);
+}
+
+test "pg: advisory locks between sessions" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var s: Sessions = .{};
+    try s.start();
+    defer s.stop();
+    const t = "T pg_try_advisory_lock:16\nD t\nC SELECT 1\nZ I\n";
+    const f = "T pg_try_advisory_lock:16\nD f\nC SELECT 1\nZ I\n";
+    const got = "T pg_advisory_lock:2278\nD \nC SELECT 1\nZ I\n";
+    try s.expect(0, "SELECT pg_advisory_lock(1)", got);
+    try s.expect(1, "SELECT pg_try_advisory_lock(1)", f);
+    try s.expect(1, "SELECT pg_try_advisory_lock(0, 1)", t);
+    // The wait holds nothing of the database: others write meanwhile,
+    // also when it is in a transaction.
+    _ = try s.c[2].query("CREATE TABLE t (a int)");
+    try s.c[1].ask("SELECT pg_advisory_lock(1)");
+    try s.waiting(1);
+    try s.expect(2, "INSERT INTO t VALUES (1)", "C INSERT 0 1\nZ I\n");
+    try s.expect(2, "SELECT count(*), sum(granted::int) FROM pg_locks WHERE objsubid = 1", "T count:20 sum:20\nD 2 1\nC SELECT 1\nZ I\n");
+    try s.expect(0, "SELECT pg_advisory_unlock(1)", "T pg_advisory_unlock:16\nD t\nC SELECT 1\nZ I\n");
+    try testing.expectEqualStrings(got, try s.c[1].answer());
+    try s.expect(0, "SELECT pg_advisory_unlock(1)", "T pg_advisory_unlock:16\nN WARNING 01000 you don't own a lock of type ExclusiveLock\nD f\nC SELECT 1\nZ I\n");
+    // lock_timeout.
+    try s.expect(0, "SET lock_timeout = 20; SELECT pg_advisory_lock(1)", "C SET\nE 55P03 canceling statement due to lock timeout\nZ I\n");
+    try s.expect(0, "RESET lock_timeout", "C RESET\nZ I\n");
+    // Those of a transaction end with it, and by what fails it.
+    _ = try s.c[0].query("BEGIN; SELECT pg_advisory_xact_lock(2); SAVEPOINT s; SELECT pg_advisory_xact_lock(3)");
+    try s.expect(2, "SELECT pg_try_advisory_lock(3)", f);
+    _ = try s.c[0].query("ROLLBACK TO s");
+    try s.expect(2, "SELECT pg_try_advisory_lock(3)", t);
+    try s.expect(2, "SELECT pg_try_advisory_lock(2)", f);
+    _ = try s.c[0].query("COMMIT");
+    try s.expect(2, "SELECT pg_try_advisory_lock(2)", t);
+    // A deadlock: the one that waited first fails, the other goes on.
+    try s.c[1].ask("SELECT pg_advisory_lock(2)");
+    try s.waiting(1);
+    try s.c[2].ask("SELECT pg_advisory_lock(1)");
+    var want: [300]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "E 40P01 deadlock detected D:Process {d} waits for ExclusiveLock on advisory lock [5,0,2,1]; blocked by process {d}.\nProcess {d} waits for ExclusiveLock on advisory lock [5,0,1,1]; blocked by process {d}. H:See server log for query details.\nZ I\n", .{ s.c[1].pid, s.c[2].pid, s.c[2].pid, s.c[1].pid }), try s.c[1].answer());
+    _ = try s.c[1].query("SELECT pg_advisory_unlock_all()");
+    try testing.expectEqualStrings(got, try s.c[2].answer());
+    _ = try s.c[2].query("SELECT pg_advisory_unlock_all()");
+}
+
+test "pg: a deadlock of an advisory lock and the write lock of the file" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var s: Sessions = .{};
+    try s.start();
+    defer s.stop();
+    _ = try s.c[2].query("CREATE TABLE t (a int)");
+    // 1 has written and waits for the lock of 0, which then is to write:
+    // the one that waited first fails, long before the busy timeout, and
+    // the other writes once that has ended its transaction.
+    _ = try s.c[0].query("SELECT pg_advisory_lock(5)");
+    _ = try s.c[1].query("BEGIN; INSERT INTO t VALUES (1)");
+    try s.c[1].ask("SELECT pg_advisory_lock(5)");
+    try s.waiting(1);
+    try s.c[0].ask("INSERT INTO t VALUES (2)");
+    var want: [300]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&want, "E 40P01 deadlock detected D:Process {d} waits for ExclusiveLock on advisory lock [5,0,5,1]; blocked by process {d}.\nProcess {d} waits for the write lock of the database file; blocked by process {d}. H:See server log for query details.\nZ E\n", .{ s.c[1].pid, s.c[0].pid, s.c[0].pid, s.c[1].pid }), try s.c[1].answer());
+    _ = try s.c[1].query("ROLLBACK");
+    try testing.expectEqualStrings("C INSERT 0 1\nZ I\n", try s.c[0].answer());
+    // Neither lock alone is one: 1 waits for the lock while 0, which does
+    // not have it, waits for the file.
+    try s.c[1].ask("BEGIN; INSERT INTO t VALUES (3); SELECT pg_advisory_lock(5)");
+    try s.waiting(1);
+    try s.c[2].ask("INSERT INTO t VALUES (4)");
+    try io.sleep(.fromMilliseconds(1300), .awake);
+    try s.waiting(1);
+    _ = try s.c[0].query("SELECT pg_advisory_unlock(5)");
+    try testing.expectEqualStrings("C BEGIN\nC INSERT 0 1\nT pg_advisory_lock:2278\nD \nC SELECT 1\nZ T\n", try s.c[1].answer());
+    _ = try s.c[1].query("COMMIT");
+    try testing.expectEqualStrings("C INSERT 0 1\nZ I\n", try s.c[2].answer());
+}
+
+test "pg: a wait for an advisory lock ends by a cancel request, a client that leaves and the server's stop" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var s: Sessions = .{};
+    try s.start();
+    defer s.stop();
+    _ = try s.c[0].query("SELECT pg_advisory_lock(1)");
+    // Canceled: the transaction has failed.
+    _ = try s.c[1].query("BEGIN");
+    try s.c[1].ask("SELECT pg_advisory_xact_lock(1)");
+    try s.waiting(1);
+    try testing.expect(s.f.srv.registry.cancel(s.c[1].pid, s.c[1].key));
+    try testing.expectEqualStrings("E 57014 canceling statement due to user request\nZ E\n", try s.c[1].answer());
+    _ = try s.c[1].query("ROLLBACK");
+    // The client goes away: so does the wait.
+    try s.c[1].ask("SELECT pg_advisory_lock(1)");
+    try s.waiting(1);
+    try s.c[1].stream.shutdown(io, .both);
+    try s.waiting(0);
+    // What the client sent meanwhile is read afterwards.
+    try s.c[2].ask("SELECT pg_advisory_lock(1)");
+    try s.waiting(1);
+    try s.c[2].ask("SELECT 7");
+    // The holder leaves: its lock goes to the waiter.
+    try s.c[0].stream.shutdown(io, .both);
+    try testing.expectEqualStrings("T pg_advisory_lock:2278\nD \nC SELECT 1\nZ I\n", try s.c[2].answer());
+    try testing.expectEqualStrings("T ?column?:23\nD 7\nC SELECT 1\nZ I\n", try s.c[2].answer());
+    // The server stops (stop()) while one waits and one listens.
+    var w: Client = .{};
+    defer w.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try w.connect(s.f.srv.address(), "u", ""));
+    defer w.close();
+    _ = try s.c[2].query("LISTEN ch");
+    try w.ask("SELECT pg_advisory_lock(1)");
+    try s.waiting(1);
+}
+
+/// A client of a server of its own, connected.
+const Pair = struct {
+    f: Fixture,
+    c: Client,
+
+    fn start(p: *Pair) !void {
+        try p.f.start(.{});
+        errdefer p.f.stop();
+        p.c = .{ .all = true };
+        try testing.expectEqual(@as(?[]const u8, null), try p.c.connect(p.f.srv.address(), "dave", ""));
+    }
+
+    fn stop(p: *Pair) void {
+        p.c.terminate() catch {};
+        p.c.close();
+        p.c.deinit();
+        p.f.stop();
+    }
+
+    fn expect(p: *Pair, want: []const u8, sql: []const u8) !void {
+        try testing.expectEqualStrings(want, try p.c.query(sql));
+    }
+
+    fn expectSync(p: *Pair, want: []const u8) !void {
+        try testing.expectEqualStrings(want, try p.c.sync());
+    }
+};
+
+test "pg: an error names its table, column, type and constraint" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    _ = try c.query(
+        \\CREATE TABLE p (id int PRIMARY KEY, email text UNIQUE, v varchar(3), n int NOT NULL, CONSTRAINT small CHECK (n < 10));
+        \\CREATE TABLE q (id int PRIMARY KEY, p int CONSTRAINT q_to_p REFERENCES p DEFERRABLE INITIALLY DEFERRED);
+        \\INSERT INTO p VALUES (1, 'a', 'x', 1)
+    );
+    // A script.
+    try p.expect("E 23505 duplicate key value violates unique constraint \"p_pkey\" D:Key (id)=(1) already exists. s=public t=p n=p_pkey\nZ I\n", "INSERT INTO p VALUES (1, 'b', 'x', 1)");
+    try p.expect("E 23505 duplicate key value violates unique constraint \"p_email_key\" D:Key (email)=(a) already exists. s=public t=p n=p_email_key\nZ I\n", "INSERT INTO p VALUES (2, 'a', 'x', 1)");
+    try p.expect("E 23502 null value in column \"n\" of relation \"p\" violates not-null constraint D:Failing row contains (3, c, x, null). s=public t=p c=n\nZ I\n", "INSERT INTO p VALUES (3, 'c', 'x', NULL)");
+    try p.expect("E 23514 new row for relation \"p\" violates check constraint \"small\" D:Failing row contains (3, c, x, 11). s=public t=p n=small\nZ I\n", "INSERT INTO p VALUES (3, 'c', 'x', 11)");
+    // None: a value of no table's.
+    try p.expect("E 22012 division by zero\nZ I\n", "SELECT 1/0");
+    // An extended query.
+    try c.parse("", "INSERT INTO p VALUES ($1, $2, 'x', 1)", &.{});
+    try c.bind("", "", &.{ .{ .text = "1" }, .{ .text = "z" } }, &.{});
+    try c.execute("", 0);
+    try p.expectSync("1\n2\nE 23505 duplicate key value violates unique constraint \"p_pkey\" D:Key (id)=(1) already exists. s=public t=p n=p_pkey\nZ I\n");
+    // COPY.
+    try testing.expectEqualStrings("G 0:4\n", try c.query("COPY p FROM STDIN"));
+    try c.copyData("1\tq\tx\t1\n");
+    try testing.expectEqualStrings("E 23505 duplicate key value violates unique constraint \"p_pkey\" D:Key (id)=(1) already exists. W:COPY p, line 1 s=public t=p n=p_pkey\nZ I\n", try c.copyDone());
+    // A constraint checked at COMMIT.
+    try p.expect("C BEGIN\nC INSERT 0 1\nZ T\n", "BEGIN; INSERT INTO q VALUES (1, 99)");
+    try p.expect("E 23503 insert or update on table \"q\" violates foreign key constraint \"q_to_p\" D:Key (p)=(99) is not present in table \"p\". s=public t=q n=q_to_p\nZ I\n", "COMMIT");
+}
+
+test "pg: RowDescription tells the table and number of a column" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    _ = try c.query(
+        \\CREATE TABLE a (id int PRIMARY KEY, gone int, t text);
+        \\CREATE TABLE b (id int, a int);
+        \\CREATE VIEW v AS SELECT t, id FROM a;
+        \\CREATE MATERIALIZED VIEW m AS SELECT id FROM a;
+    );
+    var oids: [4]u32 = undefined;
+    for ([_][]const u8{ "a", "b", "v", "m" }, &oids) |name, *o| {
+        var buf: [80]u8 = undefined;
+        const got = try c.query(try std.fmt.bufPrint(&buf, "SELECT '{s}'::regclass::oid AS o", .{name}));
+        const at = std.mem.indexOf(u8, got, "\nD ").? + 3;
+        o.* = try std.fmt.parseInt(u32, std.mem.sliceTo(got[at..], '\n'), 10);
+    }
+    c.tables = &oids;
+    try p.expect("T id:23[0.1] x:25[0.3] ?column?:23 id:23[1.1]\nC SELECT 0\nZ I\n", "SELECT a.id, a.t AS x, a.id + 1, b.id FROM a JOIN b ON b.a = a.id");
+    // A view's and a materialized view's columns are theirs; those of a
+    // subquery and a WITH query the table's they read.
+    try p.expect("T t:25[2.1] id:23[2.2]\nC SELECT 0\nZ I\n", "SELECT * FROM v");
+    try p.expect("T id:23[3.1]\nC SELECT 0\nZ I\n", "SELECT * FROM m");
+    try p.expect("T t:25[0.3]\nC SELECT 0\nZ I\n", "WITH w AS (SELECT t FROM a) SELECT * FROM (SELECT t FROM w) s");
+    // None of a compound's.
+    try p.expect("T id:23\nC SELECT 0\nZ I\n", "SELECT id FROM a UNION SELECT id FROM b");
+    try p.expect("T t:25[0.3] id:23[0.1]\nD x 1\nC INSERT 0 1\nZ I\n", "INSERT INTO a VALUES (1, 2, 'x') RETURNING t, id");
+    try p.expect("C BEGIN\nC DECLARE CURSOR\nT t:25[0.3]\nD x\nC FETCH 1\nC COMMIT\nZ I\n", "BEGIN; DECLARE k CURSOR FOR SELECT t FROM a; FETCH k; COMMIT");
+    // Describe, before it runs.
+    try c.parse("", "SELECT t, count(*) FROM a WHERE id = $1 GROUP BY t", &.{});
+    try c.describe('S', "");
+    try p.expectSync("1\nt 23\nT t:25[0.3] count:20\nZ I\n");
+}
+
+test "pg: the types of parameters are those PostgreSQL finds" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    _ = try c.query("CREATE TABLE t (s varchar(10), c char(3), n numeric(10,2), i int, b bool)");
+    for ([_]struct { []const u8, []const u8 }{
+        // An operator of varchar is text's; what is stored is the column's.
+        .{ "SELECT 1 FROM t WHERE s = $1", "25" },
+        .{ "SELECT 1 FROM t WHERE s LIKE $1 AND c = $2", "25 1042" },
+        .{ "INSERT INTO t VALUES ($1, $2, $3, $4, $5)", "1043 1042 1700 23 16" },
+        .{ "UPDATE t SET s = $1 WHERE n > $2", "1043 1700" },
+        .{ "SELECT 1 FROM t WHERE $1 LIMIT $2 OFFSET $3", "16 20 20" },
+        .{ "SELECT coalesce(i, $1), $2::date FROM t", "23 1082" },
+        .{ "SELECT $1", "25" },
+    }) |x| {
+        try c.parse("", x[0], &.{});
+        try c.describe('S', "");
+        const got = try c.sync();
+        var buf: [80]u8 = undefined;
+        const want = try std.fmt.bufPrint(&buf, "1\nt {s}\n", .{x[1]});
+        testing.expectEqualStrings(want, got[0..@min(got.len, want.len)]) catch |err| {
+            std.debug.print("{s}\n", .{x[0]});
+            return err;
+        };
+    }
+    try c.parse("", "SELECT $2::int", &.{});
+    try p.expectSync("E 42P18 could not determine data type of parameter $1\nZ I\n");
+}
+
+test "pg: Bind refuses format codes and lengths, a suspended RETURNING counts its rows" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    try c.parse("q", "SELECT $1::int", &.{});
+    try p.expectSync("1\nZ I\n");
+    try c.bind("", "q", &.{.{ .binary = "\x00\x01" }}, &.{});
+    try p.expectSync("E 08P01 insufficient data left in message W:unnamed portal parameter $1\nZ I\n");
+    try c.bind("", "q", &.{.{ .binary = "\x00\x01\x00\x00\x00" }}, &.{});
+    try p.expectSync("E 22P03 incorrect binary data format in bind parameter 1 W:unnamed portal parameter $1\nZ I\n");
+    try c.bind("", "q", &.{.{ .text = "1" }}, &.{7});
+    try p.expectSync("E 22023 unsupported format code: 7\nZ I\n");
+    try c.bind("", "none", &.{}, &.{});
+    try p.expectSync("E 26000 prepared statement \"none\" does not exist\nZ I\n");
+    // Two portals of a statement whose parameters' types were declared:
+    // the second is of those types too.
+    try c.parse("s", "SELECT $1::int + $2", &.{ 23, 20 });
+    try c.bind("p1", "s", &.{ .{ .text = "1" }, .{ .text = "2" } }, &.{});
+    try c.bind("p2", "s", &.{ .{ .text = "3" }, .{ .text = "4" } }, &.{});
+    try c.describe('P', "p2");
+    try c.execute("p1", 0);
+    try c.execute("p2", 0);
+    try p.expectSync("1\n2\n2\nT ?column?:20\nD 3\nC SELECT 1\nD 7\nC SELECT 1\nZ I\n");
+    _ = try c.query("CREATE TABLE t (id int)");
+    try c.parse("", "INSERT INTO t VALUES (1), (2), (3) RETURNING id", &.{});
+    try c.bind("", "", &.{}, &.{});
+    try c.execute("", 2);
+    try c.execute("", 0);
+    try p.expectSync("1\n2\nD 1\nD 2\ns\nD 3\nC INSERT 0 1\nZ I\n");
+}
+
+test "pg: DateStyle and client_encoding are what the server does" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    try p.expect("C SET\nZ I\n", "SET DateStyle TO ISO, MDY");
+    try p.expect("C SET\nS DateStyle ISO, DMY\nZ I\n", "SET datestyle = 'dmy'");
+    try p.expect("C RESET\nS DateStyle ISO, MDY\nZ I\n", "RESET datestyle");
+    try p.expect("E 0A000 invalid value for parameter \"DateStyle\": \"German\" D:xqlite: dates are written in the ISO style only.\nZ I\n", "SET datestyle TO 'German'");
+    try p.expect("E 22023 invalid value for parameter \"DateStyle\": \"iso, mdy, dmy\" D:Conflicting \"DateStyle\" specifications.\nZ I\n", "SET datestyle TO iso, mdy, dmy");
+    try p.expect("E 22023 invalid value for parameter \"DateStyle\": \"bogus\" D:Unrecognized key word: \"bogus\".\nZ I\n", "SET datestyle TO bogus");
+    try p.expect("C SET\nC SET\nZ I\n", "SET client_encoding = 'utf-8'; SET NAMES 'unicode'");
+    try p.expect("E 0A000 invalid value for parameter \"client_encoding\": \"latin1\" D:Conversion between LATIN1 and UTF8 is not supported.\nZ I\n", "SET client_encoding = latin1");
+    try p.expect("E 22023 invalid value for parameter \"client_encoding\": \"nope\"\nZ I\n", "SET client_encoding = nope");
+}
+
+test "pg: the columns of CREATE TABLE AS have the types of the query's" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    c.all = false;
+    _ = try c.query(
+        \\CREATE TYPE mood AS ENUM ('sad', 'ok');
+        \\CREATE TABLE t (id int, n numeric(10,2), v varchar(4), m mood, ms mood[], iv interval);
+        \\INSERT INTO t VALUES (1, 1.5, 'ab', 'ok', '{ok,sad}', '1 day')
+    );
+    // (A numeric of no scale is stored as its number: 3, not 3.00.)
+    try p.expect("C SELECT 1\nT id:23 n:1700(655366) v:1043(8) ?column?:1700 iv:1186\nD 1 1.50 ab 3 1 day\nC SELECT 1\nZ I\n", "CREATE TABLE u AS SELECT id, n, v, n * 2, iv FROM t; SELECT * FROM u");
+    try p.expect("E 22001 value too long for type character varying(4)\nZ I\n", "INSERT INTO u (v) VALUES ('abcde')");
+    try p.expect("C CREATE TABLE AS\nT count:20\nD 0\nC SELECT 1\nZ I\n", "CREATE TABLE w AS SELECT * FROM t WITH NO DATA; SELECT count(*) FROM w");
+    try p.expect("C SELECT 1\nT a:23 b:1700(655366)\nD 1 1.50\nC SELECT 1\nZ I\n", "CREATE TABLE x (a, b) AS SELECT id, n FROM t; SELECT * FROM x");
+    try p.expect("C SELECT 1\nT n:1700(655366)\nD 1.50\nC SELECT 1\nZ I\n", "SELECT n INTO y FROM t; SELECT * FROM y");
+    try p.expect("E 42601 too many column names were specified\nZ I\n", "CREATE TABLE z (a, b) AS SELECT 1");
+    try p.expect("E 22012 division by zero\nZ I\n", "CREATE TABLE z AS SELECT 1 / (id - 1) AS q FROM t");
+    try p.expect("E 42P01 relation \"z\" does not exist @15\nZ I\n", "SELECT * FROM z");
+    try c.parse("", "CREATE TABLE par AS SELECT $1::int AS a, $2 AS b", &.{ 0, 1082 });
+    try c.bind("", "", &.{ .{ .text = "7" }, .{ .text = "2020-01-02" } }, &.{});
+    try c.execute("", 0);
+    try p.expectSync("1\n2\nC SELECT 1\nZ I\n");
+    try p.expect("T a:23 b:1082\nD 7 2020-01-02\nC SELECT 1\nZ I\n", "SELECT * FROM par");
+    // The enum and its array, as asyncpg asks for them: typtype is a
+    // "char", and the values go in binary.
+    try c.parse("", "SELECT typtype, attidentity FROM pg_type t JOIN pg_attribute ON attrelid = 't'::regclass AND attnum = 1 WHERE typname = 'mood'", &.{});
+    try c.bind("", "", &.{}, &.{1});
+    try c.describe('P', "");
+    try c.execute("", 0);
+    try p.expectSync("1\n2\nT typtype:18b attidentity:18b\nD e 0x00\nC SELECT 1\nZ I\n");
+    try testing.expectEqualStrings("G 1:1\n", try c.query("COPY t (m) FROM STDIN (FORMAT binary)"));
+    try c.copyData("PGCOPY\n\xff\r\n\x00" ++ "\x00\x00\x00\x00\x00\x00\x00\x00" ++ "\x00\x01\x00\x00\x00\x03sad\xff\xff");
+    try testing.expectEqualStrings("C COPY 1\nZ I\n", try c.copyDone());
+    try p.expect("T count:20\nD 1\nC SELECT 1\nZ I\n", "SELECT count(*) FROM t WHERE m = 'sad'");
+}
+
+test "pg: a bytea is read as byteain() reads it, from a literal, Bind and COPY" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    c.all = false;
+    _ = try c.query("CREATE TABLE t (id int, y bytea, a bytea[])");
+    try p.expect("C INSERT 0 2\nZ I\n", "INSERT INTO t VALUES (1, '\\x01', '{\"\\\\x02\",abc}'), (2, 'abc\\\\000', NULL)");
+    try p.expect("T y:17 a:1001\nD \\x01 {\"\\\\x02\",\"\\\\x616263\"}\nC SELECT 1\nZ I\n", "SELECT y, a FROM t WHERE y = '\\x01'");
+    try p.expect("E 22023 invalid hexadecimal digit: \"z\" @26\nZ I\n", "INSERT INTO t VALUES (3, '\\xzz')");
+    // A driver's string of no type, and one it says is a text.
+    for ([_]u32{ 0, 25 }) |oid| {
+        try c.parse("", "SELECT id FROM t WHERE y = $1", &.{oid});
+        try c.bind("", "", &.{.{ .text = "\\x01" }}, &.{});
+        try c.execute("", 0);
+        try p.expectSync("1\n2\nD 1\nC SELECT 1\nZ I\n");
+        try c.parse("", "INSERT INTO t (y) VALUES ($1)", &.{oid});
+        try c.bind("", "", &.{.{ .text = "\\x0" }}, &.{});
+        try c.execute("", 0);
+        try p.expectSync("1\nE 22023 invalid hexadecimal data: odd number of digits W:unnamed portal parameter $1 = '...'\nZ I\n");
+    }
+    try testing.expectEqualStrings("G 0:2\n", try c.query("COPY t (id, y) FROM STDIN"));
+    try c.copyData("7\t\\\\x0708\n8\tq\\\\001\n");
+    try testing.expectEqualStrings("C COPY 2\nZ I\n", try c.copyDone());
+    try p.expect("T y:17\nD \\x0708\nD \\x7101\nC SELECT 2\nZ I\n", "SELECT y FROM t WHERE id > 6 ORDER BY id");
+    try testing.expectEqualStrings("G 0:2\n", try c.query("COPY t (id, y) FROM STDIN"));
+    try c.copyData("9\t\\\\x0g\n");
+    try testing.expectEqualStrings("E 22023 invalid hexadecimal digit: \"g\" W:COPY t, line 1, column y: \"\\x0g\"\nZ I\n", try c.copyDone());
+}
+
+test "pg: an identifier longer than 63 bytes is cut, with a notice" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var p: Pair = undefined;
+    try p.start();
+    defer p.stop();
+    const c = &p.c;
+    c.all = false;
+    const cut = "i23456789_" ++ "i23456789_" ++ "i23456789_" ++ "i23456789_" ++ "i23456789_" ++ "i23456789_" ++ "i23";
+    const long = cut ++ "_and_more";
+    const told = "N NOTICE 42622 identifier \"" ++ long ++ "\" will be truncated to \"" ++ cut ++ "\"\n";
+    _ = try c.query("CREATE TABLE t (a int, b int)");
+    try p.expect(told ++ "C CREATE INDEX\nZ I\n", "CREATE INDEX " ++ long ++ " ON t (a)");
+    // (A statement that does not compile has no notices: docs/server.md.)
+    try p.expect("E 42P07 relation \"" ++ cut ++ "\" already exists\nZ I\n", "CREATE INDEX " ++ long ++ " ON t (b)");
+    try p.expect("T relname:19\nD " ++ cut ++ "\nC SELECT 1\nZ I\n", "SELECT relname FROM pg_class WHERE relname = '" ++ long ++ "'");
+    try p.expect(told ++ "H 0:1\nd 1\\n\nc\nC COPY 1\nZ I\n", "COPY (SELECT 1 AS " ++ long ++ ") TO STDOUT");
+    try p.expect(told ++ "C DROP INDEX\nZ I\n", "DROP INDEX " ++ long);
+    try p.expect(told ++ "T " ++ cut ++ ":23\nD 1\nC SELECT 1\nZ I\n", "SELECT 1 AS " ++ long);
+}
+
+/// A client of its own that runs `script` `times` times, each time to its
+/// end (with `retry`, again after 40001); what it was answered last if
+/// another error came.
+fn writer(addr: std.Io.net.IpAddress, script: []const []const u8, times: usize, retry: bool, failed: *std.atomic.Value(u32)) void {
+    var c: Client = .{};
+    defer c.deinit();
+    if ((c.connect(addr, "w", "") catch return) != null) return;
+    defer c.close();
+    var i: usize = 0;
+    next: while (i < times) {
+        for (script) |sql| {
+            const got = c.query(sql) catch "E lost";
+            if (!std.mem.startsWith(u8, got, "E ") and std.mem.indexOf(u8, got, "\nE ") == null) continue;
+            if (retry and std.mem.indexOf(u8, got, "E 40001 could not serialize access due to concurrent update") != null) {
+                _ = c.query("ROLLBACK") catch {};
+                continue :next;
+            }
+            std.debug.print("writer: {s}: {s}\n", .{ sql, got });
+            _ = failed.fetchAdd(1, .monotonic);
+            return;
+        }
+        i += 1;
+    }
+}
+
+fn expectAnswer(c: *Client, sql: []const u8, want: []const u8) !void {
+    const got = try c.query(sql);
+    testing.expectEqualStrings(want, got) catch |err| {
+        std.debug.print("{s}\n", .{sql});
+        return err;
+    };
+}
+
+test "pg wire: transactions of several clients wait for each other" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "erin", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE t (id int PRIMARY KEY, n int); INSERT INTO t VALUES (1, 0); CREATE TABLE s (id serial PRIMARY KEY, n int)");
+    const up = "UPDATE t SET n = n + 1 WHERE id = 1";
+    const scripts = [_]struct { []const []const u8, bool }{
+        .{ &.{ "BEGIN", up, "COMMIT" }, false },
+        .{ &.{ "BEGIN", "SELECT * FROM t", "SAVEPOINT a", up, "RELEASE a", "COMMIT" }, false },
+        .{ &.{ "BEGIN", "SELECT n FROM t FOR UPDATE", up, "COMMIT" }, false },
+        // The implicit transaction of a script.
+        .{ &.{"SELECT 1 FROM t; " ++ up}, false },
+        .{ &.{ "BEGIN", "SELECT nextval('s_id_seq') FROM t", up, "COMMIT" }, false },
+        // DDL, compiled as another client changes the schema.
+        .{ &.{ "CREATE TEMP TABLE x (a int PRIMARY KEY)", "CREATE TABLE IF NOT EXISTS y (b int UNIQUE)", "ALTER TABLE t ADD COLUMN IF NOT EXISTS z int", "DROP TABLE x", up }, false },
+        // A snapshot that is kept: PostgreSQL's error, and again.
+        .{ &.{ "BEGIN ISOLATION LEVEL REPEATABLE READ", "SELECT n FROM t", up, "COMMIT" }, true },
+    };
+    var total: usize = 0;
+    for (scripts) |s| {
+        var failed: std.atomic.Value(u32) = .init(0);
+        var tasks: [3]std.Io.Future(void) = undefined;
+        for (&tasks) |*t| t.* = try io.concurrent(writer, .{ f.srv.address(), s[0], 6, s[1], &failed });
+        for (&tasks) |*t| t.await(io);
+        try testing.expectEqual(@as(u32, 0), failed.load(.monotonic));
+        total += 3 * 6;
+        // No update is lost.
+        var buf: [64]u8 = undefined;
+        try expectAnswer(&c, "SELECT n FROM t", try std.fmt.bufPrint(&buf, "T n:23\nD {d}\nC SELECT 1\nZ I\n", .{total}));
+    }
+}
+
+test "pg wire: what a transaction sees of another, NOWAIT, and a canceled wait" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), "a", ""));
+    defer a.close();
+    var b: Client = .{};
+    defer b.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try b.connect(f.srv.address(), "b", ""));
+    defer b.close();
+    _ = try a.query("CREATE TABLE t (n int); INSERT INTO t VALUES (1)");
+    // READ COMMITTED: each statement sees what was committed, tables too.
+    _ = try a.query("BEGIN; SELECT * FROM t");
+    _ = try b.query("INSERT INTO t VALUES (2); CREATE TABLE u (x int)");
+    try expectAnswer(&a, "SELECT count(*) FROM t", "T count:20\nD 2\nC SELECT 1\nZ T\n");
+    try expectAnswer(&a, "SELECT * FROM u", "T x:23\nC SELECT 0\nZ T\n");
+    _ = try a.query("COMMIT");
+    // REPEATABLE READ: the first query's snapshot, not BEGIN's.
+    _ = try a.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+    _ = try b.query("INSERT INTO t VALUES (3)");
+    try expectAnswer(&a, "SELECT count(*) FROM t", "T count:20\nD 3\nC SELECT 1\nZ T\n");
+    _ = try b.query("INSERT INTO t VALUES (4)");
+    try expectAnswer(&a, "SELECT count(*) FROM t", "T count:20\nD 3\nC SELECT 1\nZ T\n");
+    try expectAnswer(&a, "UPDATE t SET n = 0", "E 40001 could not serialize access due to concurrent update\nZ E\n");
+    try expectAnswer(&a, "SELECT 1", "E 25P02 current transaction is aborted, commands ignored until end of transaction block\nZ E\n");
+    try expectAnswer(&a, "COMMIT", "C ROLLBACK\nZ I\n");
+    // LOCK TABLE ... IN SHARE MODE: what it read does not change unseen.
+    _ = try a.query("BEGIN; LOCK TABLE t IN SHARE MODE; SELECT count(*) FROM t");
+    _ = try b.query("INSERT INTO t VALUES (5)");
+    try expectAnswer(&a, "SELECT count(*) FROM t", "T count:20\nD 4\nC SELECT 1\nZ T\n");
+    try expectAnswer(&a, "DELETE FROM t", "E 40001 could not serialize access due to concurrent update\nZ E\n");
+    _ = try a.query("ROLLBACK");
+    // FOR UPDATE holds the lock; NOWAIT does not wait for it.
+    _ = try b.query("BEGIN; SELECT * FROM t FOR UPDATE");
+    _ = try a.query("BEGIN; CREATE TEMP TABLE mine (x int); INSERT INTO mine VALUES (1); SAVEPOINT s");
+    try expectAnswer(&a, "SELECT n FROM t FOR SHARE NOWAIT", "E 55P03 could not obtain lock on row in relation \"t\"\nZ E\n");
+    try expectAnswer(&a, "ROLLBACK TO s", "C ROLLBACK\nZ T\n");
+    // A cancel request ends the wait; the block is failed, not gone.
+    var stop: std.atomic.Value(bool) = .init(false);
+    var task = try io.concurrent(canceler, .{ f.srv.address(), a.pid, a.key, &stop });
+    const got = a.query("UPDATE t SET n = 0");
+    stop.store(true, .release);
+    task.await(io);
+    try testing.expectEqualStrings("E 57014 canceling statement due to user request\nZ E\n", try got);
+    try expectAnswer(&a, "ROLLBACK TO s; SELECT x FROM mine", "C ROLLBACK\nT x:23\nD 1\nC SELECT 1\nZ T\n");
+    _ = try b.query("COMMIT");
+    // A statement that writes, canceled: SQLite rolls back all of the
+    // transaction, which stays failed to the client.
+    _ = try a.query("INSERT INTO t VALUES (6)");
+    stop.store(false, .release);
+    task = try io.concurrent(canceler, .{ f.srv.address(), a.pid, a.key, &stop });
+    const got2 = a.query("INSERT INTO t WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c");
+    stop.store(true, .release);
+    task.await(io);
+    try testing.expectEqualStrings("E 57014 canceling statement due to user request\nZ E\n", try got2);
+    try expectAnswer(&a, "INSERT INTO t VALUES (7)", "E 25P02 current transaction is aborted, commands ignored until end of transaction block\nZ E\n");
+    try expectAnswer(&a, "COMMIT", "C ROLLBACK\nZ I\n");
+    try expectAnswer(&a, "SELECT count(*) FROM t WHERE n > 5", "T count:20\nD 0\nC SELECT 1\nZ I\n");
+}
+
+test "pg wire: READ ONLY, the transaction's settings, blocks and tags" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "erin", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE t (n int)");
+    try expectAnswer(&c, "START TRANSACTION READ ONLY, ISOLATION LEVEL SERIALIZABLE", "C START TRANSACTION\nZ T\n");
+    try expectAnswer(&c, "SHOW transaction_isolation; SHOW transaction_read_only", "T transaction_isolation:25\nD serializable\nC SHOW\nT transaction_read_only:25\nD on\nC SHOW\nZ T\n");
+    try expectAnswer(&c, "INSERT INTO t VALUES (1)", "E 25006 cannot execute INSERT in a read-only transaction\nZ E\n");
+    try expectAnswer(&c, "COMMIT AND CHAIN", "C ROLLBACK\nZ T\n");
+    try expectAnswer(&c, "COPY t FROM STDIN", "E 25006 cannot execute COPY FROM in a read-only transaction\nZ E\n");
+    _ = try c.query("ROLLBACK");
+    // The extended protocol: refused where it runs.
+    _ = try c.query("BEGIN READ ONLY");
+    try c.parse("", "SELECT n FROM t FOR UPDATE", &.{});
+    try c.bind("", "", &.{}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nE 25006 cannot execute SELECT FOR UPDATE in a read-only transaction\nZ E\n", try c.sync());
+    _ = try c.query("ROLLBACK");
+    // The client is told of the default, which each statement alone obeys.
+    try expectAnswer(&c, "SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", "C SET\nS default_transaction_read_only on\nZ I\n");
+    try expectAnswer(&c, "TRUNCATE t", "E 25006 cannot execute TRUNCATE TABLE in a read-only transaction\nZ I\n");
+    try expectAnswer(&c, "BEGIN READ WRITE; INSERT INTO t VALUES (1); COMMIT", "C BEGIN\nC INSERT 0 1\nC COMMIT\nZ I\n");
+    _ = try c.query("RESET default_transaction_read_only");
+    // Blocks: the implicit one of a script is not the client's.
+    try expectAnswer(&c, "SAVEPOINT a", "E 25P01 SAVEPOINT can only be used in transaction blocks\nZ I\n");
+    try expectAnswer(&c, "SELECT 1; RELEASE a", "T ?column?:23\nD 1\nC SELECT 1\nE 25P01 RELEASE SAVEPOINT can only be used in transaction blocks\nZ I\n");
+    try expectAnswer(&c, "INSERT INTO t VALUES (2); COMMIT; SELECT 1/0", "C INSERT 0 1\nN WARNING 25P01 there is no transaction in progress\nC COMMIT\nE 22012 division by zero\nZ I\n");
+    try expectAnswer(&c, "SELECT count(*) FROM t", "T count:20\nD 2\nC SELECT 1\nZ I\n");
+    try expectAnswer(&c, "SET LOCAL application_name = 'x'; SHOW application_name", "C SET\nT application_name:25\nD x\nC SHOW\nZ I\n");
+    try expectAnswer(&c, "SELECT 1; BEGIN ISOLATION LEVEL SERIALIZABLE", "T ?column?:23\nD 1\nC SELECT 1\nE 25001 SET TRANSACTION ISOLATION LEVEL must be called before any query\nZ I\n");
+    try expectAnswer(&c, "BEGIN; BEGIN", "C BEGIN\nN WARNING 25001 there is already a transaction in progress\nC BEGIN\nZ T\n");
+    try expectAnswer(&c, "ROLLBACK; ROLLBACK", "C ROLLBACK\nN WARNING 25P01 there is no transaction in progress\nC ROLLBACK\nZ I\n");
+}
+
+test "pg wire: statement_timeout and lock_timeout" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var a: Client = .{};
+    defer a.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try a.connect(f.srv.address(), "a", ""));
+    defer a.close();
+    var b: Client = .{};
+    defer b.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try b.connect(f.srv.address(), "b", ""));
+    defer b.close();
+    const late = "E 57014 canceling statement due to statement timeout\n";
+    const locked = "E 55P03 canceling statement due to lock timeout\n";
+    const endless = "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT count(*) FROM c";
+    _ = try a.query("CREATE TABLE t (n int); INSERT INTO t VALUES (1)");
+    // The statement's time; each of a script has its own.
+    // (A SET in the script that fails would be undone.)
+    _ = try a.query("SET statement_timeout = '30ms'");
+    try expectAnswer(&a, "SELECT 1; " ++ endless, "T ?column?:23\nD 1\nC SELECT 1\n" ++ late ++ "Z I\n");
+    try expectAnswer(&a, "BEGIN; " ++ endless, "C BEGIN\n" ++ late ++ "Z E\n");
+    try expectAnswer(&a, "ROLLBACK", "C ROLLBACK\nZ I\n");
+    try expectAnswer(&a, "INSERT INTO t " ++ endless, late ++ "Z I\n");
+    // One that gives rows is ended between them too.
+    const got = try a.query("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c) SELECT n FROM c");
+    try testing.expect(std.mem.endsWith(u8, got, "\n" ++ late ++ "Z I\n"));
+    // An extended query.
+    try a.parse("", endless, &.{});
+    try a.bind("", "", &.{}, &.{});
+    try a.execute("", 0);
+    try testing.expectEqualStrings("1\n2\n" ++ late ++ "Z I\n", try a.sync());
+    // SET LOCAL, RESET.
+    try expectAnswer(&a, "BEGIN; SET LOCAL statement_timeout = '90000'; SHOW statement_timeout; COMMIT; SHOW statement_timeout", "C BEGIN\nC SET\nT statement_timeout:25\nD 90s\nC SHOW\nC COMMIT\nT statement_timeout:25\nD 30ms\nC SHOW\nZ I\n");
+    _ = try a.query("RESET statement_timeout");
+    try expectAnswer(&a, "SET statement_timeout = '5S'", "E 22023 invalid value for parameter \"statement_timeout\": \"5S\" H:Valid units for this parameter are \"us\", \"ms\", \"s\", \"min\", \"h\", and \"d\".\nZ I\n");
+    // The wait for the write lock: of a statement alone, of one in a
+    // transaction that has read, within the time of the statement.
+    _ = try b.query("BEGIN; UPDATE t SET n = 2");
+    _ = try a.query("SET lock_timeout = 40");
+    try expectAnswer(&a, "UPDATE t SET n = 3", locked ++ "Z I\n");
+    try expectAnswer(&a, "BEGIN; SELECT n FROM t; UPDATE t SET n = 3", "C BEGIN\nT n:23\nD 1\nC SELECT 1\n" ++ locked ++ "Z E\n");
+    _ = try a.query("ROLLBACK; SET lock_timeout = '1h'; SET statement_timeout = 40");
+    try expectAnswer(&a, "UPDATE t SET n = 3", late ++ "Z I\n");
+    try expectAnswer(&a, "BEGIN; SELECT n FROM t FOR UPDATE", "C BEGIN\n" ++ late ++ "Z E\n");
+    // A cancel request ends the wait of a statement alone.
+    _ = try a.query("ROLLBACK; RESET statement_timeout");
+    var stop: std.atomic.Value(bool) = .init(false);
+    var task = try io.concurrent(canceler, .{ f.srv.address(), a.pid, a.key, &stop });
+    const canceled = a.query("UPDATE t SET n = 3");
+    stop.store(true, .release);
+    task.await(io);
+    try testing.expectEqualStrings("E 57014 canceling statement due to user request\nZ I\n", try canceled);
+    _ = try b.query("COMMIT");
+    try expectAnswer(&a, "UPDATE t SET n = n + 1", "C UPDATE 1\nZ I\n");
+}
+
+test "pg wire: two sessions with the same temporary table" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var cs = [_]Client{ .{}, .{} };
+    defer for (&cs) |*c| c.deinit();
+    for (&cs) |*c| {
+        try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "a", ""));
+        try expectAnswer(c, "CREATE TEMP TABLE t (id serial PRIMARY KEY, n int)", "C CREATE TABLE\nZ I\n");
+    }
+    for (&cs) |*c| try expectAnswer(c, "INSERT INTO t (n) VALUES (1), (2) RETURNING id", "T id:23\nD 1\nD 2\nC INSERT 0 2\nZ I\n");
+    for (&cs) |*c| c.close();
+}
+
+test "pg wire: statements that ORMs and migration tools send" {
+    if (!xqlite.Dialect.postgres.built()) return;
+    var f: Fixture = undefined;
+    try f.start(.{});
+    defer f.stop();
+    var c: Client = .{};
+    defer c.deinit();
+    try testing.expectEqual(@as(?[]const u8, null), try c.connect(f.srv.address(), "erin", ""));
+    defer c.close();
+    _ = try c.query("CREATE TABLE u (id serial PRIMARY KEY, email varchar(50) UNIQUE); CREATE TABLE o (id serial PRIMARY KEY, uid int REFERENCES u)");
+    // A DO block: its tag, its notices, the SQLSTATE and the context of
+    // what fails in it, and that it is undone then.
+    try testing.expectEqualStrings("N NOTICE 00000 made 2 W:PL/pgSQL function inline_code_block line 1 at RAISE\nC DO\nZ I\n", try c.query("DO $$ BEGIN INSERT INTO u (email) VALUES ('a'), ('b'); RAISE NOTICE 'made %', 1 + 1; END $$"));
+    try testing.expectEqualStrings("C DO\nZ I\n", try c.query("DO $$ BEGIN INSERT INTO u (email) VALUES ('a'); EXCEPTION WHEN unique_violation THEN NULL; END $$"));
+    try testing.expectEqualStrings("T count:20\nD 2\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM u"));
+    try testing.expect(std.mem.startsWith(u8, try c.query("DO $$ BEGIN DELETE FROM u; RAISE EXCEPTION 'no' USING ERRCODE = 'XQ001'; END $$"), "E XQ001 no"));
+    try testing.expectEqualStrings("T count:20\nD 2\nC SELECT 1\nZ I\n", try c.query("SELECT count(*) FROM u"));
+    // What of PL/pgSQL is not supported is an error, not a skipped line.
+    try testing.expect(std.mem.startsWith(u8, try c.query("DO $$ DECLARE n int; BEGIN n := 1; END $$"), "E 0A000 "));
+    try c.parse("", "DO $$ BEGIN PERFORM 1; END $$", &.{});
+    try c.bind("", "", &.{}, &.{});
+    try c.execute("", 0);
+    try testing.expectEqualStrings("1\n2\nC DO\nZ I\n", try c.sync());
+    // Sequelize's findOrCreate(): the row, or the detail of the failure,
+    // in a transaction that goes on.
+    const make = "CREATE OR REPLACE FUNCTION pg_temp.testfunc(OUT response \"u\", OUT sequelize_caught_exception text) RETURNS RECORD AS $func_1$ BEGIN INSERT INTO \"u\" (\"email\") VALUES ('b') RETURNING * INTO response; EXCEPTION WHEN unique_violation THEN GET STACKED DIAGNOSTICS sequelize_caught_exception = PG_EXCEPTION_DETAIL; END $func_1$ LANGUAGE plpgsql; ";
+    const call = "SELECT (testfunc.response).\"id\", (testfunc.response).\"email\", testfunc.sequelize_caught_exception FROM pg_temp.testfunc(); DROP FUNCTION IF EXISTS pg_temp.testfunc();";
+    try testing.expectEqualStrings("C BEGIN\nZ T\n", try c.query("BEGIN"));
+    try testing.expectEqualStrings(
+        \\C CREATE FUNCTION
+        \\T id:23 email:1043(54) sequelize_caught_exception:25
+        \\D NULL NULL Key (email)=(b) already exists.
+        \\C SELECT 1
+        \\C DROP FUNCTION
+        \\Z T
+        \\
+    , try c.query(make ++ call));
+    try testing.expectEqualStrings("C COMMIT\nZ I\n", try c.query("COMMIT"));
+    // The tags of the others.
+    try testing.expectEqualStrings("E 0A000 cannot truncate a table referenced in a foreign key constraint D:Table \"o\" references \"u\". H:Truncate table \"o\" at the same time, or use TRUNCATE ... CASCADE.\nZ I\n", try c.query("TRUNCATE u"));
+    try testing.expectEqualStrings("N NOTICE 00000 truncate cascades to table \"o\"\nC TRUNCATE TABLE\nZ I\n", try c.query("TRUNCATE u RESTART IDENTITY CASCADE"));
+    try testing.expectEqualStrings("T id:23\nD 1\nC INSERT 0 1\nZ I\n", try c.query("INSERT INTO u (email) VALUES ('z') RETURNING id"));
+    try testing.expectEqualStrings("C ALTER INDEX\nZ I\n", try c.query("ALTER INDEX u_email_key RENAME TO u_mail"));
+    try testing.expectEqualStrings("C ALTER SEQUENCE\nZ I\n", try c.query("ALTER SEQUENCE u_id_seq RENAME TO useq"));
+    try testing.expectEqualStrings("C VACUUM\nZ I\n", try c.query("VACUUM (ANALYZE) u"));
+    try testing.expectEqualStrings("C REINDEX\nZ I\n", try c.query("REINDEX TABLE u"));
+    try testing.expectEqualStrings("T ?column?:23\nD 1\nC SELECT 1\nE 25001 VACUUM cannot run inside a transaction block\nZ I\n", try c.query("SELECT 1; VACUUM"));
+    try testing.expectEqualStrings("T upper:25\nD ABC\nC SELECT 1\nZ I\n", try c.query("SELECT * FROM upper('abc')"));
+    // The parameters of LIMIT and OFFSET (which pgx encodes by type).
+    try c.parse("", "SELECT id FROM u WHERE email = $1 ORDER BY id LIMIT $2 OFFSET $3", &.{});
+    try c.describe('S', "");
+    try testing.expectEqualStrings("1\nt 25 20 20\nT id:23\nZ I\n", try c.sync());
+    // Django's sequence reset.
+    try testing.expectEqualStrings("T setval:20\nD 1\nC SELECT 1\nZ I\n", try c.query("SELECT setval(pg_get_serial_sequence('\"o\"','id'), coalesce(max(\"id\"), 1), max(\"id\") IS NOT null) FROM \"o\""));
     try c.terminate();
 }

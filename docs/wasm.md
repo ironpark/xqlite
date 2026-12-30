@@ -136,7 +136,7 @@ WASI에는 권고 잠금(`fcntl(F_SETLK)`, `flock`)이 없고, 브라우저에�
 | 64비트 원자 연산 | wasm32에는 atomics 기능 없이는 없음. 힙 한도(`soft_heap_limit`)는 단일 스레드 빌드에서 일반 변수(`src/util/platform.zig`의 `Atomic`) |
 | 메모리 | WASI는 wasi-libc의 `malloc`, freestanding은 `std.heap.wasm_allocator`(memory.grow) |
 | 시계 | WASI는 `clock_gettime`, freestanding은 `xq_host_now_ms` |
-| 시간대 | 둘 다 UTC뿐. `'localtime'` 수정자는 UTC를 돌려줌(wasi-libc의 `localtime_r`과 같음) |
+| 시간대 | SQLite의 `'localtime'` 수정자는 둘 다 UTC를 돌려줌(wasi-libc의 `localtime_r`과 같음). PostgreSQL 방언의 시간대(`SET TIME ZONE`, `AT TIME ZONE`)는 바이너리에 든 표(29.5 KB)로 동작 |
 | 환경 변수 | freestanding에는 없음(`XQ_WHERETRACE` 등은 꺼짐) |
 | mmap | 쓰지 않음. 데이터 파일 mmap은 없어 `PRAGMA mmap_size`는 늘 0(`SQLITE_MAX_MMAP_SIZE=0`인 빌드처럼)이고, `-shm`은 힙 메모리 |
 | 확장 로드 | `load_extension()`은 네이티브에서도 언제나 거절하므로(dlopen 없음) 차이 없음 |
@@ -161,7 +161,7 @@ zig-out/bin/xqt wasi --wasm PATH     # WASI 빌드 하나를 따로
 ## 제한
 
 - 프로세스 사이의 잠금이 없습니다([잠금과 WAL](#잠금과-wal)).
-- 시간대는 UTC뿐입니다.
+- `'localtime'` 수정자의 시간대는 UTC뿐입니다. PostgreSQL 방언의 시간대는 모두 쓸 수 있습니다.
 - 스레드를 쓰는 빌드(wasm32 + atomics + shared memory)는 시도하지 않았습니다.
 - 내보내는 API는 최소한입니다. BLOB 바인딩, 사용자 함수, 백업은 없습니다. C ABI가 생기면 그것을 내보낼 계획입니다.
 - 브라우저 예제(OPFS)는 실제 브라우저에서 확인하지 않았습니다. 여러 탭에서 같은 DB를 쓰는 잠금(Web Locks)은 없습니다.

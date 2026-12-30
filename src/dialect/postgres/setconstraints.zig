@@ -43,6 +43,7 @@ const dconstraint = @import("../constraint.zig");
 const dialect = @import("../dialect.zig");
 const dfunc = @import("../func.zig");
 const parser = @import("parser.zig");
+const constraints = @import("constraints.zig");
 const pg_state = @import("state.zig");
 
 const Allocator = std.mem.Allocator;
@@ -165,7 +166,7 @@ fn modesOf(db: *Sqlite3) *Modes {
 }
 
 /// Whether SET CONSTRAINTS may make `fk` deferred or immediate.
-fn deferrable(fk: *const FKey) bool {
+pub fn deferrable(fk: *const FKey) bool {
     return fk.is_deferrable or fk.is_deferred;
 }
 
@@ -295,7 +296,7 @@ pub fn commitError(db: *Sqlite3) error{OutOfMemory}!?[:0]u8 {
     defer arena.deinit();
     const f = try violated(db, arena.allocator(), null) orelse return null;
     const msg, const state = try util.joinFields(arena.allocator(), .of("23503"), f);
-    return try dconstraint.encodeError(db.gpa, state, msg);
+    return try dconstraint.encodeError(db.gpa, state, f.names, msg);
 }
 
 /// The foreign keys whose deferred violations fail at SET CONSTRAINTS ...
@@ -602,14 +603,17 @@ fn violations(db: *Sqlite3, a: Allocator, i_db: usize, t: *Table, check: []const
         // (No rowid: a WITHOUT ROWID table's.)
         const values = if (api.columnType(q.v, 1) != vi.SQLITE_NULL) try keyValues(db, a, i_db, t, fk, api.columnInt64(q.v, 1)) else null;
         const joined = dialect.Violation.joined;
+        const about = try constraints.namesOf(a, .{ .kind = .foreign_key, .op = .insert, .database = db.dbs.items[i_db].name, .table = t.name, .name = names[i] });
         try best.see(a, .{
             .message = try std.fmt.allocPrint(a, "insert or update on table \"{s}\" violates foreign key constraint \"{s}\"", .{ table, names[i] }),
             .detail = if (values) |z| try std.fmt.allocPrint(a, "Key ({s})=({s}) is not present in table \"{s}\".", .{ try joined(a, try colNames(a, fk), "{s}", ", "), z, parent }) else null,
+            .names = about,
         });
         const refs = try parentNames(db, a, i_db, fk) orelse continue;
         try best.see(a, .{
             .message = try std.fmt.allocPrint(a, "update or delete on table \"{s}\" violates foreign key constraint \"{s}\" on table \"{s}\"", .{ parent, names[i], table }),
             .detail = if (values) |z| try std.fmt.allocPrint(a, "Key ({s})=({s}) is still referenced from table \"{s}\".", .{ try joined(a, refs, "{s}", ", "), z, table }) else null,
+            .names = about,
         });
     }
 }

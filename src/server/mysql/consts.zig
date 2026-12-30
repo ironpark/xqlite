@@ -43,6 +43,7 @@ pub const Status = struct {
     pub const autocommit: u16 = 2;
     pub const more_results_exists: u16 = 8;
     pub const no_backslash_escapes: u16 = 512;
+    pub const in_trans_readonly: u16 = 8192;
 };
 
 /// Commands (COM_*).

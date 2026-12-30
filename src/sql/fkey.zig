@@ -10,6 +10,7 @@ const std = @import("std");
 const int = @import("sqlite_int.zig");
 const util = @import("util.zig");
 const build = @import("build.zig");
+const typing = @import("typing.zig");
 const expr_mod = @import("expr.zig");
 const select_mod = @import("select.zig");
 const resolve = @import("resolve.zig");
@@ -605,7 +606,7 @@ fn fkActionTrigger(p: *Parse, t: *Table, fk: *FKey, changes: ?*ExprList) Oom!?*T
             } else if (action == OE.SetDflt) {
                 const col = &fk.from.cols[@intCast(i_from_col)];
                 const dflt = if (col.col_flags.intersects(COLFLAG.GENERATED)) null else build.columnExprAuth(fk.from, col, p);
-                new = if (dflt) |d| (try expr_mod.exprDup(a, d)).? else try expr_mod.exprAlloc(a, TK.NULL, null, false);
+                new = if (dflt) |d| (try expr_mod.exprDup(a, try typing.defaultValue(p, fk.from, col, d, true))).? else try expr_mod.exprAlloc(a, TK.NULL, null, false);
             } else {
                 new = try expr_mod.exprAlloc(a, TK.NULL, null, false);
             }

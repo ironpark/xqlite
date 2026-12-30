@@ -72,6 +72,13 @@ pub fn vdbeErrorState(v: *Vdbe, state: int.ErrorState, comptime fmt: []const u8,
     if (v.err_msg != null) v.err_state = state;
 }
 
+/// vdbeErrorState() of an error about `names` (int.ErrorNames).
+pub fn vdbeErrorNames(v: *Vdbe, state: int.ErrorState, names: int.ErrorNames, msg: []const u8) void {
+    var st = state;
+    st.names = v.db.xq.error_names.record(v.db.gpa, names);
+    vdbeErrorState(v, st, "{s}", .{msg});
+}
+
 /// Port of sqlite3VdbeSetSql().
 pub fn setSql(v: *Vdbe, z: []const u8, prep_flags: int.PrepFlags) void {
     v.prep_flags = prep_flags;
@@ -1002,6 +1009,7 @@ pub fn rewind(v: *Vdbe) void {
     v.i_statement = 0;
     v.n_fk_constraint = 0;
     v.xq_fk_error = null;
+    v.xq_ran = 0;
     freeFkOwned(v);
 }
 
@@ -1062,8 +1070,27 @@ pub fn makeReady(v: *Vdbe, p: *Parse) void {
 pub fn addNotices(v: *Vdbe, from: *const Vdbe) void {
     if (from.xq_notices.len == 0) return;
     const a = v.alloc();
-    const more = copyNotices(a, from.xq_notices) catch return oom(v);
+    var its: std.ArrayList(int.Notice) = .empty;
+    // (The names of its text cut: the statement `v` told of its own, which
+    // the steps repeat.)
+    for (from.xq_notices) |n| if (!std.mem.eql(u8, &n.sqlstate, "42622")) its.append(a, n) catch return oom(v);
+    if (its.items.len == 0) return;
+    const more = copyNotices(a, its.items) catch return oom(v);
     v.xq_notices = std.mem.concat(a, int.Notice, &.{ v.xq_notices, more }) catch return oom(v);
+}
+
+/// xqlite: a notice of `v` as it runs (a function's warning), its text
+/// copied. Lost if memory runs out.
+pub fn addNotice(v: *Vdbe, n: int.Notice) void {
+    const own = copyNotices(v.alloc(), &.{n}) catch return;
+    const len = v.xq_notices.len;
+    if (len >= v.xq_notices_room.len or v.xq_notices.ptr != v.xq_notices_room.ptr) {
+        const room = v.alloc().alloc(int.Notice, @max(2 * len, 8)) catch return;
+        @memcpy(room[0..len], v.xq_notices);
+        v.xq_notices_room = room;
+    }
+    v.xq_notices_room[len] = own[0];
+    v.xq_notices = v.xq_notices_room[0 .. len + 1];
 }
 
 /// Copy the notices into the program, which outlives the Parse.
@@ -1187,6 +1214,7 @@ pub fn setNumCols(v: *Vdbe, n: u16) void {
     if (v.col_meta.len > 0) releaseMemArray(v.col_meta);
     v.col_meta = &.{};
     v.xq_col_types = &.{};
+    v.xq_col_sources = &.{};
     v.n_res_column = n;
     v.col_names = v.alloc().alloc(Mem, @as(usize, n) * vi.COLNAME_N) catch {
         v.db.oomFault();
@@ -1499,7 +1527,7 @@ fn fkError(v: *Vdbe) FkError {
     if (v.xq_fk_error) |z| {
         // xqlite: the dialect's error of the violation counted.
         const d = @import("../dialect/constraint.zig").decode(std.mem.span(z));
-        vdbeErrorState(v, d.state, "{s}", .{d.msg});
+        vdbeErrorNames(v, d.state, d.names, d.msg);
     } else if (@import("../dialect/dialect.zig").spec(v.xq_lang.dialect).hooks.constraint.foreign_key) |f| {
         vdbeErrorState(v, f.state, "{s}", .{f.msg});
     } else {
@@ -1625,6 +1653,9 @@ pub fn halt(v: *Vdbe) error{Busy}!void {
     if (v.is_reader) db.n_vdbe_read -= 1;
     v.e_vdbe_state = .halt;
     if (db.malloc_failed) v.rc = RC.NOMEM;
+    // xqlite: the dialects' session state of a statement that was a
+    // transaction of its own.
+    if (db.auto_commit and db.n_vdbe_active == 0) @import("../dialect/dialect.zig").statementEnded(db, v.rc == RC.OK);
     if (v.rc == RC.BUSY) return error.Busy;
 }
 

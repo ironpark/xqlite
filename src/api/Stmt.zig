@@ -205,6 +205,17 @@ pub fn columnOrigin(s: *Stmt, i: usize) ?Origin {
 
 pub const Origin = engine.Origin;
 
+/// The table or view in FROM whose column result column `i` is, as
+/// PostgreSQL's RowDescription tells it: a view is not looked through (as
+/// columnOrigin() does), a subquery and a query of WITH are. Null for an
+/// expression, and in SQLite's dialect. Valid as columnOrigin()'s, and
+/// found with it.
+pub fn columnSource(s: *Stmt, i: usize) ?ColumnSource {
+    return engine.columnSource(s.vm, i);
+}
+
+pub const ColumnSource = engine.ColumnSource;
+
 pub const ColumnConstraints = engine.ColumnConstraints;
 
 /// What the schema says of the table column that result column `i`
@@ -269,6 +280,19 @@ pub const Notice = engine.Notice;
 /// client to leave out. Empty in SQLite's dialect.
 pub fn notices(s: *const Stmt) []const Notice {
     return engine.notices(s.vm);
+}
+
+/// Before the statement runs in an open transaction: take the write locks
+/// it needs, waiting for them (OpenOptions.busy_timeout_ms), which the
+/// statement itself cannot once it has read. After Db.refreshSnapshot().
+pub fn acquireLocks(s: *const Stmt) Error!void {
+    return s.conn.check(engine.acquireLocks(s.vm));
+}
+
+/// PostgreSQL's statement_timeout counts from the next step() on, for
+/// a statement that goes on for a new request (a portal's Execute).
+pub fn restartClock(s: *const Stmt) void {
+    engine.restartClock(s.vm);
 }
 
 /// Those of notices() that are of the statements it ran.

@@ -264,7 +264,7 @@ std.debug.print("{d} {t}\n", .{ id, db.dialect() });
 - `db.lastError() ?ErrorInfo`: `sqlite3_extended_errcode()`, `sqlite3_errmsg()`, `sqlite3_error_offset()`에 해당합니다. 메시지는 빌린 값입니다.
   - `sqlstate`: 그 오류의 SQLSTATE(PostgreSQL의 코드 공간)입니다. `no such table`은 어느 방언에서나 `42P01`입니다. 엔진이나 방언이 오류를 낼 때 남긴 것이고, 확장 코드가 구분하는 오류(제약, BUSY ...)에는 없을 수 있습니다.
   - `dialect_number`: 연결의 방언이 그 오류에 매기는 번호입니다(MariaDB의 1146, SQL Server의 208, Oracle의 942).
-  - `info.fields()`: 메시지의 첫 줄 뒤에 붙은 PostgreSQL의 `DETAIL`, `HINT`, `CONTEXT` 줄을 떼어 냅니다([PostgreSQL 호환](postgres/differences.md)). 메시지를 읽지 않고 엔진이 적은 자리(`info.fields_at`)에서 자릅니다. 메시지를 복사해 두었다면 `ErrorInfo.splitFields(message, fields_at)`.
+  - `info.fields()`: 메시지의 첫 줄 뒤에 붙은 PostgreSQL의 `DETAIL`, `HINT`, `CONTEXT` 줄을 떼어 냅니다([PostgreSQL 호환](postgres/differences.md)). 메시지를 읽지 않고 엔진이 적은 자리(`info.fields_at`)에서 자릅니다. 메시지를 복사해 두었다면 `ErrorInfo.splitFields(message, fields_at)`. `fields().names`는 PostgreSQL 방언의 오류가 말하는 객체입니다: `schema`, `table`, `column`, `data_type`, `constraint`(없으면 null). 제약 위반을 찾은 자리에서 적은 이름이고 메시지를 읽은 것이 아닙니다.
 - `OpenOptions.diagnostics = &diag`: std.json의 Diagnostics처럼 호출자가 가진 구조체에 실패를 복사해 둡니다.
   - 그 연결과 문장의 모든 실패, 그리고 연결 객체가 없는 `open()` 실패까지 기록합니다.
   - 할당 없이 메시지를 256바이트(`Diagnostics.max_message`)까지 저장합니다. 전체 메시지는 `lastError()`에 있습니다.
@@ -420,6 +420,7 @@ db.loadExtension("./regex0", null) catch |err| {
 | (`Vdbe.changeCntOn`) | `Stmt.countsChanges()` |
 | (문장의 종류) | `Stmt.command()` (`xqlite.command.Command`: 동사, DDL의 객체 종류. 방언이 파싱하며 기록한 것이라 `/* x */ WITH ... DELETE`도 `delete`) |
 | (PostgreSQL의 COPY) | `Db.carryCopies()`(이 연결의 주인이 `COPY`의 데이터를 나름), `Stmt.copy()` (`xqlite.Copy`: 방향, 형식, 옵션, 열) |
+| (PostgreSQL의 `RowDescription`) | `Stmt.columnSource(i)` (결과 열이 그대로 읽는 테이블이나 뷰와 열의 번호, 식이면 null. 뷰를 지나면 뷰의 것이라 `columnOrigin`과 다름. 타입이 있는 방언만), `Db.relationOid(database, table)` (방언이 그 릴레이션에 매긴 번호: PostgreSQL의 `pg_class.oid`) |
 | (PostgreSQL의 NOTICE) | `Stmt.notices()` (문장이 실행될 때마다 알리는 것: `Notice`의 수준, SQLSTATE, `fields`(`ErrorFields`: 메시지, `DETAIL`, `HINT`, `CONTEXT`). SQLite 방언은 늘 비어 있음, [NOTICE](postgres/differences.md)), `Db.noticeLevel()` (클라이언트에 보낼 가장 낮은 수준: `client_min_messages`) |
 | `PRAGMA schema_version` (파일을 읽지 않음) | `Db.schemaVersion(name)` |
 | `sqlite3_reset` / `sqlite3_finalize` | `Stmt.reset()` / `Stmt.finalize()` |

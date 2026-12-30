@@ -41,10 +41,50 @@ pub fn now() struct { sec: i64, nsec: i64 } {
     @compileError("xqlite: no clock on this target without the C library");
 }
 
+/// A clock that only goes on, in microseconds from any start
+/// (clock_gettime(CLOCK_MONOTONIC); the host's time if freestanding).
+pub fn monotonicUs() i64 {
+    if (has_libc) {
+        var ts: std.c.timespec = undefined;
+        _ = std.c.clock_gettime(.MONOTONIC, &ts);
+        return @as(i64, @intCast(ts.sec)) * std.time.us_per_s + @divTrunc(@as(i64, @intCast(ts.nsec)), std.time.ns_per_us);
+    }
+    const t = now();
+    return t.sec * std.time.us_per_s + @divTrunc(t.nsec, std.time.ns_per_us);
+}
+
 /// getenv(): null where there is no environment (freestanding).
 pub fn getenv(name: [*:0]const u8) ?[*:0]const u8 {
     if (has_libc) return std.c.getenv(name);
     return null;
+}
+
+/// Whether the system may have files the engine reads besides databases
+/// (the time zones of /usr/share/zoneinfo).
+const has_files = has_libc and !is_wasm and builtin.os.tag != .windows;
+
+/// The bytes of the file `path` (at most `max` of them), in `gpa`; null
+/// if there is none, or it cannot be read, or is larger, and on a target
+/// without such files.
+pub fn readFile(gpa: std.mem.Allocator, path: [*:0]const u8, max: usize) error{OutOfMemory}!?[]u8 {
+    if (!has_files) return null;
+    const fd = std.c.open(path, .{ .ACCMODE = .RDONLY, .CLOEXEC = true });
+    if (fd < 0) return null;
+    defer _ = std.c.close(fd);
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    while (true) {
+        try out.ensureUnusedCapacity(gpa, 4096);
+        const room = out.unusedCapacitySlice();
+        const n = std.c.read(fd, room.ptr, room.len);
+        // (A directory opens, and is not read.)
+        if (n < 0 or out.items.len + @as(usize, @intCast(n)) > max) {
+            out.deinit(gpa);
+            return null;
+        }
+        if (n == 0) return try out.toOwnedSlice(gpa);
+        out.items.len += @intCast(n);
+    }
 }
 
 /// Whether `std.atomic.Value(T)` works on this target: wasm32 has no

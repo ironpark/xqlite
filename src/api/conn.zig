@@ -48,6 +48,7 @@ pub const Conn = struct {
             .sqlstate = if (state) |st| st.sqlstate else null,
             .dialect_number = if (state) |st| if (st.number != 0) st.number else null else null,
             .fields_at = if (state) |st| st.fields else .{},
+            .names = if (state) |st| engine.errorNames(c.h, st) else .{},
         };
     }
 

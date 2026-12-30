@@ -1081,6 +1081,11 @@ pub const Renderer = struct {
             if (it.desc) try r.put(" DESC");
         }
         try r.put(")");
+        if (ci.note) |n| {
+            try r.put(" /*");
+            try r.put(n);
+            try r.put("*/");
+        }
         if (ci.where) |w| {
             try r.put(" WHERE ");
             try r.expr(w);

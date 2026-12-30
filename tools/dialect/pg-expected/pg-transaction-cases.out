@@ -1,0 +1,337 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-transaction-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case fa6bfce8867dda25 READ ONLY refuses: data-modifying statements
+ERROR:  cannot execute INSERT in a read-only transaction
+ERROR:  cannot execute UPDATE in a read-only transaction
+ERROR:  cannot execute DELETE in a read-only transaction
+ERROR:  cannot execute MERGE in a read-only transaction
+ERROR:  cannot execute SELECT in a read-only transaction
+ERROR:  cannot execute TRUNCATE TABLE in a read-only transaction
+ERROR:  cannot execute TRUNCATE TABLE in a read-only transaction
+ERROR:  cannot execute INSERT in a read-only transaction
+ERROR:  cannot execute DELETE in a read-only transaction
+ERROR:  cannot execute SELECT FOR UPDATE in a read-only transaction
+ERROR:  cannot execute SELECT FOR SHARE in a read-only transaction
+ERROR:  cannot execute SELECT FOR NO KEY UPDATE in a read-only transaction
+ERROR:  cannot execute SELECT FOR KEY SHARE in a read-only transaction
+ERROR:  cannot execute SELECT FOR UPDATE in a read-only transaction
+ERROR:  cannot execute nextval() in a read-only transaction
+ERROR:  cannot execute setval() in a read-only transaction
+a|b
+1|one
+(1 row)
+==== case 29e0d2e4fba80d80 READ ONLY refuses: data definition
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+ERROR:  cannot execute CREATE TABLE in a read-only transaction
+ERROR:  cannot execute CREATE TABLE AS in a read-only transaction
+ERROR:  cannot execute SELECT INTO in a read-only transaction
+ERROR:  cannot execute CREATE VIEW in a read-only transaction
+ERROR:  cannot execute CREATE VIEW in a read-only transaction
+ERROR:  cannot execute CREATE MATERIALIZED VIEW in a read-only transaction
+ERROR:  cannot execute REFRESH MATERIALIZED VIEW in a read-only transaction
+ERROR:  cannot execute CREATE INDEX in a read-only transaction
+ERROR:  cannot execute CREATE SCHEMA in a read-only transaction
+ERROR:  cannot execute CREATE SEQUENCE in a read-only transaction
+ERROR:  cannot execute CREATE TYPE in a read-only transaction
+ERROR:  cannot execute ALTER TABLE in a read-only transaction
+ERROR:  cannot execute ALTER SEQUENCE in a read-only transaction
+ERROR:  cannot execute DROP TABLE in a read-only transaction
+ERROR:  cannot execute DROP TABLE in a read-only transaction
+ERROR:  cannot execute DROP TABLE in a read-only transaction
+ERROR:  cannot execute DROP VIEW in a read-only transaction
+ERROR:  cannot execute DROP MATERIALIZED VIEW in a read-only transaction
+ERROR:  cannot execute DROP SEQUENCE in a read-only transaction
+ERROR:  cannot execute COMMENT in a read-only transaction
+a|b
+1|one
+(1 row)
+==== case d61efadf7db19de2 READ ONLY lets: reads, temporary tables, settings
+a
+2
+3
+(2 rows)
+?column?
+(0 rows)
+a|b
+1|one
+(1 row)
+application_name
+x
+(1 row)
+a
+1
+(1 row)
+ERROR:  relation "nosuch" does not exist
+LINE 1: SELECT * FROM nosuch;
+                      ^
+ERROR:  cannot execute INSERT in a read-only transaction
+count
+1
+(1 row)
+==== case 949d31ab098c54a9 the characteristics of a transaction
+transaction_isolation
+serializable
+(1 row)
+transaction_isolation
+serializable
+(1 row)
+transaction_read_only
+on
+(1 row)
+transaction_deferrable
+on
+(1 row)
+current_setting|current_setting
+serializable|read committed
+(1 row)
+transaction_isolation
+serializable
+(1 row)
+transaction_read_only
+on
+(1 row)
+transaction_deferrable
+on
+(1 row)
+transaction_isolation
+read committed
+(1 row)
+transaction_read_only
+off
+(1 row)
+transaction_read_only
+on
+(1 row)
+transaction_isolation
+repeatable read
+(1 row)
+transaction_isolation
+read uncommitted
+(1 row)
+transaction_read_only
+on
+(1 row)
+WARNING:  there is already a transaction in progress
+transaction_isolation
+serializable
+(1 row)
+WARNING:  there is no transaction in progress
+==== case ea45467e74b379b9 transaction modes that are none
+ERROR:  syntax error at or near ";"
+LINE 1: BEGIN READ ONLY,;
+                        ^
+ERROR:  syntax error at or near "NONE"
+LINE 1: BEGIN ISOLATION LEVEL NONE;
+                              ^
+ERROR:  syntax error at or near ";"
+LINE 1: SET TRANSACTION;
+                       ^
+==== case d7884b08ede9b513 the defaults of transactions
+default_transaction_isolation
+repeatable read
+(1 row)
+transaction_isolation
+repeatable read
+(1 row)
+transaction_read_only
+on
+(1 row)
+ERROR:  cannot execute INSERT in a read-only transaction
+ERROR:  cannot execute INSERT in a read-only transaction
+transaction_read_only
+on
+(1 row)
+ERROR:  cannot execute INSERT in a read-only transaction
+transaction_read_only
+on
+(1 row)
+default_transaction_read_only
+on
+(1 row)
+transaction_isolation
+read committed
+(1 row)
+transaction_deferrable
+on
+(1 row)
+transaction_deferrable
+off
+(1 row)
+a
+2
+(1 row)
+ERROR:  invalid value for parameter "default_transaction_isolation": "foo"
+HINT:  Available values: serializable, repeatable read, read committed, read uncommitted.
+ERROR:  parameter "default_transaction_read_only" requires a Boolean value
+default_transaction_isolation
+serializable
+(1 row)
+default_transaction_isolation
+read committed
+(1 row)
+ERROR:  parameter "transaction_isolation" cannot be reset
+ERROR:  parameter "transaction_read_only" cannot be reset
+==== case c4ace96c78bf6b3e what a query or a savepoint fixes
+?column?
+1
+(1 row)
+ERROR:  SET TRANSACTION ISOLATION LEVEL must be called before any query
+?column?
+1
+(1 row)
+transaction_read_only
+on
+(1 row)
+ERROR:  transaction read-write mode must be set before any query
+?column?
+1
+(1 row)
+ERROR:  SET TRANSACTION [NOT] DEFERRABLE must be called before any query
+transaction_isolation
+read committed
+(1 row)
+ERROR:  SET TRANSACTION ISOLATION LEVEL must not be called in a subtransaction
+ERROR:  SET TRANSACTION [NOT] DEFERRABLE cannot be called within a subtransaction
+ERROR:  cannot set transaction read-write mode inside a read-only transaction
+transaction_read_only
+on
+(1 row)
+transaction_read_only
+off
+(1 row)
+transaction_read_only
+off
+(1 row)
+ERROR:  savepoint "nosuch" does not exist
+ERROR:  COMMIT AND CHAIN can only be used in transaction blocks
+ERROR:  ROLLBACK AND CHAIN can only be used in transaction blocks
+ERROR:  invalid snapshot identifier: "x"
+==== case 4c16b749886b92da SET in savepoints
+application_name
+c
+(1 row)
+application_name
+c
+(1 row)
+application_name
+a
+(1 row)
+application_name
+d
+(1 row)
+application_name
+d
+(1 row)
+application_name
+d
+(1 row)
+==== case 4e4ae49a1eb18245 temporary sequences: the serial and identity columns of temporary tables
+id
+1
+2
+(2 rows)
+id
+1
+(1 row)
+nextval|nextval|nextval
+3|1|4
+(1 row)
+id
+2
+(1 row)
+currval|currval|lastval
+4|2|2
+(1 row)
+currval
+4
+(1 row)
+currval
+2
+(1 row)
+nextval
+5
+(1 row)
+sequencename|last_value
+ti_id_seq|1
+tt_id_seq|2
+tt_id_seq|5
+(3 rows)
+relname|relpersistence|relkind
+ti_id_seq|t|S
+tt_id_seq|p|S
+tt_id_seq|t|S
+(3 rows)
+==== case 365ed01d0fd759e0 temporary sequences: CREATE, READ ONLY, ALTER, DROP
+ERROR:  relation "q" already exists
+nextval|nextval
+10|1
+(1 row)
+nextval
+11
+(1 row)
+id
+3
+(1 row)
+setval
+50
+(1 row)
+nextval
+51
+(1 row)
+ERROR:  cannot execute nextval() in a read-only transaction
+ERROR:  cannot execute nextval() in a read-only transaction
+id
+100
+(1 row)
+id
+1
+(1 row)
+ERROR:  cannot drop sequence tt_id_seq because other objects depend on it
+DETAIL:  default value for column id of table tt depends on sequence tt_id_seq
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop sequence ti_id_seq because column id of table ti requires it
+HINT:  You can drop column id of table ti instead.
+ERROR:  relation "pg_temp.tt_id_seq" does not exist
+LINE 1: select nextval('pg_temp.tt_id_seq');
+                       ^
+ERROR:  relation "ti_id_seq" does not exist
+LINE 1: select nextval('ti_id_seq');
+                       ^
+ERROR:  "q" is not a table
+HINT:  Use DROP SEQUENCE to remove a sequence.
+nextval
+2
+(1 row)
+ERROR:  sequence "q" does not exist
+==== case 01519b559a5707f6 temporary sequences: OWNED BY, defaults, DISCARD
+ERROR:  relation "public.tt" does not exist
+ERROR:  sequence must be in same schema as table it is linked to
+?column?
+t
+(1 row)
+ERROR:  cannot drop sequence os because other objects depend on it
+DETAIL:  default value for column a of table dd depends on sequence os
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+ERROR:  cannot drop table o because other objects depend on it
+DETAIL:  default value for column a of table dd depends on sequence os
+HINT:  Use DROP ... CASCADE to drop the dependent objects too.
+a
+
+(1 row)
+ERROR:  MINVALUE (1) must be less than MAXVALUE (1)
+ERROR:  relation "zz" does not exist
+LINE 1: select nextval('zz');
+                       ^
+ERROR:  relation "zz" does not exist
+LINE 1: select nextval('zz');
+                       ^
+ERROR:  relation "zz" does not exist
+LINE 1: select setval('zz', 9);
+                      ^
+ERROR:  relation "same" already exists
+ERROR:  relation "zz" does not exist
+LINE 1: select nextval('zz');
+                       ^
+id
+1
+(1 row)

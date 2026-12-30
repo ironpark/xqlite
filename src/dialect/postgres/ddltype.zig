@@ -1,6 +1,7 @@
 //! The core's choices by the types of operands (overload.zig), brought
 //! back to the tree of a statement whose text the schema keeps: a view, a
-//! CHECK (ALTER TABLE's too), a generated column, an index expression.
+//! CHECK (ALTER TABLE's too), a generated column, a DEFAULT, an index
+//! expression.
 //! Such text is SQLite's and read in every dialect (and by sqlite3), so
 //! it must say the functions PostgreSQL's operators chose
 //! (xq_pg_jsonb_get(), collation xq_pg_jsonb ...), which the core only
@@ -34,6 +35,8 @@ const integer = @import("integer.zig");
 const overload = @import("overload.zig");
 const enums = @import("enums.zig");
 const netops = @import("netops.zig");
+const dtcast = @import("dtcast.zig");
+const dttz = @import("dttz.zig");
 
 const Parser = parser.Parser;
 pub const Error = parser.Error;
@@ -72,6 +75,7 @@ pub fn statement(ps: *Parser, stmt: tree.Stmt) Error!void {
             for (ct.columns) |c| for (c.constraints) |cc| switch (cc.kind) {
                 .check => |e| try exprs.append(a, e),
                 .generated => |g| try exprs.append(a, g.e),
+                .default => |e| if (computed(e)) try exprs.append(a, e),
                 else => {},
             };
             for (ct.constraints) |tc| if (tc.kind == .check) try exprs.append(a, tc.kind.check);
@@ -88,8 +92,16 @@ pub fn statement(ps: *Parser, stmt: tree.Stmt) Error!void {
             from[0] = .{ .source = .{ .table = .{ .schema = ci.name.schema, .name = ci.table } } };
             try probeKeyed(p, ps.c.sql, a, try selectOf(a, try resultCols(a, exprs.items), from), exprs.items[0..ci.items.len]);
         },
-        // ADD CHECK, and the values of ALTER COLUMN TYPE.
+        // ADD CHECK, the values of ALTER COLUMN TYPE, and a DEFAULT.
         .alter_table => |at| if (at.steps.len == 0) {
+            const default: ?*Expr = switch (at.action) {
+                .add_column => |ac| for (ac.def.constraints) |cc| {
+                    if (cc.kind == .default) break cc.kind.default;
+                } else null,
+                .alter_column => |ac| if (ac.op == .set_default and ac.op.set_default.kind == .default) ac.op.set_default.kind.default else null,
+                else => null,
+            };
+            if (default) |e| return if (computed(e)) probe(p, ps.c.sql, a, try selectOf(a, try resultCols(a, &.{e}), &.{}), null);
             const e = switch (at.action) {
                 .add_constraint => |tc| if (tc.kind == .check) tc.kind.check else return,
                 .alter_column => |ac| if (ac.op == .set_type) ac.op.set_type.using else return,
@@ -101,6 +113,22 @@ pub fn statement(ps: *Parser, stmt: tree.Stmt) Error!void {
         },
         else => {},
     }
+}
+
+/// The choices of DEFAULT `e` (of `src`) alone.
+pub fn ofDefault(p: *int.Parse, src: [:0]const u8, a: std.mem.Allocator, e: *Expr) Error!void {
+    if (computed(e)) try probe(p, src, a, try selectOf(a, try resultCols(a, &.{e}), &.{}), null);
+}
+
+/// Whether DEFAULT `e` is no constant, nor the current time alone, which
+/// stays the text sqlite3 reads (dtcast.zig's defaultValue()).
+fn computed(e: *const Expr) bool {
+    if (dtcast.isCurrent(e)) return false;
+    return switch (e.kind) {
+        .integer, .float, .string, .blob, .null, .boolean => false,
+        .unary => |u| computed(u.e),
+        else => true,
+    };
 }
 
 /// FROM (SELECT NULL::type AS col ...) AS name: the columns of `ct`, of
@@ -178,7 +206,17 @@ pub fn resolveApart(
     return then(ctx, &q);
 }
 
+/// The DEFAULT `e` of a column of type `to`, whose text the schema keeps,
+/// by the types of its operands (now() + interval '1 day'), made that
+/// type (dtcast.zig's assignment()).
+pub fn defaultExpr(outer: *int.Parse, src: [:0]const u8, a: std.mem.Allocator, e: *Expr, to: @import("../../sql/types.zig").Logical) Error!void {
+    const s = try selectOf(a, try resultCols(a, &.{e}), &.{});
+    var pr: Probe = .{ .outer = outer, .src = src, .a = a, .s = s, .own_with = null, .keyed = &.{}, .default = .{ .e = e, .to = to } };
+    return resolveApart(outer, src, s, &pr.origins, &pr, probed);
+}
+
 const Probe = struct {
+    default: ?struct { e: *Expr, to: @import("../../sql/types.zig").Logical } = null,
     outer: *int.Parse,
     src: [:0]const u8,
     a: std.mem.Allocator,
@@ -206,10 +244,22 @@ fn probed(pr: *Probe, q: *int.Parse) Error!void {
     // met (`coalesce(b, 'maybe')`, `VALUES (true), ('bad')`): the
     // statement's error, at the literal, as PostgreSQL's CREATE VIEW and
     // CHECK fail.
-    if (q.n_err > 0 and outer.n_err == 0) if (q.err_msg) |m| if (std.mem.startsWith(u8, m, "invalid input syntax for type boolean")) {
+    // So one that is no date or time (dtcast.zig: class 22's errors of
+    // one), and a function that does not exist (of a DEFAULT, which SQLite
+    // does not resolve before it is used).
+    if (q.n_err > 0 and outer.n_err == 0) if (q.err_msg) |m| if (std.mem.startsWith(u8, m, "invalid input syntax for type boolean") or dtcast.isInputError(q.err_state, m) or
+        (std.mem.startsWith(u8, m, "function ") and std.mem.indexOf(u8, m, ") does not exist") != null))
+    {
         const at = db.err_byte_offset;
         util.errorMsgState(outer, null, q.err_state, "{s}", .{m});
         db.err_byte_offset = at;
+    };
+    if (pr.default) |d| if (b.of(d.e)) |x| {
+        if (dtcast.assignment(typing.typeOf(db, x.xq_type).logical, d.to)) |f| {
+            const inner = try a.create(Expr);
+            inner.* = d.e.*;
+            d.e.kind = .{ .func = try b.func(d.e.pos, f, try a.dupe(*Expr, &.{inner})) };
+        }
     };
     // The numeric expressions of an index: their keys without a display
     // scale (xq_dec_key()), as a comparison compares them, so that the
@@ -287,13 +337,12 @@ const Back = struct {
     }
 
     /// Operand `t`, which the core wrapped in an interval's key, bound or
-    /// text (`w`: xq_pg_iv_key(its Expr)), or read as the date or time it
-    /// is compared with (dtcompare.zig): wrapped the same; whether it
+    /// text (`w`: xq_pg_iv_key(its Expr)): wrapped the same; whether it
     /// was.
     fn wrapped(b: *Back, t: **Expr, w_: ?*IrExpr) Error!bool {
         const w = w_ orelse return false;
         if (!isCall(w)) return false;
-        const names = [_][]const u8{ "xq_pg_iv_key", "xq_pg_iv_high", "xq_pg_iv_text", "xq_pg_iv_out", "xq_pg_date", "xq_pg_time", "xq_pg_timetz", "xq_pg_timestamp", "xq_pg_timestamptz" };
+        const names = [_][]const u8{ "xq_pg_iv_key", "xq_pg_iv_high", "xq_pg_iv_text", "xq_pg_iv_out" };
         const name = for (names) |n| {
             if (std.ascii.eqlIgnoreCase(w.token(), n)) break n;
         } else return false;
@@ -482,6 +531,21 @@ const Back = struct {
         }
         // A numeric literal read as its text (xq_dec('1.50')).
         if ((e.kind == .float or e.kind == .integer) and x.op == TK.STRING) e.kind = .{ .string = x.token() };
+        // A string literal read as a bytea (bytea.zig): x'..'.
+        if (e.kind == .string and x.op == TK.BLOB) {
+            const z = x.token();
+            e.kind = .{ .blob = z[2 .. z.len - 1] };
+            return;
+        }
+        // || of two, string_agg() (CAST(a || b AS BLOB)).
+        if (e.kind != .cast and x.op == TK.CAST and std.ascii.eqlIgnoreCase(x.token(), "BLOB")) {
+            const inner = try b.a.create(Expr);
+            inner.* = e.*;
+            e.kind = .{ .cast = .{ .e = inner, .target_type = "bytea", .mode = .{ .affinity = "BLOB" } } };
+            return;
+        }
+        // One read as a date or time: the value read (dtcast.zig).
+        if (e.kind == .string and x.op == TK.STRING and !std.mem.eql(u8, e.kind.string, x.token())) e.kind = .{ .string = x.token() };
         if (try b.uuid(e, x)) return;
         switch (e.kind) {
             .concat => |c| if (c.args.len == 2 and calls(x, "xq_pg_jsonb_concat")) {
@@ -667,6 +731,19 @@ const Back = struct {
             // jsonb::text: the text of jsonb (a JSONB blob's is not its
             // bytes), CAST(xq_pg_jsonb_text(j) AS TEXT).
             .cast => |*cs| {
+                // A cast of a date or time read or made in the session's
+                // zone (dtcast.zig).
+                if (cs.mode == .func and isCall(x) and !std.ascii.eqlIgnoreCase(x.token(), cs.mode.func)) {
+                    if (calls(x, dttz.array_as_name)) {
+                        const kind = try b.constant(e, x.x.list.?.at(1).expr.?) orelse return;
+                        e.kind = .{ .func = try b.func(e.pos, x.token(), try b.a.dupe(*Expr, &.{ cs.e, kind })) };
+                        return;
+                    }
+                    if (dtcast.isCast(x.token())) {
+                        cs.mode = .{ .func = try b.a.dupe(u8, x.token()) };
+                        return;
+                    }
+                }
                 // ::text of an interval.
                 if (calls(x, "xq_pg_iv_out") and cs.mode == .affinity) {
                     cs.mode = .{ .func = "xq_pg_iv_out" };
@@ -676,11 +753,21 @@ const Back = struct {
                 if (cs.mode == .truncate and isCall(x)) if (x.x.list) |list| if (list.len() > 0) {
                     k = list.at(0).expr orelse return;
                 };
-                // `i::cidr`, `m8::macaddr`: no input, a cast of the value.
-                if (cs.mode == .func) for ([_][]const u8{ "xq_pg_inet_to_cidr", "xq_pg_macaddr8_to_macaddr" }) |f| if (calls(x, f)) {
+                // `i::cidr`, `m8::macaddr`: no input, a cast of the value;
+                // `n::integer` of a numeric.
+                if (cs.mode == .func) for ([_][]const u8{ "xq_pg_inet_to_cidr", "xq_pg_macaddr8_to_macaddr", "xq_dec_int2", "xq_dec_int4", "xq_dec_int8", "xq_dec_float4", "xq_dec_float8" }) |f| if (calls(x, f)) {
                     cs.mode = .{ .func = f };
                     return;
                 };
+                // ::varchar(n) of a uuid (its bytes are not its text).
+                if (cs.mode == .truncate and calls(k, "xq_pg_uuid_text")) {
+                    cs.e = try b.wrap(cs.e, "xq_pg_uuid_text");
+                    return;
+                }
+                if (cs.mode == .truncate and calls(k, "xq_pg_iv_out")) {
+                    cs.e = try b.wrap(cs.e, "xq_pg_iv_out");
+                    return;
+                }
                 if (k.op != TK.CAST) return;
                 const inner = k.left orelse return;
                 if (b.wrappedIn(inner, cs.e, "xq_pg_jsonb_text")) cs.e = try b.wrap(cs.e, "xq_pg_jsonb_text");
@@ -695,7 +782,7 @@ const Back = struct {
     /// under `e`. (wrappedIn() is a call made around another Expr, which
     /// wrap() does to the tree.)
     fn wrappedInPlace(b: *Back, e: *const Expr, x: *const IrExpr) bool {
-        if (!isCall(x) or !wrappers.has(x.token())) return false;
+        if (!isCall(x) or !(wrappers.has(x.token()) or zone_wrappers.has(x.token()))) return false;
         const list = x.x.list orelse return false;
         if (list.len() == 0) return false;
         const first = list.at(0).expr orelse return false;
@@ -811,6 +898,30 @@ const Back = struct {
     /// A call: another function, wrapped arguments, more arguments.
     fn call(b: *Back, f: *tree.Func, x: *IrExpr) Error!void {
         if (!isCall(x)) return;
+        // CURRENT_DATE, CURRENT_TIME.
+        if (calls(x, dttz.now_as_name) and f.args.len == 0) {
+            const at = try tree.expr(b.a, f.name.pos, f.name.pos, .null);
+            const kind = try b.constant(at, x.x.list.?.at(0).expr.?) orelse return;
+            f.* = .{ .name = .{ .text = dttz.now_as_name, .pos = f.name.pos }, .args = try b.a.dupe(*Expr, &.{kind}) };
+            return;
+        }
+        // A part of a date or time: (field, x [, constants]) of the
+        // parser's (field, x, a timestamp's part, extract).
+        if ((calls(x, "xq_pg_tz_part") or calls(x, "xq_pg_ts_part")) and f.args.len == 4) {
+            var args: std.ArrayList(*Expr) = .empty;
+            try args.appendSlice(b.a, f.args[0..2]);
+            for (x.x.list.?.slice()[2..]) |c| try args.append(b.a, try b.constant(f.args[0], c.expr.?) orelse return);
+            f.* = .{ .name = .{ .text = try b.a.dupe(u8, x.token()), .pos = f.name.pos }, .args = args.items };
+            return;
+        }
+        // age(x): from the session's midnight.
+        if (calls(x, "xq_pg_tz_age") and f.args.len == 1) {
+            const pos = f.name.pos;
+            const today = try tree.expr(b.a, pos, pos, .{ .func = try b.func(pos, "xq_pg_tz_today", &.{}) });
+            const from_ = try b.wrap(today, "xq_pg_in_timestamptz");
+            f.* = .{ .name = .{ .text = "xq_pg_tz_age", .pos = pos }, .args = try b.a.dupe(*Expr, &.{ from_, f.args[0] }) };
+            return;
+        }
         const want = lower.functionName(b.p, f.name.text, f.dialect, false) catch return error.OutOfMemory;
         const kind = overload.kindEngine(x.token()) != null;
         if (!std.ascii.eqlIgnoreCase(want, x.token()) and (renamed(x.token()) or kind)) {
@@ -973,7 +1084,7 @@ const stat_renames = std.StaticStringMap(void).initComptime(.{
 /// Whether overload.zig calls `name` in the place of another: renames'
 /// or numeric's (numericCall(), decimal_sql.zig's Info.renamed).
 fn renamed(name: []const u8) bool {
-    if (renames.has(name) or stat_renames.has(name)) return true;
+    if (renames.has(name) or stat_renames.has(name) or zone_renames.has(name)) return true;
     const i = decimal_sql.info(name) orelse return false;
     return i.renamed;
 }
@@ -993,7 +1104,23 @@ const wrappers = std.StaticStringMap(void).initComptime(.{
        .{"xq_pg_bool_text"}, .{"xq_pg_bool_out"},
     // A double precision or real made text (overload.zig's floatText()).
     .{"xq_pg_float_text"},
+    // An element of unnest(bytea[]), a bytea's text (bytea.zig).
+    .{"xq_pg_bytea"},    .{"xq_pg_elem"},
+    // A jsonb cast to a number or boolean (overload.zig's jsonbCast()).
+                   .{"xq_pg_jsonb_scalar"},
 });
+
+/// dtcast.zig's: a date or time read as, or made, another's type.
+const zone_wrappers = names: {
+    var list: [dtcast.wrappers.len]struct { []const u8 } = undefined;
+    for (dtcast.wrappers, &list) |n, *x| x.* = .{n};
+    break :names std.StaticStringMap(void).initComptime(list);
+};
+const zone_renames = names: {
+    var list: [dtcast.renames.len]struct { []const u8 } = undefined;
+    for (dtcast.renames, &list) |n, *x| x.* = .{n};
+    break :names std.StaticStringMap(void).initComptime(list);
+};
 
 /// The functions overload.zig gives more arguments.
 const adds_args = std.StaticStringMap(void).initComptime(.{

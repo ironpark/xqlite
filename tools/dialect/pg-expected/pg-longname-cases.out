@@ -1,0 +1,81 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-longname-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case b3ac482fe8a219d4 table, column and constraint
+ERROR:  new row for relation "t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu" violates check constraint "ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"
+DETAIL:  Failing row contains (2, -1).
+c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+5
+(1 row)
+c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+5
+(1 row)
+relname
+t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu
+(1 row)
+attname
+id
+c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+(2 rows)
+conname|length
+ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy|63
+(1 row)
+count
+1
+(1 row)
+ERROR:  relation "t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu" already exists
+id|v
+1|5
+2|-1
+(2 rows)
+==== case 14a2a70b25096beb index
+ERROR:  relation "idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi" already exists
+indexname|length
+idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi|63
+(1 row)
+?column?
+t
+(1 row)
+ERROR:  index "idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi" does not exist
+==== case 11705b54cc3c2eb0 characters are not cut
+relname|octet_length
+t_가나다라마바사아자차가나다라마바사아자차|62
+(1 row)
+t_가나다라마바사아자차가나다라마바사아자차
+(0 rows)
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+1
+(1 row)
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé
+1
+(1 row)
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+1
+(1 row)
+==== case 3edfe49c1f9cdd72 other names
+nextval|currval
+1|1
+(1 row)
+count
+0
+(1 row)
+nspname
+ck_yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy
+(1 row)
+idx_abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghi
+b
+(1 row)
+c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+1
+(1 row)
+c_zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+3
+(1 row)
+?column?
+7
+(1 row)
+name
+t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu
+(1 row)
+s
+t_uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu
+(1 row)

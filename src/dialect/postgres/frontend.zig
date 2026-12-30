@@ -3,9 +3,9 @@
 //! The frontend reads one statement (lexer.zig, parser.zig into the
 //! syntax tree IR of src/ir/tree.zig, PostgreSQL's semantics resolved)
 //! and lowers it with src/ir/lower.zig, DDL after the checks of ddl.zig
-//! (the IR renders it as SQLite text with its catalog entries). ANALYZE
-//! is passed to SQLite's grammar (with public as main), as are PRAGMA,
-//! VACUUM and the other SQLite commands of dialect.runParser(). Errors
+//! (the IR renders it as SQLite text with its catalog entries). PRAGMA,
+//! ATTACH and DETACH are passed to SQLite's grammar
+//! (dialect.runParser()). Errors
 //! use PostgreSQL's wording where it is cheap (`syntax error at or near
 //! "x"`, `relation "t" does not exist`).
 //!
@@ -44,50 +44,15 @@ const tree = @import("../../ir/tree.zig");
 
 const RC = int.RC;
 
-pub const frontend: dialect.Frontend = .{ .run = run };
+pub const frontend: dialect.Frontend = .{ .run = run, .maintenance = true };
 
 pub const run = driver.run(parser, compile, translateError);
 
 pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.CompileError!void {
-    // ANALYZE [VERBOSE] [[schema.]name], as written (SQLite's takes the
-    // same arguments). VERBOSE does nothing; schema public is main and
-    // pg_temp temp.
-    const toks = ps.c.src.toks;
-    const first = toks[0];
-    if (first.isKw("analyze")) {
-        ir.stmt.command(p, .{ .verb = .analyze });
-        var i: usize = 1;
-        if (toks[i].isKw("verbose")) i += 1;
-        var schema: ?[]const u8 = null;
-        if (toks[i].kind == .word and i + 1 < toks.len and toks[i + 1].kind == .dot) {
-            if (toks[i].isKw("public")) schema = "main";
-            if (toks[i].isKw("pg_temp")) schema = "temp";
-            if (schema != null) i += 2;
-            // A table of a schema of CREATE SCHEMA: main."s.t".
-            if (schema == null and i + 3 == toks.len and (toks[i + 2].kind == .word or toks[i + 2].kind == .quoted_ident)) {
-                ps.p = p;
-                const n = toks[i + 2];
-                const t = try ps.qualified(.{ .text = ps.val(toks[i]), .pos = toks[i].start }, .{ .text = ps.val(n), .pos = n.start });
-                if (t.mangled) {
-                    const text = try std.fmt.allocPrintSentinel(p.arena, "ANALYZE main.{f}", .{dialect.Quoted('"'){ .z = t.name }}, 0);
-                    return ir.stmt.lowerSqliteText(p, text);
-                }
-            }
-        }
-        var end = toks[i].start;
-        for (toks[i..]) |t| {
-            if (t.kind == .eof) break;
-            end = t.end;
-        }
-        const rest = sql[toks[i].start..@max(end, toks[i].start)];
-        const text = if (schema) |s|
-            try std.fmt.allocPrintSentinel(p.arena, "ANALYZE {s}.{s}", .{ s, rest }, 0)
-        else
-            try std.fmt.allocPrintSentinel(p.arena, "ANALYZE {s}", .{rest}, 0);
-        try ir.stmt.lowerSqliteText(p, text);
-        return;
-    }
     ps.p = p;
+    try @import("longname.zig").statement(ps, !ps.quiet_names);
+    // VACUUM, ANALYZE, REINDEX.
+    if (try @import("maintenance.zig").statement(ps)) return;
     // PREPARE, EXECUTE, DEALLOCATE, DISCARD, SET CONSTRAINTS, LOCK.
     if (try @import("commands.zig").statement(ps)) return;
     // CREATE/DROP SCHEMA, SET, RESET, SHOW.
@@ -98,8 +63,18 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
     const parsed = try ps.statement();
     // Before MERGE and WITH become their steps.
     var cmd = lower.commandOf(parsed);
-    if (ps.merge != null and parsed != .explain) cmd = .{ .verb = .merge };
+    if (ps.merge) |m| if (parsed != .explain) {
+        cmd = .{ .verb = m.as };
+    };
     cmd.chain = ps.chain;
+    cmd.start = ps.starts;
+    cmd.modes = ps.modes;
+    cmd.into = ps.select_into != null;
+    cmd.locks = ps.locks;
+    cmd.nowait = ps.locks_nowait;
+    if (ps.analyzes) cmd.analyzed = if (ps.merge != null) .merge else if (parsed == .explain) lower.commandOf(parsed.explain.*).verb else .other;
+    const dml_with = dml.dmlWith(if (parsed == .explain) parsed.explain.* else parsed) != null;
+    cmd.advances = ps.advances and parsed == .select and !dml_with;
     ir.stmt.command(p, cmd);
     // The types of the columns of the tables, for the typing of names
     // resolved (sql/typing.zig, overload.zig).
@@ -138,6 +113,10 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
         if (dml.dmlWith(if (parsed == .explain) parsed.explain.* else parsed)) |w| try dml.with(ps, w, &plan);
         break :blk parsed;
     };
+    if (stmt == .create_table and stmt.create_table.as_select != null) {
+        try matview.reads(ps, stmt);
+        return @import("ctas.zig").create(ps, stmt.create_table);
+    }
     try ps.regOutputs(stmt);
     try jtype.statement(ps, stmt);
     try ddltype.statement(ps, stmt);
@@ -166,6 +145,8 @@ pub fn compile(p: *int.Parse, sql: [:0]const u8, ps: *parser.Parser) driver.Comp
             try plan.explain(ps);
         } else try plan.begin(p);
     }
+    // A query of nextval() writes: the lock is taken before it reads.
+    if (cmd.advances) @import("../../sql/build.zig").beginWriteOperation(p, false, 0);
     var l: lower.Lowerer = .init(p, sql);
     try l.statement(stmt);
     try matview.guard(ps, stmt);
@@ -190,6 +171,7 @@ pub fn functionNotExist(a: std.mem.Allocator, name: []const u8, args: []const []
 
 /// SQLite's messages for common failures in PostgreSQL's words.
 fn translateError(p: *int.Parse) int.Oom!void {
+    @import("txn.zig").refuseFailed(p);
     const m: []const u8 = p.err_msg orelse return;
     // RETURNING old.x or new.x of no column x (parser.zig's
     // old_new_markers): PostgreSQL names it unquoted.
@@ -289,6 +271,7 @@ pub const hooks: dialect.Hooks = .{
     },
     .shared_collations = &.{.{ .name = inet.collation, .cmp = inet.collate }},
     .user_types = @import("enumcat.zig").userTypes,
+    .relation_oid = @import("pgcatalog.zig").relationOid,
     .collation_families = &.{
         .{ .prefix = @import("enums.zig").collation_prefix, .cmp = @import("enums.zig").collate },
         .{ .prefix = @import("enums.zig").array_prefix, .cmp = @import("enums.zig").collateArray },
@@ -306,19 +289,21 @@ pub const hooks: dialect.Hooks = .{
 
 const functions = [_]int.FuncDef{
     dfunc.scalar("version", 0, .{}, versionFunc),
-} ++ sequence.functions ++ funcs.functions ++ session.functions ++ jfuncs.functions ++ catalog_funcs.functions ++ array.functions ++ uuid.functions ++ datetime.functions ++ ivinput.functions ++
-    formatting.functions ++ builtins.functions ++ inputinfo.functions ++ dtfuncs.functions ++ regexp.functions ++ inet.functions ++ macaddr.functions ++
-    @import("mathfuncs.zig").functions ++ @import("cursor.zig").functions ++ @import("commands.zig").functions;
+} ++ catalog_funcs.sequence_functions ++ @import("sequences.zig").functions ++ funcs.functions ++ session.functions ++ jfuncs.functions ++ catalog_funcs.functions ++ array.functions ++ uuid.functions ++ datetime.functions ++ ivinput.functions ++
+    formatting.functions ++ builtins.functions ++ inputinfo.functions ++ dtfuncs.functions ++ dttz.functions ++ regexp.functions ++ inet.functions ++ macaddr.functions ++
+    @import("mathfuncs.zig").functions ++ @import("cursor.zig").functions ++ @import("commands.zig").functions ++ @import("tempfunc.zig").functions ++
+    @import("advisory.zig").functions ++ @import("hash.zig").functions ++ @import("notify.zig").functions;
 
-const engine_functions = funcs.engine_functions ++ integer.engine_functions ++ jfuncs.engine_functions ++ catalog_funcs.engine_functions ++ datetime.engine_functions ++ array.engine_functions ++ uuid.engine_functions ++ ivinput.engine_functions ++
-    formatting.engine_functions ++ builtins.engine_functions ++ inputinfo.engine_functions ++ dtfuncs.engine_functions ++ regexp.engine_functions ++ inet.engine_functions ++ macaddr.engine_functions ++ @import("enums.zig").engine_functions ++
-    @import("ordered.zig").engine_functions;
+const engine_functions = funcs.engine_functions ++ integer.engine_functions ++ jfuncs.engine_functions ++ catalog_funcs.engine_functions ++ datetime.engine_functions ++ array.engine_functions ++ uuid.engine_functions ++ @import("bytea.zig").engine_functions ++ ivinput.engine_functions ++
+    formatting.engine_functions ++ builtins.engine_functions ++ inputinfo.engine_functions ++ dtfuncs.engine_functions ++ dttz.engine_functions ++ regexp.engine_functions ++ inet.engine_functions ++ macaddr.engine_functions ++ @import("enums.zig").engine_functions ++
+    @import("ordered.zig").engine_functions ++ @import("notify.zig").engine_functions;
 
 // to_char(), gcd(), pg_input_is_valid(), date_trunc() ...
 const formatting = @import("formatting.zig");
 const builtins = @import("builtins.zig");
 const inputinfo = @import("inputinfo.zig");
 const dtfuncs = @import("dtfuncs.zig");
+const dttz = @import("dttz.zig");
 const regexp = @import("regexp.zig");
 const inet = @import("inet.zig");
 const macaddr = @import("macaddr.zig");
@@ -350,20 +335,31 @@ test {
     _ = @import("catalog_funcs.zig");
     _ = @import("deparse.zig");
     _ = @import("array.zig");
+    _ = @import("bytea.zig");
+    _ = @import("longname.zig");
     _ = @import("uuid.zig");
     _ = @import("integer.zig");
     _ = @import("numformat.zig");
     _ = @import("dtformat.zig");
     _ = @import("builtins.zig");
     _ = @import("dtfuncs.zig");
+    _ = @import("dttz.zig");
+    _ = @import("timezone.zig");
     _ = @import("inet.zig");
     _ = @import("macaddr.zig");
     _ = @import("netops.zig");
     _ = @import("alter.zig");
     _ = @import("enums.zig");
+    _ = @import("plpgsql.zig");
+    _ = @import("defaults.zig");
+    _ = @import("errcodes.zig");
     _ = @import("mathfuncs.zig");
     _ = @import("cursor.zig");
     _ = @import("commands.zig");
     _ = @import("rows.zig");
     _ = @import("matview.zig");
+    _ = @import("peers.zig");
+    _ = @import("advisory.zig");
+    _ = @import("hash.zig");
+    _ = @import("notify.zig");
 }

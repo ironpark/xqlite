@@ -383,10 +383,11 @@ const Db = struct {
     /// ('no')` booleans), which the untyped SQLite text of a view or a
     /// CHECK, and a parameter bound as text, compare as text; and a
     /// string literal read as the number it is compared with (`7 >= '-0'`
-    /// is true, overload.zig's numberInput(): Parse.xq_exact_numeric). And so is
+    /// is true, overload.zig's numberInput(): Parse.xq_exact_numeric) or the
+    /// bytea it met (`VALUES (X'00'), ('a')`, bytea.zig's literal()). And so is
     /// a value the dialect writes by its type: a boolean made text
     /// (`'x' || true` is 'xtrue', concat(false) 'f': xq_pg_bool_text(),
-    /// xq_pg_bool_out()), pg_typeof() of a type known (xq_pg_typeof_as()),
+    /// xq_pg_bool_out()), a bytea (concat(X'61') is '\x61'), pg_typeof() of a type known (xq_pg_typeof_as()),
     /// where untyped text writes 1, 0 and the value's storage class.
     fn exactNumeric(v: *vi.Vdbe) bool {
         if (v.xq_exact_numeric) return true;
@@ -712,12 +713,19 @@ const Fuzz = struct {
             // strings, read as numeric) that is no number: PostgreSQL's
             // input error, where untyped text computes.
             std.mem.startsWith(u8, msg, "invalid input syntax for type numeric: ") or
+            // date(x) and time(x) read a value of no known type by the
+            // type's input when the statement runs, and leave a number to
+            // SQLite's date(): length(c) is an integer in text, and of no
+            // known type in a tree (dtcast.zig's cast()).
+            std.mem.startsWith(u8, msg, "invalid input syntax for type date: ") or
+            std.mem.startsWith(u8, msg, "invalid input syntax for type time: ") or
             // A string literal given another type (the operand of an
             // integer operator) read when the statement is compiled
             // (typing.readLiteral()) that is no value of it, where
             // untyped text computes (or reads no row). Only then: the
             // same error from a running statement is a difference.
             (!o.err.step and (std.mem.startsWith(u8, msg, "invalid input syntax for type ") or
+                std.mem.startsWith(u8, msg, "invalid hexadecimal d") or
                 std.mem.startsWith(u8, msg, "date/time field value out of range: ")));
     }
 

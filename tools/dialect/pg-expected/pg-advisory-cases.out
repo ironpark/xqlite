@@ -1,0 +1,304 @@
+# xqt dialect-diff pg --record: what PostgreSQL's client printed for each case of pg-advisory-cases.txt
+# server: PostgreSQL 18.7 on aarch64-unknown-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit
+==== case 58fbb671acea75ea advisory locks: held, counted, released
+pg_try_advisory_lock|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_try_advisory_lock
+t|t|t|t
+(1 row)
+pg_advisory_lock|pg_advisory_lock|pg_advisory_lock
+||
+(1 row)
+locktype|classid|objid|objsubid|mode|granted|w
+advisory|0|1|1|ExclusiveLock|t|t
+advisory|0|1|1|ShareLock|t|t
+advisory|1|2|2|ExclusiveLock|t|t
+advisory|2147483647|4294967295|1|ExclusiveLock|t|t
+advisory|4294967295|4294967294|2|ExclusiveLock|t|t
+advisory|4294967295|4294967295|1|ExclusiveLock|t|t
+(6 rows)
+pg_advisory_unlock
+t
+(1 row)
+count
+2
+(1 row)
+pg_advisory_unlock
+t
+(1 row)
+WARNING:  you don't own a lock of type ExclusiveLock
+pg_advisory_unlock
+f
+(1 row)
+WARNING:  you don't own a lock of type ShareLock
+pg_advisory_unlock_shared|pg_advisory_unlock_shared
+t|f
+(1 row)
+WARNING:  you don't own a lock of type ExclusiveLock
+pg_advisory_unlock|pg_advisory_unlock
+t|f
+(1 row)
+pg_advisory_unlock_all
+
+(1 row)
+count
+0
+(1 row)
+==== case 2141b2d11fc955be advisory locks: of the transaction
+pg_advisory_xact_lock|pg_try_advisory_xact_lock|pg_advisory_xact_lock_shared|pg_try_advisory_xact_lock_shared
+|t||t
+(1 row)
+pg_advisory_xact_lock|pg_advisory_lock
+|
+(1 row)
+objid|mode
+1|ExclusiveLock
+2|ExclusiveLock
+3|ShareLock
+5|ShareLock
+6|ExclusiveLock
+7|ExclusiveLock
+(6 rows)
+WARNING:  you don't own a lock of type ExclusiveLock
+pg_advisory_unlock
+f
+(1 row)
+objid|mode
+1|ExclusiveLock
+2|ExclusiveLock
+3|ShareLock
+5|ShareLock
+7|ExclusiveLock
+(5 rows)
+objid|mode
+7|ExclusiveLock
+(1 row)
+count
+0
+(1 row)
+==== case 6e457768873c5eb1 advisory locks: arguments
+pg_try_advisory_lock|?column?|pg_advisory_unlock
+|t|
+(1 row)
+pg_try_advisory_lock|pg_try_advisory_lock|pg_try_advisory_lock
+t|t|t
+(1 row)
+ERROR:  function pg_advisory_lock(numeric) does not exist
+LINE 1: SELECT pg_advisory_lock(1.5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  invalid input syntax for type bigint: "x"
+LINE 1: SELECT pg_advisory_lock('x');
+                                ^
+ERROR:  function pg_advisory_lock() does not exist
+LINE 1: SELECT pg_advisory_lock();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function pg_advisory_lock(integer, integer, integer) does not exist
+LINE 1: SELECT pg_advisory_lock(1, 2, 3);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function pg_advisory_lock(bigint, integer) does not exist
+LINE 1: SELECT pg_advisory_lock(1::bigint, 2);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function pg_try_advisory_lock(text) does not exist
+LINE 1: SELECT pg_try_advisory_lock('x'::text);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  value "99999999999" is out of range for type integer
+LINE 1: SELECT pg_try_advisory_lock(1, '99999999999');
+                                       ^
+pg_typeof|pg_typeof
+void|boolean
+(1 row)
+pg_advisory_unlock_all
+
+(1 row)
+==== case 0532ca62b4d8991f advisory locks: a lock for each row
+id
+1
+2
+3
+(3 rows)
+id|pg_advisory_unlock
+1|t
+2|t
+3|t
+(3 rows)
+WARNING:  you don't own a lock of type ExclusiveLock
+WARNING:  you don't own a lock of type ExclusiveLock
+WARNING:  you don't own a lock of type ExclusiveLock
+id|pg_advisory_unlock
+1|f
+2|f
+3|f
+(3 rows)
+==== case 0ac844e5af10957c NOTIFY and UNLISTEN
+pg_notify|pg_notify
+|
+(1 row)
+pg_typeof
+void
+(1 row)
+ERROR:  channel name cannot be empty
+ERROR:  channel name cannot be empty
+pg_notify
+
+(1 row)
+ERROR:  channel name too long
+ERROR:  payload string too long
+ERROR:  function pg_notify(unknown) does not exist
+LINE 1: SELECT pg_notify('c');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+pg_listening_channels
+(0 rows)
+pg_notification_queue_usage
+0
+(1 row)
+==== case a339c23eabec09e4 LISTEN, NOTIFY and UNLISTEN: syntax
+ERROR:  syntax error at or near ";"
+LINE 1: LISTEN;
+              ^
+ERROR:  syntax error at or near "*"
+LINE 1: LISTEN *;
+               ^
+ERROR:  syntax error at or near "'x'"
+LINE 1: LISTEN 'x';
+               ^
+ERROR:  syntax error at or near "."
+LINE 1: LISTEN a.b;
+                ^
+ERROR:  syntax error at or near ";"
+LINE 1: NOTIFY;
+              ^
+ERROR:  syntax error at or near "x"
+LINE 1: NOTIFY ch, x;
+                   ^
+ERROR:  syntax error at or near "'x'"
+LINE 1: NOTIFY ch 'x';
+                  ^
+ERROR:  syntax error at or near ";"
+LINE 1: UNLISTEN;
+                ^
+==== case b0d8edcfd90f1ce1 hashtext and hashtextextended: every length up to 40
+n|hashtext|hashtextextended|hashtextextended
+0|-1477818771|-6939563903564495251|-6939563903564495251
+1|189977564|-1338225982912146468|5053196424679500789
+2|-1032424723|5593687159563776749|-1042546270611047147
+3|-2092041454|-7897229297791927534|-6468507553459099114
+4|-529746819|1214481609633084541|5954898172775229277
+5|1319395734|-985326184270896746|-1785077371108427528
+6|2048143525|3470145380339167397|-4058552876406532026
+7|105174900|-2752675330521770124|-8052535604416120704
+8|-461557097|-1544529330263215465|3684954932690089149
+9|916841358|-3165377590426475634|-3354452061251066973
+10|1490567601|6613948839295992241|-2054113484744725236
+11|2124940397|2869438648668390509|-182829517187033443
+12|82921656|-9210305663925663560|291965169386603358
+13|-1857862021|-3863872140344080773|-4204783815885211559
+14|-435097191|-2703303883130605159|-737096952589059457
+15|1349080213|130785500723762325|-3526170016570218736
+16|-807732534|-7818762430148052278|-4148791527438235511
+17|1801273035|3451059601990827723|3889324811616959823
+18|2125926248|1859349653040336744|1445217424743802876
+19|-287177489|6377859067987231983|780421870592788313
+20|-685456130|1395817125874287870|8661428405920540703
+21|300619715|4382656982158088131|3984770933414574823
+22|-1262620514|-8173415927686238050|9136407169963987896
+23|-1236432247|-6349138520123274615|-5144890529873731332
+24|-1217470220|8360766130984247540|1224796415782522312
+25|1370806276|-6568008242738964476|-4906106603040388538
+26|2038649153|-8510399028364357311|9057212753797904389
+27|1771424372|-5983171337440081292|8607218521341872076
+28|1000863782|4650743464175597606|5771007167445522451
+29|-1372205352|4922972945882926808|-5224507284820551186
+30|1474626926|-2952746244513659538|5725297404080652863
+31|1482680789|240566037469194709|8234853407779429785
+32|-2097643709|936837974110797635|2666768576145199134
+33|1270545934|-3200491468863373810|6360169379825600479
+34|282202191|-6696201807748526001|-3048045795040647303
+35|646838985|-5603389817488540983|-5787914965447132150
+36|-542547460|5172465187460571644|-2925600599201520897
+37|1430556688|-6341692122201812976|7001044243614906061
+38|-1835488606|-1165991950917522782|-841265670818849510
+39|1690460682|7590948603917656586|1428484009447135436
+40|-1767799431|-4847668724781447815|-6874129465712519997
+(41 rows)
+n|hashtext|hashtextextended
+1|-1983399233|-7500810523211608779
+2|412870603|7274928900685167869
+3|-1892473073|-4553097246686351719
+4|176360701|-426586677213797002
+5|102678753|-4133114622479575902
+6|-104621971|7458862871252804723
+7|-732047336|-2485391485227610583
+8|2145517243|8504625077368320582
+9|2130527894|7171395395591590903
+10|1900118026|554246225699750662
+11|-509868081|-8371846500954557883
+12|-509868081|-8371846500954557883
+13|-509868081|-8371846500954557883
+(13 rows)
+hashtext|hashtext|hashtextextended|hashtextextended
+1450112075|462346207|-462549908689093993|6837730478958681016
+(1 row)
+==== case 7ddf3dedf22737dc hashint4 and hashint8
+hashint4|hashint4|hashint4|hashint4|hashint4|hashint4|hashint4
+-272711505|-1905060026|385747274|-96758253|-1524351049|-1330264708|-978793473
+(1 row)
+hashint8|hashint8|hashint8|hashint8|hashint8|hashint8|hashint8|hashint8|hashint8
+-272711505|-1905060026|385747274|-1905060026|-1242090879|-1524351049|-96758253|-978793473|-978793473
+(1 row)
+==== case e99b7ed499a5690d hash functions: arguments and results
+hashtext|hashtextextended|hashtextextended|hashint4|hashint8
+||||
+(1 row)
+?column?|?column?|?column?
+t|t|t
+(1 row)
+pg_typeof|pg_typeof|pg_typeof|pg_typeof
+integer|bigint|integer|integer
+(1 row)
+ERROR:  function hashtext(integer) does not exist
+LINE 1: SELECT hashtext(1);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function hashtext(bytea) does not exist
+LINE 1: SELECT hashtext('a'::bytea);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function hashtext() does not exist
+LINE 1: SELECT hashtext();
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function hashtextextended(unknown) does not exist
+LINE 1: SELECT hashtextextended('a');
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  function hashtextextended(unknown, numeric) does not exist
+LINE 1: SELECT hashtextextended('a', 1.5);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  invalid input syntax for type bigint: "x"
+LINE 1: SELECT hashtextextended('a', 'x');
+                                     ^
+ERROR:  function hashint4(bigint) does not exist
+LINE 1: SELECT hashint4(1::bigint);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+ERROR:  value "99999999999" is out of range for type integer
+LINE 1: SELECT hashint4('99999999999');
+                        ^
+ERROR:  function hashint8(text) does not exist
+LINE 1: SELECT hashint8('a'::text);
+               ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+a|h
+job:1|171800287
+(1 row)
+pg_try_advisory_xact_lock|pg_try_advisory_lock|pg_try_advisory_lock
+t|t|t
+(1 row)
+pg_advisory_unlock_all
+
+(1 row)

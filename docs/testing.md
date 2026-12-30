@@ -142,6 +142,7 @@ xqlite를 의존성으로 쓰는 프로젝트의 빌드는 SQLite를 내려받�
 | `SQOPT` | `planner` | 기준 셸에서 `.testctrl optimizations MASK`로 끌 최적화 |
 | `XQ_VTABLOG`, `XQ_WHERETRACE` | `planner` | [tools/planner/README.md](../tools/planner/README.md) |
 | `SQLITE_VERSION`, `SQLITE_YEAR`, `SLT_REPO` | `fetch` | 내려받을 SQLite 릴리스, sqllogictest 저장소 |
+| `XQLITE_ALLOC_TRACE` | `xqlite`의 Debug 빌드 | 있으면 할당마다 호출 스택을 남겨, 메모리 누수를 보고할 때 어디서 할당했는지 보여 줌. 행마다 할당하는 문장은 수십 배 느려지므로 기본은 끔(누수, 이중 해제 검사는 늘 함) |
 | `XQT_SEED` | `interop ext` | `generated calls`의 시드(기본은 고정) |
 | `XQT_EXT_RECORD` | `interop ext` | 있으면 `tools/ext/abi-*.out`을 xqlite의 출력으로 다시 기록(함수를 더했을 때만, [ABI 규칙](extension.md#abi-규칙)) |
 

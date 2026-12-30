@@ -58,6 +58,8 @@ const usage =
     \\                            of kind F (wal, db or journal); with torn,
     \\                            only half of that write is done (a testing
     \\                            aid, see `xqt interop wal`)
+    \\  XQLITE_ALLOC_TRACE=1      Debug builds: report a leak with the call stack
+    \\                            of its allocation (many times slower)
     \\
 ;
 
@@ -68,10 +70,20 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const io = init.io;
     const args = try init.minimal.args.toSlice(arena);
+    // Debug builds have init.gpa's checks (leaks, double frees, writes after
+    // a free) without the call stack of each allocation, which takes almost
+    // all the time of a statement that allocates at every row
+    // ($XQLITE_ALLOC_TRACE keeps the stacks, to find where a leak is from).
+    var untraced: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{ .stack_trace_frames = 0 });
+    const use_untraced = @import("builtin").mode == .debug and init.environ_map.get("XQLITE_ALLOC_TRACE") == null;
+    defer if (use_untraced) {
+        _ = untraced.deinit(); // Reports the leaks.
+    };
+    const gpa = if (use_untraced) untraced.allocator() else init.gpa;
     // sqlite3_config(SQLITE_CONFIG_MALLOC): safe builds take the memory of
     // the library from the leak-checking allocator of main(); fast builds
     // keep the default, the C library's malloc() (as mem1.c).
-    if (std.debug.runtime_safety) xqlite.malloc.configMalloc(init.gpa);
+    if (std.debug.runtime_safety) xqlite.malloc.configMalloc(gpa);
 
     var stdout_buffer: [4096]u8 = undefined;
     var stdout_file_writer: Io.File.Writer = .initStreaming(.stdout(), io, &stdout_buffer);
@@ -101,7 +113,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (args.len >= 2 and std.mem.eql(u8, args[1], "sql")) {
         var stderr_buffer: [1024]u8 = undefined;
         var stderr_file_writer: Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
-        var unix = xqlite.OsVfs.init(init.gpa, io);
+        var unix = xqlite.OsVfs.init(gpa, io);
         // $XQLITE_TEST_CRASH: crash at a chosen write (see usage).
         var crash: xqlite.crash_vfs.CrashVfs = undefined;
         var v = unix.interface();
@@ -110,11 +122,11 @@ pub fn main(init: std.process.Init) !void {
                 std.debug.print("bad XQLITE_TEST_CRASH: {s}\n{s}", .{ z, usage });
                 std.process.exit(2);
             };
-            crash = .init(init.gpa, v, spec);
+            crash = .init(gpa, v, spec);
             v = crash.interface();
         }
         const code = try shell.run(
-            init.gpa,
+            gpa,
             io,
             v,
             if (args.len > 2) args[2] else null,
@@ -129,7 +141,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (args.len >= 2 and std.mem.eql(u8, args[1], "slt")) {
         var stderr_buffer: [1024]u8 = undefined;
         var stderr_file_writer: Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
-        const code = try slt.run(init.gpa, io, args[2..], out, &stderr_file_writer.interface);
+        const code = try slt.run(gpa, io, args[2..], out, &stderr_file_writer.interface);
         if (code != 0) {
             out.flush() catch {};
             std.process.exit(code);
@@ -137,7 +149,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (args.len >= 2 and std.mem.eql(u8, args[1], "fuzzcheck")) {
         var stderr_buffer: [1024]u8 = undefined;
         var stderr_file_writer: Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
-        const code = try fuzzcheck.run(init.gpa, io, args[2..], out, &stderr_file_writer.interface);
+        const code = try fuzzcheck.run(gpa, io, args[2..], out, &stderr_file_writer.interface);
         if (code != 0) {
             out.flush() catch {};
             std.process.exit(code);
@@ -145,7 +157,7 @@ pub fn main(init: std.process.Init) !void {
     } else if (args.len >= 2 and std.mem.eql(u8, args[1], "serve")) {
         var stderr_buffer: [1024]u8 = undefined;
         var stderr_file_writer: Io.File.Writer = .initStreaming(.stderr(), io, &stderr_buffer);
-        const code = try serve.run(init.gpa, io, args[2..], out, &stderr_file_writer.interface);
+        const code = try serve.run(gpa, io, args[2..], out, &stderr_file_writer.interface);
         stderr_file_writer.interface.flush() catch {};
         if (code != 0) {
             out.flush() catch {};

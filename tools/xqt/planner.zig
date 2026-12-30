@@ -105,6 +105,8 @@ const Failure = struct {
     query: usize,
     kind: Kind,
     order_only: bool,
+    /// An engine did not finish in `timeout_ms`: nothing was compared.
+    timed_out: bool = false,
     /// What differs (-v).
     detail: []const u8,
 };
@@ -285,7 +287,7 @@ pub fn run(gpa: Allocator, io: Io, cfg: *const xqt.Config, out: *Io.Writer, args
                 try out.print("{s}[{t}{s}] block {d}: {s}\n", .{
                     if (is_known) "KNOWN" else "FAIL",
                     fl.kind,
-                    if (fl.order_only) ":order-only" else "",
+                    if (fl.timed_out) ":timeout" else if (fl.order_only) ":order-only" else "",
                     ch.block.index,
                     q,
                 });
@@ -696,7 +698,7 @@ fn compare(c: *Check, ctx: *const Ctx, b: *const Block, rd: *const RunDir, q: []
             try w.writeAll("  --- xqlite now (--base XQLITE or --vs-sqlite shows a difference)\n");
             try indentLines(w, got.text);
         }
-        return .{ .query = 0, .kind = kind, .order_only = false, .detail = detail.written() };
+        return .{ .query = 0, .kind = kind, .order_only = false, .timed_out = isTimeout(got.text), .detail = detail.written() };
     }
     const other: Engine = if (ctx.against == .base) .base else .sq;
     const other_name = if (other == .base) "base" else "sqlite3";
@@ -707,7 +709,7 @@ fn compare(c: *Check, ctx: *const Ctx, b: *const Block, rd: *const RunDir, q: []
             const s = try runEngine(c, ctx, .sq, rd.db, q, b.each, &.{}, post, writes);
             if (std.mem.eql(u8, a, s)) return null;
             if (ctx.cfg.verbose) try showBoth(w, "sqlite3", s, a);
-            return .{ .query = 0, .kind = kind, .order_only = try sameLines(c.arena, a, s), .detail = detail.written() };
+            return .{ .query = 0, .kind = kind, .order_only = try sameLines(c.arena, a, s), .timed_out = isTimeout(a) or isTimeout(s), .detail = detail.written() };
         },
         .eqp, .code => {
             const a = try planText(c, ctx, .xq, b, rd, q, kind, writes);
@@ -722,9 +724,14 @@ fn compare(c: *Check, ctx: *const Ctx, b: *const Block, rd: *const RunDir, q: []
                     try indent(w, d.written(), "    ");
                 }
             }
-            return .{ .query = 0, .kind = kind, .order_only = false, .detail = detail.written() };
+            return .{ .query = 0, .kind = kind, .order_only = false, .timed_out = isTimeout(a.text) or isTimeout(s.text), .detail = detail.written() };
         },
     }
+}
+
+/// Whether runEngine() gave up on the engine.
+fn isTimeout(text: []const u8) bool {
+    return std.mem.eql(u8, text, "TIMEOUT");
 }
 
 /// What planText() gives.

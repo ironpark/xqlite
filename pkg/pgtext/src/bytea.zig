@@ -100,8 +100,8 @@ test input {
     const a = arena.allocator();
     const eq = std.testing.expectEqualStrings;
     for ([_][2][]const u8{
-        .{ "\\x0aFF", "\x0a\xff" },      .{ "\\x", "" },               .{ "", "" },
-        .{ "\\x01 02", "\x01\x02" },     .{ "abc\\000\\\\", "abc\x00\\" }, .{ "\\377", "\xff" },
+        .{ "\\x0aFF", "\x0a\xff" },                                                                                           .{ "\\x", "" },                   .{ "", "" },
+        .{ "\\x01 02", "\x01\x02" },                                                                                          .{ "abc\\000\\\\", "abc\x00\\" }, .{ "\\377", "\xff" },
         .{ "\\x000102030405060708090a0b0c0d0e0f10", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10" },
     }) |x| try eq(x[1], (try input(a, x[0], noBlocks)).bytes);
     for ([_][3][]const u8{
